@@ -1,0 +1,20 @@
+{
+  "name": "everos",
+  "version": "2.0.0-dev.0",
+  "description": "EverOS 2.0 memory for Codex. Recalls relevant memories before every prompt, saves each finished turn with its full tool-call trajectory into the session's project, seals the session on exit, and gives the agent the engine's memory tools over MCP. Reads the engine address and key from ~/.config/everos2/client.json.",
+  "author": {
+    "name": "EverMind AI"
+  },
+  "license": "Apache-2.0",
+  "keywords": ["memory", "recall", "persistence", "everos", "mcp"],
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "EverOS Memory",
+    "shortDescription": "Cross-session memory backed by an EverOS 2.0 engine",
+    "longDescription": "EverOS Memory gives Codex memory that outlives a session and is shared with the people and agents in the same EverOS project. It recalls what is relevant to the prompt, files each session under the project its repository belongs to, and exposes the engine's memory tools to the agent.",
+    "developerName": "EverMind AI",
+    "category": "Developer Tools",
+    "capabilities": ["Read", "Write"],
+    "websiteURL": "https://evermind.ai/"
+  }
+}

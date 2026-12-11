@@ -1,0 +1,13 @@
+{
+  "name": "everos-antigravity-plugin",
+  "version": "2.0.0-dev.0",
+  "private": true,
+  "description": "EverOS 2.0 memory plugin for Antigravity.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

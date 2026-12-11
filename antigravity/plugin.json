@@ -1,0 +1,16 @@
+{
+  "name": "everos",
+  "displayName": "EverOS Memory",
+  "description": "EverOS 2.0 team and personal memory for Antigravity: automatic recall, turn capture, and memory tools over MCP.",
+  "version": "2.0.0-dev.0",
+  "author": {
+    "name": "EverMind AI",
+    "url": "https://evermind.ai/"
+  },
+  "homepage": "https://evermind.ai/",
+  "suggestedPrompts": [
+    "Join my team's EverOS engine using this invite code",
+    "Search team memory for our recent architecture decisions",
+    "Check EverOS memory status for this workspace"
+  ]
+}

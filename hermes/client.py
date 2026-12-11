@@ -1,0 +1,799 @@
+"""Stdlib-only EverOS 2.0 HTTP client, client.json loader/writer, invite redeemer,
+and workspace git anchor resolver for the Hermes Agent memory provider."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.client
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+AGENT_NAME = "hermes"
+ADD_MAX_MESSAGES = 500
+DEFAULT_TIMEOUT_S = 15.0
+RECALL_TIMEOUT_S = 4.5
+
+_INVITE_PREFIX = "evr-inv-"
+_CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_CODE_LOWER_RE = re.compile(r"evr-inv-[a-z2-7]+")
+_CODE_ANY_RE = re.compile(r"evr-inv-[a-z2-7]+", re.I)
+_BARE_SECRET_RE = re.compile(r"^[0-9a-f]{16,128}$", re.I)
+_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+_SCP_GIT_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(.+)$")
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class EverosError(Exception):
+    """Structured error from an EverOS 2.0 HTTP call."""
+
+    def __init__(self, message: str, *, status: int = 0, code: str = "ERROR") -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+@dataclass(frozen=True)
+class ClientConfig:
+    url: str | None
+    key: str | None
+    subject: str | None
+    profile: str
+    client_config: Path
+
+    @property
+    def connected(self) -> bool:
+        return bool(self.url and self.key)
+
+
+def session_id_for(host_session_id: str | None) -> str:
+    """Map any Hermes session ID (e.g. 70-char `local-<sha256>` or gateway `tg:...`)
+    to a valid EverOS ClientId (`^[A-Za-z0-9_-]{1,64}$`), matching `state.js`."""
+    raw = (host_session_id or "").strip()
+    if _CLIENT_ID_RE.fullmatch(raw):
+        return raw
+    return f"h{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:40]}"
+
+
+def next_engine_session_id(base_id: str, attempt: int) -> str:
+    """Deterministic replacement engine session ID after HTTP 410 Gone, matching `state.js`."""
+    if not isinstance(attempt, int) or attempt < 2:
+        raise ValueError("invalid session attempt")
+    suffix = f"-r{attempt}"
+    return f"{session_id_for(base_id)[: 64 - len(suffix)]}{suffix}"
+
+
+def _format_host(host: str) -> str:
+    h = host.lower()
+    if ":" in h and not h.startswith("["):
+        return f"[{h}]"
+    return h
+
+
+def normalize_url(raw: str | None) -> str | None:
+    """Normalize an EverOS engine URL matching `config.js`:
+    strip userinfo, lowercase host, strip default ports (:80/:443), reject control chars."""
+    if not isinstance(raw, str):
+        return None
+    v = raw.strip()
+    if not v or _CTRL_RE.search(v):
+        return None
+    if not _SCHEME_RE.match(v):
+        v = f"http://{v}"
+    try:
+        parsed = urllib.parse.urlsplit(v)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    host = _format_host(parsed.hostname)
+    default_port = 80 if scheme == "http" else 443
+    netloc = f"{host}:{port}" if (port is not None and port != default_port) else host
+    path = parsed.path.rstrip("/")
+    return urllib.parse.urlunsplit((scheme, netloc, path, "", ""))
+
+
+def _expand_home(raw_path: str, home: str) -> Path:
+    if raw_path == "~":
+        return Path(home)
+    if raw_path.startswith("~/") or (os.sep != "/" and raw_path.startswith(f"~{os.sep}")):
+        return Path(home) / raw_path[2:]
+    return Path(os.path.expanduser(raw_path))
+
+
+def default_client_config_path(env: dict[str, str] | None = None) -> Path:
+    e = env if env is not None else os.environ
+    home = e.get("HOME") or str(Path.home())
+    override = (e.get("EVEROS_AUTH__CLIENT_CONFIG") or "").strip()
+    if override:
+        return _expand_home(override, home)
+    return Path(home) / ".config" / "everos2" / "client.json"
+
+
+def _read_json_dict(path: Path) -> dict[str, Any]:
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def read_profiles(path: Path) -> tuple[str | None, dict[str, dict[str, Any]]]:
+    existing = _read_json_dict(path)
+    has_flat = bool(
+        not existing.get("profiles") and existing.get("url") and existing.get("key")
+    )
+    raw_cur = existing.get("current")
+    current = (
+        raw_cur.strip()
+        if isinstance(raw_cur, str) and raw_cur.strip()
+        else ("default" if has_flat else None)
+    )
+    raw_profiles = existing.get("profiles")
+    if isinstance(raw_profiles, dict):
+        profiles = {
+            k: dict(v)
+            for k, v in raw_profiles.items()
+            if isinstance(k, str) and isinstance(v, dict)
+        }
+    elif has_flat:
+        profiles = {
+            "default": {
+                "url": existing.get("url"),
+                "key": existing.get("key"),
+                "subject": existing.get("subject"),
+            }
+        }
+    else:
+        profiles = {}
+    return current, profiles
+
+
+def load_client_config(env: dict[str, str] | None = None) -> ClientConfig:
+    e = env if env is not None else os.environ
+    cfg_path = default_client_config_path(e)
+    current, profiles = read_profiles(cfg_path)
+    env_profile = (e.get("EVEROS_PROFILE") or "").strip() or None
+    profile_name = env_profile or current or "default"
+    entry = profiles.get(profile_name) or {}
+
+    env_url = normalize_url(e.get("EVEROS_URL"))
+    env_key = (e.get("EVEROS_KEY") or "").strip() or None
+    file_url = normalize_url(entry.get("url"))
+    file_key = (
+        entry.get("key").strip()
+        if isinstance(entry.get("key"), str) and entry.get("key").strip()
+        else None
+    )
+    file_subject = (
+        entry.get("subject").strip()
+        if isinstance(entry.get("subject"), str) and entry.get("subject").strip()
+        else None
+    )
+    # Match config.js: when EVEROS_KEY overrides the saved key, never attribute
+    # the env credential to client.json's saved subject.
+    subject = None if env_key else file_subject
+    return ClientConfig(
+        url=env_url or file_url,
+        key=env_key or file_key,
+        subject=subject,
+        profile=profile_name,
+        client_config=cfg_path,
+    )
+
+
+def write_client_config(
+    path: Path,
+    *,
+    url: str,
+    key: str,
+    subject: str | None,
+    profile: str | None = None,
+    env: dict[str, str] | None = None,
+) -> None:
+    e = env if env is not None else os.environ
+    prev_current, profiles = read_profiles(path)
+    env_profile = (e.get("EVEROS_PROFILE") or "").strip() or None
+    name = profile or env_profile or prev_current or "default"
+    entry = {"url": url, "key": key, "subject": subject}
+    profiles[name] = entry
+    keep_current = bool(
+        env_profile
+        and prev_current
+        and env_profile != prev_current
+        and prev_current in profiles
+    )
+    active_name = prev_current if keep_current else name
+    active_entry = profiles[active_name]
+    payload = (
+        json.dumps(
+            {"current": active_name, "profiles": profiles, **active_entry},
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _decode_invite_payload(code: str) -> dict[str, Any] | None:
+    c = (code or "").strip()
+    if not c.lower().startswith(_INVITE_PREFIX):
+        return None
+    body = c[len(_INVITE_PREFIX) :].upper()
+    pad = "=" * ((8 - len(body) % 8) % 8)
+    try:
+        raw = base64.b32decode(body + pad, casefold=True)
+        parsed = json.loads(raw.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+def extract_invite_code(text: str | None) -> str | None:
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    for regex in (_CODE_LOWER_RE, _CODE_ANY_RE):
+        for match in regex.finditer(raw):
+            candidate = match.group(0).lower()
+            payload = _decode_invite_payload(candidate)
+            if payload and payload.get("s"):
+                return candidate
+    m = _CODE_ANY_RE.search(raw)
+    if m:
+        return m.group(0).lower()
+    if _BARE_SECRET_RE.fullmatch(raw):
+        return raw
+    return None
+
+
+def decode_invite_engine(code: str) -> str | None:
+    payload = _decode_invite_payload(code)
+    if not payload or not isinstance(payload.get("u"), str):
+        return None
+    return normalize_url(payload["u"])
+
+
+def _git(args: list[str], cwd: str) -> str | None:
+    try:
+        done = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        out = (done.stdout or "").strip()
+        return out if done.returncode == 0 and out else None
+    except Exception:
+        return None
+
+
+def _strip_git_path(raw_path: str) -> str:
+    p = raw_path.strip().strip("/")
+    if p.endswith(".git"):
+        p = p[:-4].rstrip("/")
+    return p
+
+
+def normalize_git_remote(raw: str | None) -> str | None:
+    """Normalize a git remote URL matching `anchors.js` and `domain/projects.py`."""
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    if _SCHEME_RE.match(s):
+        try:
+            parsed = urllib.parse.urlsplit(s)
+        except ValueError:
+            return None
+        scheme = parsed.scheme.lower()
+        if scheme == "file":
+            p = parsed.path.rstrip("/")
+            if p.endswith(".git"):
+                p = p[:-4].rstrip("/")
+            return p or None
+        host = (parsed.hostname or "").lower()
+        path = _strip_git_path(parsed.path)
+        if not host or not path:
+            return None
+        return f"{host}/{path}"
+    m = _SCP_GIT_RE.match(s)
+    if m:
+        host = m.group(1).lower()
+        path = _strip_git_path(m.group(2))
+        return f"{host}/{path}" if host and path else None
+    if s.startswith("/") or s.startswith("./") or s.startswith("../"):
+        p = os.path.normpath(s).rstrip("/")
+        if p.endswith(".git"):
+            p = p[:-4].rstrip("/")
+        return p or None
+    return None
+
+
+def resolve_anchors(cwd: str | None) -> list[str]:
+    if cwd is None:
+        return []
+    raw = str(cwd).strip()
+    if not raw:
+        return []
+    if not os.path.isdir(raw):
+        # Preserve declared remote/container logical path without falling back to host cwd.
+        cleaned = raw.rstrip("/\\") or raw[:1]
+        return [f"path={cleaned}"]
+    target = os.path.realpath(raw)
+    top = _git(["rev-parse", "--show-toplevel"], target)
+    anchors: list[str] = []
+    if top:
+        # Match anchors.js: read configured remote.origin.url first so insteadOf aliases don't drift.
+        remote_raw = _git(["config", "--get", "remote.origin.url"], top) or _git(
+            ["remote", "get-url", "origin"], top
+        )
+        remote = normalize_git_remote(remote_raw)
+        if remote:
+            anchors.append(f"git_remote={remote}")
+        anchors.append(f"path={os.path.realpath(top)}")
+    else:
+        anchors.append(f"path={target}")
+    return anchors
+
+
+def git_user_name(cwd: str | None) -> str | None:
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    return _git(["config", "user.name"], cwd)
+
+
+def device_name() -> str:
+    try:
+        return socket.gethostname().split(".")[0] or "hermes-host"
+    except Exception:
+        return "hermes-host"
+
+
+def _origin(url: str) -> tuple[str, str, int]:
+    p = urllib.parse.urlsplit(url)
+    scheme = p.scheme.lower()
+    host = (p.hostname or "").lower()
+    port = p.port if p.port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, port)
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip Authorization on cross-origin redirects and block non-GET/HEAD redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        method = req.get_method().upper()
+        if method not in ("GET", "HEAD"):
+            raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        if _origin(req.full_url) != _origin(new_req.full_url):
+            for key in list(new_req.headers.keys()):
+                if key.lower() == "authorization":
+                    del new_req.headers[key]
+            for key in list(new_req.unredirected_hdrs.keys()):
+                if key.lower() == "authorization":
+                    del new_req.unredirected_hdrs[key]
+        return new_req
+
+
+_HTTP_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
+def _http_json(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: Any = None,
+    timeout: float = DEFAULT_TIMEOUT_S,
+) -> tuple[int, Any]:
+    req_headers = {"accept": "application/json", **(headers or {})}
+    data = None
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        req_headers.setdefault("content-type", "application/json")
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    try:
+        with _HTTP_OPENER.open(req, timeout=timeout) as resp:
+            status = resp.status
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            raw = ""
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise EverosError(
+            f"cannot reach {url}: {reason}", status=0, code="NETWORK_ERROR"
+        ) from exc
+    if not raw.strip():
+        return status, None
+    try:
+        return status, json.loads(raw)
+    except ValueError:
+        return status, {"error": {"message": raw[:200]}}
+
+
+def redeem_invite(
+    *,
+    raw_code: str,
+    name: str | None = None,
+    email: str | None = None,
+    force: bool = False,
+    config: ClientConfig | None = None,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float = DEFAULT_TIMEOUT_S,
+) -> dict[str, Any]:
+    e = env if env is not None else os.environ
+    cfg = config or load_client_config(e)
+    code = extract_invite_code(raw_code)
+    if not code:
+        return {
+            "ok": False,
+            "message": "EverOS: no invite code (evr-inv-...) found. Paste the invite code or the full invitation message.",
+        }
+    target_url = decode_invite_engine(code) or cfg.url
+    if not target_url:
+        return {
+            "ok": False,
+            "message": "EverOS: this invite code does not carry an engine address; ask your admin for an invite code that includes the engine URL.",
+        }
+    _, profiles = read_profiles(cfg.client_config)
+    saved_profile = profiles.get(cfg.profile) or {}
+    saved_url = normalize_url(saved_profile.get("url"))
+    if (
+        saved_url
+        and saved_profile.get("key")
+        and saved_profile.get("subject") != "default"
+        and saved_url != target_url
+        and not force
+    ):
+        return {
+            "ok": False,
+            "message": (
+                f'EverOS: profile "{cfg.profile}" in {cfg.client_config} is already connected to {saved_url}. '
+                "Set EVEROS_PROFILE=<name> to keep both engines, or pass force: true to replace it."
+            ),
+        }
+
+    display_name = (name or "").strip() or git_user_name(cwd)
+    body: dict[str, Any] = {"code": code, "device_name": device_name()}
+    if display_name:
+        body["display_name"] = display_name
+    if email and email.strip():
+        body["email"] = email.strip()
+
+    headers: dict[str, str] = {}
+    sent_auth = False
+    if (
+        cfg.url
+        and cfg.key
+        and cfg.subject != "default"
+        and normalize_url(cfg.url) == target_url
+    ):
+        headers["authorization"] = f"Bearer {cfg.key}"
+        sent_auth = True
+
+    endpoint = f"{target_url}/api/v3/collab/invites/redeem"
+    try:
+        status, payload = _http_json(
+            "POST", endpoint, headers=headers, body=body, timeout=timeout
+        )
+        if status == 401 and sent_auth:
+            # Saved key on the same engine was rejected/revoked; retry the explicit
+            # admin-issued invite code anonymously once to recover automatically.
+            status, payload = _http_json(
+                "POST", endpoint, headers={}, body=body, timeout=timeout
+            )
+    except EverosError as err:
+        return {"ok": False, "message": f"EverOS: {err}"}
+
+    if status < 200 or status >= 300:
+        err_obj = payload.get("error") if isinstance(payload, dict) else None
+        msg = (
+            err_obj.get("message")
+            if isinstance(err_obj, dict) and err_obj.get("message")
+            else f"HTTP {status}"
+        )
+        return {
+            "ok": False,
+            "message": f"EverOS: invite refused by {target_url}: {msg}.",
+        }
+
+    data = payload.get("data") if isinstance(payload, dict) else {}
+    if not isinstance(data, dict):
+        data = {}
+    key_reused = bool(data.get("key_reused"))
+    secret_key = data.get("key")
+    if not key_reused and isinstance(secret_key, str) and secret_key:
+        try:
+            write_client_config(
+                cfg.client_config,
+                url=target_url,
+                key=secret_key,
+                subject=data.get("subject_id"),
+                profile=cfg.profile,
+                env=e,
+            )
+        except Exception as err:
+            return {
+                "ok": False,
+                "message": f"EverOS: invite redeemed, but could not write {cfg.client_config}: {err}.",
+            }
+
+    who = data.get("subject_id") or "member"
+    project = data.get("project_id") or "the project"
+    env_note = (
+        " Note: EVEROS_URL/EVEROS_KEY in your environment overrides client.json until unset."
+        if (e.get("EVEROS_URL") or e.get("EVEROS_KEY"))
+        else ""
+    )
+    if data.get("status") == "pending_approval":
+        return {
+            "ok": True,
+            "data": {
+                "subject_id": data.get("subject_id"),
+                "project_id": data.get("project_id"),
+                "status": "pending_approval",
+                "key_reused": key_reused,
+            },
+            "message": (
+                f"EverOS: invite redeemed for {target_url} as {who}. Waiting for a project admin "
+                f"to approve your request for project {project}; memory will activate once approved.{env_note}"
+            ),
+        }
+    saved_note = (
+        "Your existing credentials were reused"
+        if key_reused
+        else f"Credentials saved to {cfg.client_config}"
+    )
+    return {
+        "ok": True,
+        "data": {
+            "subject_id": data.get("subject_id"),
+            "project_id": data.get("project_id"),
+            "status": data.get("status") or "joined",
+            "access": data.get("access"),
+            "key_reused": key_reused,
+        },
+        "message": (
+            f"EverOS: joined project {project} as {data.get('access') or 'member'} ({who}) on {target_url}. "
+            f"{saved_note}; memory is active from your next message.{env_note}"
+        ),
+    }
+
+
+class Everos2Client:
+    """Thin stdlib HTTP client for EverOS 2.0 REST + `/mcp` endpoints."""
+
+    def __init__(self, url: str, key: str) -> None:
+        self.url = url.rstrip("/")
+        self.key = key
+        self._rpc_seq = 1
+
+    def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
+        out = {"authorization": f"Bearer {self.key}"}
+        if extra:
+            out.update(extra)
+        return out
+
+    def _api(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: Any = None,
+        timeout: float = DEFAULT_TIMEOUT_S,
+    ) -> Any:
+        status, payload = _http_json(
+            method,
+            f"{self.url}/api/v3{path}",
+            headers=self._headers(),
+            body=body,
+            timeout=timeout,
+        )
+        if status < 200 or status >= 300:
+            err = payload.get("error") if isinstance(payload, dict) else None
+            msg = (
+                err.get("message")
+                if isinstance(err, dict) and err.get("message")
+                else f"HTTP {status}"
+            )
+            code = (
+                err.get("code")
+                if isinstance(err, dict) and err.get("code")
+                else f"HTTP_{status}"
+            )
+            raise EverosError(str(msg), status=status, code=str(code))
+        if isinstance(payload, dict) and "data" in payload:
+            return payload["data"]
+        return payload
+
+    def me(self, *, timeout: float = RECALL_TIMEOUT_S) -> dict[str, Any]:
+        res = self._api("GET", "/me", timeout=timeout)
+        return res if isinstance(res, dict) else {}
+
+    def get_session(
+        self, session_id: str, *, timeout: float = RECALL_TIMEOUT_S
+    ) -> dict[str, Any]:
+        sid = session_id_for(session_id)
+        res = self._api(
+            "GET",
+            f"/sessions/{urllib.parse.quote(sid, safe='')}",
+            timeout=timeout,
+        )
+        return res if isinstance(res, dict) else {}
+
+    def open_session(
+        self,
+        *,
+        session_id: str,
+        anchors: list[str] | None = None,
+        project_id: str | None = None,
+        timeout: float = DEFAULT_TIMEOUT_S,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "id": session_id_for(session_id),
+            "agent": {"name": AGENT_NAME},
+        }
+        if anchors is not None:
+            body["anchors"] = anchors
+        if project_id:
+            body["project_id"] = project_id
+        res = self._api("POST", "/sessions", body=body, timeout=timeout)
+        return res if isinstance(res, dict) else {}
+
+    def search(
+        self,
+        *,
+        query: str,
+        top_k: int = 8,
+        caller_session_id: str | None = None,
+        project_id: str | None = None,
+        timeout: float = RECALL_TIMEOUT_S,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "query": query,
+            "top_k": top_k,
+            "track": "work",
+        }
+        if caller_session_id:
+            body["caller_session_id"] = session_id_for(caller_session_id)
+        if project_id:
+            body["project_id"] = project_id
+        res = self._api("POST", "/memories/search", body=body, timeout=timeout)
+        return res if isinstance(res, dict) else {}
+
+    def get_profile(self, *, timeout: float = RECALL_TIMEOUT_S) -> Any:
+        data = self._api(
+            "GET", "/memories?type=profile&scope_kind=subject&limit=1", timeout=timeout
+        )
+        if isinstance(data, dict) and isinstance(data.get("items"), list):
+            return data["items"]
+        return data
+
+    def add_messages(
+        self,
+        *,
+        session_id: str,
+        messages: list[dict[str, Any]],
+        end_of_session: bool = False,
+        timeout: float = DEFAULT_TIMEOUT_S,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "session_id": session_id_for(session_id),
+            "messages": messages,
+        }
+        if end_of_session:
+            body["end_of_session"] = True
+        res = self._api("POST", "/memories/add", body=body, timeout=timeout)
+        return res if isinstance(res, dict) else {}
+
+    def end_activity(
+        self, project_id: str, session_id: str, *, timeout: float = RECALL_TIMEOUT_S
+    ) -> None:
+        self._api(
+            "POST",
+            f"/collab/projects/{urllib.parse.quote(project_id, safe='')}/activity/end",
+            body={"session": session_id_for(session_id)},
+            timeout=timeout,
+        )
+
+    def call_mcp_tool(
+        self,
+        tool_name: str,
+        args: dict[str, Any] | None = None,
+        *,
+        cwd: str | None = None,
+        timeout: float = DEFAULT_TIMEOUT_S,
+    ) -> dict[str, Any]:
+        extra: dict[str, str] = {}
+        if cwd:
+            anchors = ",".join(
+                urllib.parse.quote(a, safe="") for a in resolve_anchors(cwd)
+            )
+            if anchors:
+                extra["x-everos-anchors"] = anchors
+        rpc_id = self._rpc_seq
+        self._rpc_seq += 1
+        try:
+            status, payload = _http_json(
+                "POST",
+                f"{self.url}/mcp",
+                headers=self._headers(extra),
+                body={
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "method": "tools/call",
+                    "params": {"name": tool_name, "arguments": args or {}},
+                },
+                timeout=timeout,
+            )
+        except EverosError as err:
+            return {"ok": False, "text": f"EverOS: {err}"}
+        if status < 200 or status >= 300:
+            err = payload.get("error") if isinstance(payload, dict) else None
+            msg = (
+                err.get("message")
+                if isinstance(err, dict) and err.get("message")
+                else f"HTTP {status}"
+            )
+            return {"ok": False, "text": f"EverOS: {msg}"}
+        if isinstance(payload, dict) and payload.get("error"):
+            err = payload["error"]
+            msg = err.get("message") if isinstance(err, dict) else str(err)
+            return {"ok": False, "text": f"EverOS: {msg}"}
+        result = payload.get("result") if isinstance(payload, dict) else {}
+        if not isinstance(result, dict):
+            return {"ok": True, "text": json.dumps(result, ensure_ascii=False)}
+        blocks = result.get("content") if isinstance(result.get("content"), list) else []
+        texts = [
+            b["text"]
+            if isinstance(b, dict) and isinstance(b.get("text"), str)
+            else json.dumps(b, ensure_ascii=False)
+            for b in blocks
+        ]
+        text = "\n".join(texts).strip() or json.dumps(result, ensure_ascii=False)
+        return {"ok": not bool(result.get("isError")), "text": text}

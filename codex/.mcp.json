@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "everos": {
+      "command": "sh",
+      "args": ["./hooks/node.sh", "../../mcp.js"],
+      "cwd": ".",
+      "env_vars": ["EVEROS_AUTH__CLIENT_CONFIG", "EVEROS_URL", "EVEROS_KEY", "EVEROS_PROFILE", "CODEX_HOME"]
+    }
+  }
+}

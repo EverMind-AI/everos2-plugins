@@ -1,0 +1,118 @@
+/**
+ * Minimal client for the EverOS 2.0 engine (`/api/v3`). Native fetch, no dependencies.
+ *
+ * Every call shows `Authorization: Bearer <key>`.
+ * Success envelope: { request_id, data }
+ * Error envelope:   { request_id, error: { code, message, retryable, details } }
+ */
+
+export class EverosError extends Error {
+  constructor(status, code, message, details) {
+    super(message);
+    this.name = "EverosError";
+    this.status = status;
+    this.code = code;
+    this.details = details ?? null;
+  }
+}
+
+/** One signal, shared by every request that must finish inside the same budget. */
+export function deadline(ms) {
+  return AbortSignal.timeout(ms);
+}
+
+/** Why memory is off, in a few words for a one-line warning. */
+export function describeError(error) {
+  if (error?.code === "NETWORK_ERROR") return "unreachable";
+  if (error?.code === "TIMEOUT") return "not answering";
+  if (error?.status === 401) return "refused the key (401)";
+  if (error?.status) return `answered ${error.status}${error.code ? ` ${error.code}` : ""}`;
+  return String(error?.message ?? error);
+}
+
+export function createClient({ url, key, fetchImpl = fetch }) {
+  async function call(method, path, body, signal) {
+    let res;
+    const form = body instanceof FormData;
+    try {
+      res = await fetchImpl(`${url}/api/v3${path}`, {
+        method,
+        signal,
+        headers: {
+          authorization: `Bearer ${key}`,
+          // a form sets its own type, with the boundary
+          ...(body === undefined || form ? {} : { "content-type": "application/json" }),
+        },
+        body: body === undefined ? undefined : form ? body : JSON.stringify(body),
+      });
+    } catch (cause) {
+      // TIMEOUT and NETWORK_ERROR mean different things to a caller that only
+      // needs the request to arrive: a timeout means the socket was open and
+      // the engine has the body, a network error means it never got there.
+      const timedOut = cause?.name === "TimeoutError" || cause?.name === "AbortError";
+      throw new EverosError(
+        0,
+        timedOut ? "TIMEOUT" : "NETWORK_ERROR",
+        `${method} ${path} failed: ${timedOut ? "deadline exceeded" : String(cause?.message ?? cause)}`,
+      );
+    }
+
+    let parsed;
+    try {
+      parsed = await res.json();
+    } catch {
+      throw new EverosError(res.status, undefined, `${method} ${path}: non-JSON response (HTTP ${res.status})`);
+    }
+    if (res.ok && parsed && typeof parsed === "object" && "data" in parsed) return parsed.data;
+    const err = parsed?.error;
+    if (err) throw new EverosError(res.status, err.code, `${method} ${path}: ${err.message ?? res.status}`, err.details);
+    throw new EverosError(res.status, undefined, `${method} ${path}: unexpected response (HTTP ${res.status})`);
+  }
+
+  return {
+    me(signal) { return call("GET", "/me", undefined, signal); },
+    openSession(body, signal) { return call("POST", "/sessions", body, signal); },
+    getSession(id, signal) { return call("GET", `/sessions/${encodeURIComponent(id)}`, undefined, signal); },
+    getProject(id, signal) { return call("GET", `/projects/${encodeURIComponent(id)}`, undefined, signal); },
+    add(body, signal) { return call("POST", "/memories/add", body, signal); },
+    /** What this session works on now; answers who else changes the same files and the tasks it looks like. */
+    reportActivity(projectId, body, signal) {
+      return call("POST", `/collab/projects/${encodeURIComponent(projectId)}/activity`, body, signal);
+    },
+    endActivity(projectId, session, signal) {
+      return call("POST", `/collab/projects/${encodeURIComponent(projectId)}/activity/end`, { session }, signal);
+    },
+    /** Opening project overview + PageSpec routing table injected at SessionStart. */
+    navigation(projectId, session, signal) {
+      const qs = session ? `?session=${encodeURIComponent(session)}` : "";
+      return call("GET", `/collab/projects/${encodeURIComponent(projectId)}/navigation${qs}`, undefined, signal);
+    },
+    search(body, signal) { return call("POST", "/memories/search", body, signal); },
+    listMemories(params = {}, signal) {
+      const qs = new URLSearchParams();
+      for (const [k, v] of Object.entries(params)) {
+        if (v !== undefined && v !== null) qs.set(k, String(v));
+      }
+      const suffix = qs.size ? `?${qs}` : "";
+      return call("GET", `/memories${suffix}`, undefined, signal);
+    },
+    async getProfile(signal) {
+      const data = await call("GET", "/memories?type=profile&scope_kind=subject&limit=1", undefined, signal);
+      const items = Array.isArray(data?.items) ? data.items : [];
+      return items.find(
+        (m) => (!m?.scope || m.scope.kind === "subject") && (!m?.data?.profile_kind || m.data.profile_kind === "user"),
+      ) ?? null;
+    },
+    /**
+     * `POST /knowledge/documents` as a form: `fields` (title, source_type,
+     * project_id, external_id, source_url) and the file. A document of the same
+     * external_id, type and place is replaced rather than added.
+     */
+    putDocument({ fields, name, contentType, data }, signal) {
+      const form = new FormData();
+      for (const [k, v] of Object.entries(fields)) if (v !== undefined && v !== null) form.append(k, v);
+      form.append("file", new Blob([data], { type: contentType }), name);
+      return call("POST", "/knowledge/documents", form, signal);
+    },
+  };
+}

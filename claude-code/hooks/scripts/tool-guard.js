@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+import { runHook } from "./lib/hook-io.js";
+import { engineSessionIdFor, readState } from "./lib/state.js";
+import { COMMAND_PREFIX } from "./lib/constants.js";
+
+// PreToolUse on the plugin's own MCP tools (hooks.json names them): with upload
+// off for this session, the agent's call is refused here, before the bridge
+// (mcp.js) sends its arguments to the engine. The bridge cannot tell sessions
+// apart; the host hands this hook the session id.
+const PERSONAL_TOOLS = new Set(["memory_search", "raw_read", "memory_correct"]);
+const concrete = (value) => value !== undefined && value !== null && value !== "";
+
+/** A session filter can supply project context on the engine, even without project_id. */
+function foreignSessionFilter(filters, ownSession) {
+  if (!filters || typeof filters !== "object") return false;
+  if (Array.isArray(filters)) return filters.some((filter) => foreignSessionFilter(filter, ownSession));
+  return Object.entries(filters).some(([key, value]) => {
+    if (key !== "session_id") return foreignSessionFilter(value, ownSession);
+    if (ownSession && value === ownSession) return false;
+    return !(ownSession && value && typeof value === "object" && Object.keys(value).length === 1 && value.eq === ownSession);
+  });
+}
+
+runHook("PreToolUse", async (input, { config }) => {
+  const tool = String(input.tool_name ?? "").replace(/^(?:mcp__plugin_everos_everos__|mcp__everos__)/, "");
+  if (tool === "everos_join" || tool === "everos_status") return undefined;
+  const hostSessionId = input.session_id ?? "unknown";
+  const state = readState(config.dataDir, hostSessionId);
+  if (!state.upload) {
+    return { deny: `EverOS: upload is off for this session, so its memory tools are not used. The user can turn it on with ${COMMAND_PREFIX}on.` };
+  }
+  if (state.destination !== "personal") return undefined;
+  const args = input.tool_input && typeof input.tool_input === "object" && !Array.isArray(input.tool_input)
+    ? input.tool_input : {};
+  const ownSession = engineSessionIdFor(config.dataDir, hostSessionId);
+  const confirmedOwn = state.personalConfirmed ? ownSession : null;
+  const projectScope = concrete(args.project_id) || args.scope_kind === "project" || args.scope === "project" || args.scope?.kind === "project";
+  const unsafeSearch = tool === "memory_search" && (
+    (concrete(args.caller_session_id) && (!confirmedOwn || args.caller_session_id !== confirmedOwn))
+    || foreignSessionFilter(args.filters, confirmedOwn)
+  );
+  const unsafeRawRead = tool === "raw_read" && (!confirmedOwn || args.session_id !== confirmedOwn);
+  const unsafeCorrection = tool === "memory_correct" && (
+    concrete(args.memory_id)
+    || (concrete(args.revoke) && args.revoke !== false)
+    || (concrete(args.scope_kind) && args.scope_kind !== "subject" && !(args.scope_kind === "session" && confirmedOwn && args.scope_id === confirmedOwn))
+    || (!concrete(args.scope_kind) && concrete(args.scope_id))
+  );
+  if (PERSONAL_TOOLS.has(tool) && !projectScope && !unsafeSearch && !unsafeRawRead && !unsafeCorrection) return undefined;
+  return { deny: `EverOS: this session is in personal mode. Project/team board and Collab tools, project overrides, rule listings, and arbitrary-id memory or session access are not allowed. Start a new session to work in a project.` };
+});

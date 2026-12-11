@@ -1,0 +1,5 @@
+name: everos
+version: 2.0.0-dev.0
+description: EverOS 2.0 team & personal long-term memory provider (auto recall, turn capture, sealing, and everos_join onboarding)
+author: EverOS
+kind: exclusive

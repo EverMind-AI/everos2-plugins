@@ -1,0 +1,16 @@
+{
+  "name": "everos2",
+  "owner": {
+    "name": "EverMind AI"
+  },
+  "metadata": {
+    "description": "EverOS 2.0 plugins for Cursor: team & personal memory backed by an EverOS 2.0 engine."
+  },
+  "plugins": [
+    {
+      "name": "everos",
+      "source": "./cursor",
+      "description": "EverOS 2.0 memory for Cursor - automatic recall, capture and session seal, plus the engine's memory tools over MCP."
+    }
+  ]
+}

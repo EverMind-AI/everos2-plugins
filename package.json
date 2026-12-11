@@ -1,0 +1,33 @@
+{
+  "name": "everos2-plugins",
+  "version": "2.0.0-dev.0",
+  "private": true,
+  "description": "Unified EverOS 2.0 coding-agent plugins repository (Claude Code, Codex, Cursor, Antigravity, OpenCode, Pi, DSH, Hermes).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./opencode/index.js",
+  "exports": {
+    ".": "./opencode/index.js",
+    "./opencode": "./opencode/index.js",
+    "./pi": "./pi/index.js",
+    "./dsh": "./dsh/index.js",
+    "./dsh/cordis.root.patch.yml": "./dsh/cordis.root.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./dsh/cordis.root.patch.yml"
+    }
+  },
+  "pi": {
+    "extensions": [
+      "./pi/index.js"
+    ],
+    "skills": [
+      "./pi/skills/project-memory/SKILL.md"
+    ]
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

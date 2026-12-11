@@ -1,0 +1,10 @@
+{
+  "name": "@everos-ai/claude-code-plugin-v2",
+  "version": "2.0.0-dev.0",
+  "private": true,
+  "description": "EverOS 2.0 memory for Claude Code - hooks, MCP bridge and tests. Installed from a marketplace, not from npm.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=20.0.0" },
+  "scripts": { "test": "node --test tests/*.test.js" }
+}

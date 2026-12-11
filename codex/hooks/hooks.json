@@ -1,0 +1,22 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT:-.}/hooks/node.sh\" session-start.js", "timeout": 10 } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT:-.}/hooks/node.sh\" recall.js", "timeout": 30 } ] }
+    ],
+    "PreToolUse": [
+      { "matcher": "mcp__everos__.*", "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT:-.}/hooks/node.sh\" tool-guard.js", "timeout": 10 } ] }
+    ],
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT:-.}/hooks/node.sh\" capture.js", "timeout": 30 } ] }
+    ],
+    "SessionEnd": [
+      { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT:-.}/hooks/node.sh\" flush.js", "timeout": 3 } ] }
+    ],
+    "PreCompact": [
+      { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT:-.}/hooks/node.sh\" flush.js", "timeout": 30 } ] }
+    ]
+  }
+}

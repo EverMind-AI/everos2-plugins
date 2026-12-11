@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      { "command": "sh \"${CURSOR_PLUGIN_ROOT:-.}/hooks/node.sh\" session-start.js", "timeout": 10 }
+    ],
+    "beforeSubmitPrompt": [
+      { "command": "sh \"${CURSOR_PLUGIN_ROOT:-.}/hooks/node.sh\" recall.js", "timeout": 30 }
+    ],
+    "preToolUse": [
+      { "command": "sh \"${CURSOR_PLUGIN_ROOT:-.}/hooks/node.sh\" tool-guard.js", "timeout": 10 }
+    ],
+    "beforeMCPExecution": [
+      { "command": "sh \"${CURSOR_PLUGIN_ROOT:-.}/hooks/node.sh\" tool-guard.js", "timeout": 10 }
+    ],
+    "stop": [
+      { "command": "sh \"${CURSOR_PLUGIN_ROOT:-.}/hooks/node.sh\" capture.js", "timeout": 30 }
+    ],
+    "preCompact": [
+      { "command": "sh \"${CURSOR_PLUGIN_ROOT:-.}/hooks/node.sh\" flush.js", "timeout": 30 }
+    ],
+    "sessionEnd": [
+      { "command": "sh \"${CURSOR_PLUGIN_ROOT:-.}/hooks/node.sh\" flush.js", "timeout": 30 }
+    ]
+  }
+}

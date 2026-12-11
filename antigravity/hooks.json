@@ -1,0 +1,37 @@
+{
+  "everos-memory": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "sh ./hooks/node.sh session-start.js",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "sh ./hooks/node.sh recall.js",
+        "timeout": 30
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|.*everos.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh ./hooks/node.sh tool-guard.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "sh ./hooks/node.sh capture.js",
+        "timeout": 30
+      }
+    ]
+  }
+}

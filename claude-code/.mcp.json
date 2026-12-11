@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "everos": {
+      "command": "sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/node.sh", "../../mcp.js"]
+    }
+  }
+}

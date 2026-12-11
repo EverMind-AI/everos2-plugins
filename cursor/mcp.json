@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "everos": {
+      "type": "stdio",
+      "command": "sh",
+      "args": ["${CURSOR_PLUGIN_ROOT}/hooks/node.sh", "../../mcp.js"]
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "everos": {
+      "command": "sh",
+      "args": ["./hooks/node.sh", "../../mcp.js"]
+    }
+  }
+}

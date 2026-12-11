@@ -1,0 +1,13 @@
+{
+  "name": "everos2",
+  "interface": { "displayName": "EverOS 2.0" },
+  "plugins": [
+    {
+      "name": "everos",
+      "source": { "source": "local", "path": "./codex" },
+      "description": "EverOS 2.0 memory for Codex - automatic recall, capture and session seal, plus the engine's memory tools over MCP.",
+      "policy": { "installation": "AVAILABLE" },
+      "category": "Developer Tools"
+    }
+  ]
+}

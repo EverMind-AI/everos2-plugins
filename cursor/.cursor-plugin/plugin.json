@@ -1,0 +1,17 @@
+{
+  "name": "everos",
+  "displayName": "EverOS Memory",
+  "description": "EverOS 2.0 memory for Cursor - automatic recall, capture and session seal, plus the engine's memory tools over MCP.",
+  "version": "2.0.0-dev.0",
+  "publisher": "evermind-ai",
+  "author": {
+    "name": "EverMind AI",
+    "url": "https://evermind.ai/"
+  },
+  "homepage": "https://evermind.ai/",
+  "license": "Apache-2.0",
+  "keywords": ["memory", "everos", "mcp", "team", "context"],
+  "category": "Developer Tools",
+  "skills": "./skills/",
+  "commands": "./commands/"
+}
