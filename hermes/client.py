@@ -543,11 +543,19 @@ def redeem_invite(
             "message": f"EverOS: invite refused by {target_url}: {msg}.",
         }
 
-    data = payload.get("data") if isinstance(payload, dict) else {}
+    data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, dict):
-        data = {}
+        return {
+            "ok": False,
+            "message": f"EverOS: unexpected redeem response from {target_url}; credentials were not saved. Generate a fresh code and retry.",
+        }
     key_reused = bool(data.get("key_reused"))
     secret_key = data.get("key")
+    if not key_reused and not (isinstance(secret_key, str) and secret_key):
+        return {
+            "ok": False,
+            "message": f"EverOS: unexpected redeem response from {target_url}; credentials were not saved. Generate a fresh code and retry.",
+        }
     if not key_reused and isinstance(secret_key, str) and secret_key:
         try:
             write_client_config(
@@ -561,10 +569,14 @@ def redeem_invite(
         except Exception as err:
             return {
                 "ok": False,
-                "message": f"EverOS: invite redeemed, but could not write {cfg.client_config}: {err}.",
+                "message": (
+                    f"EverOS: code redeemed, but could not write {cfg.client_config}: {err}. "
+                    "Credentials were not saved — fix directory permissions, generate a fresh code, and retry."
+                ),
             }
 
     who = data.get("subject_id") or "member"
+    is_device = data.get("kind") == "device" or not data.get("project_id")
     project = data.get("project_id") or "the project"
     env_note = (
         " Note: EVEROS_URL/EVEROS_KEY in your environment overrides client.json until unset."
@@ -584,6 +596,7 @@ def redeem_invite(
                 "project_id": data.get("project_id"),
                 "status": "pending_approval",
                 "key_reused": key_reused,
+                "kind": data.get("kind") or "team_link",
             },
             "message": (
                 f"EverOS: invite redeemed for {target_url} as {who}. Waiting for admin approval. "
@@ -595,6 +608,16 @@ def redeem_invite(
         if key_reused
         else f"Credentials saved to {cfg.client_config}"
     )
+    if is_device:
+        headline = (
+            f"EverOS: already connected to {target_url} as {who}."
+            if key_reused
+            else f"EverOS: connected to {target_url} as {who}."
+        )
+    else:
+        headline = (
+            f"EverOS: joined project {project} as {data.get('access') or 'member'} ({who}) on {target_url}."
+        )
     return {
         "ok": True,
         "data": {
@@ -603,11 +626,9 @@ def redeem_invite(
             "status": data.get("status") or "joined",
             "access": data.get("access"),
             "key_reused": key_reused,
+            "kind": data.get("kind") or ("device" if is_device else "named"),
         },
-        "message": (
-            f"EverOS: joined project {project} as {data.get('access') or 'member'} ({who}) on {target_url}. "
-            f"{saved_note}; memory is active from your next message.{env_note}"
-        ),
+        "message": f"{headline} {saved_note}; memory is active from your next message.{env_note}",
     }
 
 

@@ -212,15 +212,17 @@ export async function redeemInvite({
       method: "POST",
       headers,
       body: JSON.stringify(body),
+      redirect: "manual",
       signal,
     });
     if (res.status === 401 && sentAuth) {
       // Saved key on the same engine was rejected/revoked; retry the explicit
-      // admin-issued invite code anonymously once to recover automatically.
+      // invite/connect code anonymously once to recover automatically.
       res = await fetchImpl(`${targetUrl}/api/v3/collab/invites/redeem`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
+        redirect: "manual",
         signal,
       });
     }
@@ -228,12 +230,18 @@ export async function redeemInvite({
     const reason = error?.cause?.code ?? error?.cause?.message ?? error?.message ?? String(error);
     return { ok: false, message: `EverOS: cannot reach ${targetUrl} (${reason}).` };
   }
+  if (res.status >= 300 && res.status < 400) {
+    return { ok: false, message: `EverOS: refused redirect (HTTP ${res.status}) from ${targetUrl}; use the engine's direct URL.` };
+  }
   const payload = await res.json().catch(() => null);
   if (!res.ok) {
     const msg = payload?.error?.message ?? `HTTP ${res.status}`;
     return { ok: false, message: `EverOS: invite refused by ${targetUrl}: ${msg}.` };
   }
-  const data = payload?.data ?? {};
+  const data = payload?.data && typeof payload.data === "object" ? payload.data : null;
+  if (!data || (!data.key_reused && !data.key)) {
+    return { ok: false, message: `EverOS: unexpected redeem response from ${targetUrl}; credentials were not saved. Generate a fresh code and retry.` };
+  }
   if (!data.key_reused && data.key) {
     try {
       writeClientConfig(config.clientConfig, {
@@ -246,29 +254,35 @@ export async function redeemInvite({
     } catch (error) {
       return {
         ok: false,
-        message: `EverOS: invite redeemed, but could not write ${config.clientConfig}: ${error.message}.`,
+        message: `EverOS: code redeemed, but could not write ${config.clientConfig}: ${error.message}. Credentials were not saved — fix directory permissions, generate a fresh code, and retry.`,
       };
     }
   }
   const envOverrideNote = (env.EVEROS_URL || env.EVEROS_KEY)
     ? " Note: EVEROS_URL/EVEROS_KEY in your environment overrides client.json until unset."
     : "";
-  const who = data.subject_id ?? "member";
-  const project = data.project_id ?? "the project";
+  const who = data.subject_id || "member";
+  const isDevice = data.kind === "device" || !data.project_id;
+  const project = data.project_id || "the project";
   if (data.status === "pending_approval") {
     const pendingDetail = data.key_reused
       ? `Your existing credentials stay active; project ${project} will appear once approved.`
       : `Your credentials were saved locally to ${config.clientConfig}, and memory/workspace access stays inactive until a project admin approves your request for project ${project}.`;
     return {
       ok: true,
-      data: { subject_id: data.subject_id, project_id: data.project_id, status: data.status, key_reused: Boolean(data.key_reused) },
+      data: { subject_id: data.subject_id, project_id: data.project_id, status: data.status, key_reused: Boolean(data.key_reused), kind: data.kind ?? "team_link" },
       message: `EverOS: invite redeemed for ${targetUrl} as ${who}. Waiting for admin approval. ${pendingDetail}${envOverrideNote}`,
     };
   }
   const savedNote = data.key_reused ? "Your existing credentials were reused" : `Credentials saved to ${config.clientConfig}`;
+  const headline = isDevice
+    ? (data.key_reused
+      ? `EverOS: already connected to ${targetUrl} as ${who}.`
+      : `EverOS: connected to ${targetUrl} as ${who}.`)
+    : `EverOS: joined project ${project} as ${data.access ?? "member"} (${who}) on ${targetUrl}.`;
   return {
     ok: true,
-    data: { subject_id: data.subject_id, project_id: data.project_id, status: data.status, access: data.access, key_reused: Boolean(data.key_reused) },
-    message: `EverOS: joined project ${project} as ${data.access ?? "member"} (${who}) on ${targetUrl}. ${savedNote}; memory is active from your next message.${envOverrideNote}`,
+    data: { subject_id: data.subject_id, project_id: data.project_id, status: data.status, access: data.access, key_reused: Boolean(data.key_reused), kind: data.kind ?? (isDevice ? "device" : "named") },
+    message: `${headline} ${savedNote}; memory is active from your next message.${envOverrideNote}`,
   };
 }
