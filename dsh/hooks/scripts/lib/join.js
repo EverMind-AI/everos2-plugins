@@ -256,10 +256,13 @@ export async function redeemInvite({
   const who = data.subject_id ?? "member";
   const project = data.project_id ?? "the project";
   if (data.status === "pending_approval") {
+    const pendingDetail = data.key_reused
+      ? `Your existing credentials stay active; project ${project} will appear once approved.`
+      : `Your credentials were saved locally to ${config.clientConfig}, and memory/workspace access stays inactive until a project admin approves your request for project ${project}.`;
     return {
       ok: true,
       data: { subject_id: data.subject_id, project_id: data.project_id, status: data.status, key_reused: Boolean(data.key_reused) },
-      message: `EverOS: invite redeemed for ${targetUrl} as ${who}. Waiting for a project admin to approve your request for project ${project}; memory will activate for it once approved.${envOverrideNote}`,
+      message: `EverOS: invite redeemed for ${targetUrl} as ${who}. Waiting for admin approval. ${pendingDetail}${envOverrideNote}`,
     };
   }
   const savedNote = data.key_reused ? "Your existing credentials were reused" : `Credentials saved to ${config.clientConfig}`;

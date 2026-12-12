@@ -15,7 +15,7 @@ export const AGENT_NAME = "cursor";
  */
 export const COMMAND_PREFIX = "/everos:";
 
-/** Where `everos connect` and the desktop app write the engine address and key; `EVEROS_AUTH__CLIENT_CONFIG` overrides it, as for the engine. */
+/** Where `everos_join` and the desktop app write the engine address and key; `EVEROS_AUTH__CLIENT_CONFIG` overrides it, as for the engine. */
 export const DEFAULT_CLIENT_CONFIG = "~/.config/everos2/client.json";
 
 /** SessionStart's one call (`GET /me`): it only has to tell "memory works" from "memory is off". */

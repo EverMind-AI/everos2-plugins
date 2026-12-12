@@ -124,10 +124,13 @@ function watchForConnect(baseline = configSignature()) {
 
 function joinToolFor(reason = null) {
   if (!reason) return JOIN_TOOL;
-  const authRejected = /\bHTTP (?:401|403)\b/i.test(reason);
-  const hint = authRejected
-    ? "The saved key was rejected — call everos_join with a fresh invite code (evr-inv-...) from an admin on the same engine, or switch engines via the EverOS desktop app."
-    : "Start the engine, or switch engines via the EverOS desktop app / local client.json.";
+  const pendingApproval = /pending_approval|waiting for an admin to approve/i.test(reason);
+  const authRejected = !pendingApproval && /\bHTTP (?:401|403)\b/i.test(reason);
+  const hint = pendingApproval
+    ? "Your join request is still waiting for a project admin to approve it; start a new agent session (or reload MCP tools) once approved."
+    : authRejected
+      ? "The saved key was rejected — call everos_join with a fresh invite code (evr-inv-...) from an admin on the same engine, or switch engines via the EverOS desktop app."
+      : "Start the engine, or switch engines via the EverOS desktop app / local client.json.";
   return {
     ...JOIN_TOOL,
     description: `${JOIN_TOOL.description} (Saved engine unavailable: ${reason}. ${hint})`,

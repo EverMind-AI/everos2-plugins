@@ -494,7 +494,8 @@ def redeem_invite(
             "ok": False,
             "message": (
                 f'EverOS: profile "{cfg.profile}" in {cfg.client_config} is already connected to {saved_url}. '
-                "Set EVEROS_PROFILE=<name> to keep both engines, or pass force: true to replace it."
+                "To switch to a different engine, update/remove that profile locally (or use the EverOS desktop app) "
+                "or set EVEROS_PROFILE=<name> to keep both engines."
             ),
         }
 
@@ -571,6 +572,11 @@ def redeem_invite(
         else ""
     )
     if data.get("status") == "pending_approval":
+        pending_detail = (
+            f"Your existing credentials stay active; project {project} will appear once approved."
+            if key_reused
+            else f"Your credentials were saved locally to {cfg.client_config}, and memory/workspace access stays inactive until a project admin approves your request for project {project}."
+        )
         return {
             "ok": True,
             "data": {
@@ -580,8 +586,8 @@ def redeem_invite(
                 "key_reused": key_reused,
             },
             "message": (
-                f"EverOS: invite redeemed for {target_url} as {who}. Waiting for a project admin "
-                f"to approve your request for project {project}; memory will activate once approved.{env_note}"
+                f"EverOS: invite redeemed for {target_url} as {who}. Waiting for admin approval. "
+                f"{pending_detail}{env_note}"
             ),
         }
     saved_note = (

@@ -78,8 +78,8 @@ function pickProfile(saved, wanted) {
 
 /**
  * Where the engine is and which key to show: `EVEROS_URL` / `EVEROS_KEY`, else
- * the profile of the client configuration that `everos connect` or the desktop
- * app wrote - the same order as the engine's own CLI. The file is read on every
+ * the profile of the client configuration written by `everos_join` or the desktop
+ * app - the same order as the engine's own CLI. The file is read on every
  * hook, so connecting takes effect without restarting the host. Who the plugin
  * acts as comes from the key alone.
  */
