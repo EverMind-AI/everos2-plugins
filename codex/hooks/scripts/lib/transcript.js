@@ -238,7 +238,13 @@ export function toEverosMessages(entries, { userId, agentId, userPrompt }) {
   // A tool result whose call is not in this turn is an answer with no question.
   // EverOS rejects role="tool" without a tool_call_id outright; an orphan one it
   // accepts but everalgo then sees a result for a request it never saw.
-  const redact = (s) => (typeof s === "string" ? s.replace(/evr-inv-[a-z2-7]+/gi, "[redacted-invite-code]") : s);
+  const redact = (s) =>
+    typeof s === "string"
+      ? s
+          .replace(/evr-inv-[a-z2-7]+/gi, "[redacted-invite-code]")
+          .replace(/\bevk_[A-Za-z0-9_-]{8,}\b/g, "[redacted-api-key]")
+          .replace(/("code"\s*:\s*")([0-9a-f]{32})(")/gi, "$1[redacted-invite-code]$3")
+      : s;
   const known = new Set();
   const kept = [];
   for (const message of messages) {

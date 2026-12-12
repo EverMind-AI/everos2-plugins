@@ -63,9 +63,10 @@ export function gitWork(cwd, git = defaultGit) {
 export function intentOf(prompt) {
   const text = stripHostWrappers(String(prompt ?? ""))
     .replace(/evr-inv-[a-z2-7]+/gi, "[redacted-invite-code]")
+    .replace(/\bevk_[A-Za-z0-9_-]{8,}\b/g, "[redacted-api-key]")
     .replace(/\s+/g, " ")
     .trim();
-  if (!text || text === "[redacted-invite-code]" || !shouldRecall(text)) return null;
+  if (!text || text === "[redacted-invite-code]" || text === "[redacted-api-key]" || !shouldRecall(text)) return null;
   return text.slice(0, INTENT_MAX_CHARS);
 }
 
@@ -84,6 +85,10 @@ export async function reportActivity(client, { hostSessionId, dataDir, cwd, prom
   const intent = state.intent ?? intentOf(prompt);
   if (intent && !state.intent) updateState(dataDir, hostSessionId, { intent });
   const work = gitWork(cwd, git) ?? { branch: null, base_sha: null, paths: [] };
+  // Re-check upload/destination right before sending so a concurrent /everos:off
+  // or /everos:personal during gitWork never leaks branch/paths/intent.
+  const fresh = readState(dataDir, hostSessionId);
+  if (!fresh.upload || fresh.destination === "personal" || !fresh.project?.id) return null;
   const session = engineSessionIdFor(dataDir, hostSessionId);
   let out;
   try {

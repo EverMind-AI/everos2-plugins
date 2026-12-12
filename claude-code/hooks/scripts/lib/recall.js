@@ -75,7 +75,11 @@ export async function recall(input, { config, debug }) {
     debug(`recall session identity failed: ${error.message}`);
     if (state.destination === "auto") updateState(config.dataDir, sessionId, { project: undefined });
   }
-  if (state.destination === "personal") project = null;
+  // Re-check upload state right before sending the query in case /everos:off
+  // completed while ensureSession was in flight.
+  const latestState = readState(config.dataDir, sessionId);
+  if (!latestState.upload) return undefined;
+  if (latestState.destination === "personal") project = null;
   let failure = null;
   // A conflicting/unverified id could make the engine infer a project even
   // when project_id is omitted. Degrade to a search without caller identity.

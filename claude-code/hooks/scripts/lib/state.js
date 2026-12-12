@@ -96,21 +96,59 @@ function parseState(raw) {
   };
 }
 
-export function readState(dataDir, hostSessionId) {
-  try {
-    return parseState(JSON.parse(fs.readFileSync(statePath(dataDir, hostSessionId), "utf8")));
-  } catch {
-    return EMPTY();
-  }
+const LOCK_STALE_MS = 5000;
+const LOCK_WAIT_MS = 500;
+const SLEEP_ARR = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepMs(ms) {
+  Atomics.wait(SLEEP_ARR, 0, 0, ms);
 }
 
 /**
- * Write via a temporary file and rename, so a reader never sees half a document.
- * An unwritable directory (read-only home, full disk) degrades instead of
- * throwing: a hook that throws here would exit with memory silently gone.
+ * Serialize state writes across concurrent hook processes. Never runs `fn`
+ * unlocked: if lock acquisition fails or times out, `onBusy()` runs instead
+ * so a stale snapshot can never overwrite an explicit `/everos:off` setting.
  */
-export function writeState(dataDir, hostSessionId, state) {
-  const file = statePath(dataDir, hostSessionId);
+function withStateLock(file, fn, onBusy) {
+  const lockFile = `${file}.lock`;
+  let acquired = false;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch { return onBusy(); }
+  while (Date.now() < deadline) {
+    try {
+      const fd = fs.openSync(lockFile, "wx", 0o600);
+      fs.closeSync(fd);
+      acquired = true;
+      break;
+    } catch (err) {
+      if (err?.code !== "EEXIST") return onBusy();
+      try {
+        const st = fs.statSync(lockFile);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) fs.unlinkSync(lockFile);
+      } catch { /* raced */ }
+      sleepMs(5);
+    }
+  }
+  if (!acquired) return onBusy();
+  try {
+    return fn();
+  } finally {
+    try { fs.unlinkSync(lockFile); } catch { /* ignore */ }
+  }
+}
+
+export function readState(dataDir, hostSessionId) {
+  try {
+    return parseState(JSON.parse(fs.readFileSync(statePath(dataDir, hostSessionId), "utf8")));
+  } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return EMPTY();
+    // Existing state file is unreadable or corrupt: fail-closed so an explicit
+    // /everos:off or /everos:personal setting is never silently reverted to upload:true.
+    return { ...EMPTY(), upload: false, destination: "personal" };
+  }
+}
+
+function writeStateUnlocked(file, state) {
   const temp = `${file}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -124,18 +162,41 @@ export function writeState(dataDir, hostSessionId, state) {
   }
 }
 
+/**
+ * Write via a locked temporary file and rename, so concurrent hooks never
+ * clobber `/everos:off` or leave a half-written document. Returns false when
+ * the directory is unwritable or the lock cannot be acquired.
+ */
+export function writeState(dataDir, hostSessionId, state) {
+  const file = statePath(dataDir, hostSessionId);
+  return withStateLock(file, () => writeStateUnlocked(file, state), () => false);
+}
+
 export function updateState(dataDir, hostSessionId, patch) {
-  const next = { ...readState(dataDir, hostSessionId), ...patch };
-  writeState(dataDir, hostSessionId, next);
-  return next;
+  const file = statePath(dataDir, hostSessionId);
+  return withStateLock(
+    file,
+    () => {
+      const next = { ...readState(dataDir, hostSessionId), ...patch };
+      writeStateUnlocked(file, next);
+      return next;
+    },
+    () => readState(dataDir, hostSessionId),
+  );
 }
 
 /** True at most once per session: the caller may print a "memory is off" line. */
 export function claimWarning(dataDir, hostSessionId) {
-  const state = readState(dataDir, hostSessionId);
-  if (state.warned) return false;
-  writeState(dataDir, hostSessionId, { ...state, warned: true });
-  return true;
+  const file = statePath(dataDir, hostSessionId);
+  return withStateLock(
+    file,
+    () => {
+      const state = readState(dataDir, hostSessionId);
+      if (state.warned) return false;
+      return writeStateUnlocked(file, { ...state, warned: true });
+    },
+    () => false,
+  );
 }
 
 /**
@@ -146,11 +207,18 @@ export function claimWarning(dataDir, hostSessionId) {
  */
 export function rememberPrompt(dataDir, hostSessionId, turnId, prompt) {
   if (!turnId || typeof prompt !== "string" || prompt.trim() === "") return;
-  const state = readState(dataDir, hostSessionId);
-  const prompts = { ...state.prompts, [turnId]: prompt.slice(0, PROMPT_KEY_MAX_CHARS) };
-  const keys = Object.keys(prompts);
-  for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS))) delete prompts[stale];
-  writeState(dataDir, hostSessionId, { ...state, prompts });
+  const file = statePath(dataDir, hostSessionId);
+  withStateLock(
+    file,
+    () => {
+      const state = readState(dataDir, hostSessionId);
+      const prompts = { ...state.prompts, [turnId]: prompt.slice(0, PROMPT_KEY_MAX_CHARS) };
+      const keys = Object.keys(prompts);
+      for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS))) delete prompts[stale];
+      writeStateUnlocked(file, { ...state, prompts });
+    },
+    () => {},
+  );
 }
 
 /** Sessions end without telling us; sweep the leftovers on SessionEnd, keeping a user's switch. */
@@ -166,7 +234,12 @@ export function pruneState(dataDir, ttlDays = STATE_TTL_DAYS) {
     try {
       if (fs.statSync(file).mtimeMs >= cutoff) continue;
       let state;
-      try { state = parseState(JSON.parse(fs.readFileSync(file, "utf8"))); } catch { state = EMPTY(); }
+      try {
+        state = parseState(JSON.parse(fs.readFileSync(file, "utf8")));
+      } catch {
+        // Corrupt or unreadable state file must fail-closed; never prune it away.
+        continue;
+      }
       if (!state.upload || state.destination === "personal" || Boolean(state.boundProject) || state.engineSessionId) continue;
       fs.unlinkSync(file);
       removed += 1;

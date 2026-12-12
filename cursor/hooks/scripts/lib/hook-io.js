@@ -99,12 +99,12 @@ export async function runHook(eventName, handler) {
 
   const payload = {};
   if (eventName === "preToolUse" || eventName === "beforeMCPExecution") {
+    // Only emit an explicit decision when denying; omitting output defers to
+    // Cursor's native permission prompt instead of auto-approving shell/MCP calls.
     if (result?.deny) {
       payload.permission = "deny";
       payload.user_message = result.deny;
       payload.agent_message = result.deny;
-    } else {
-      payload.permission = "allow";
     }
   } else if (result?.stop) {
     payload.continue = false;

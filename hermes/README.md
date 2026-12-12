@@ -13,7 +13,7 @@ Zero-dependency Python `MemoryProvider` plugin that connects [Hermes Agent](http
 
 ```bash
 # From a GitHub plugins repo:
-hermes plugins install EverMind-AI/everos2-plugins/hermes --enable
+hermes plugins install <owner>/<repo>/clients/plugins/hermes
 # Or from a local git checkout:
 hermes plugins install "file:///path/to/everos2-plugins#hermes"
 ```

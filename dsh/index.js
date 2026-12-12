@@ -38,8 +38,14 @@ function agentSessionId(agent) {
   return String(agent?.sessionId ?? agent?.session?.id ?? agent?.id ?? "dsh-session");
 }
 
-function agentCwd(agent) {
-  return agent?.cwd ?? agent?.session?.meta?.cwd ?? process.cwd();
+function agentCwd(agent, fallback = null) {
+  return (
+    agent?.cwd
+    ?? agent?.session?.header?.cwd
+    ?? agent?.session?.meta?.cwd
+    ?? fallback
+    ?? process.cwd()
+  );
 }
 
 function isUserMessage(msg) {
@@ -128,7 +134,11 @@ export function apply(ctx) {
 
   ctx.on("agent/created", ({ agent } = {}) => {
     if (!agent) return;
-    sessionCwds.set(agentSessionId(agent), agentCwd(agent));
+    const sid = agentSessionId(agent);
+    const explicit = agent?.cwd ?? agent?.session?.header?.cwd ?? agent?.session?.meta?.cwd;
+    if (explicit || !sessionCwds.has(sid)) {
+      sessionCwds.set(sid, explicit ?? process.cwd());
+    }
   });
 
   ctx.on("agent/pre-step", async (payload, next) => {
@@ -137,7 +147,7 @@ export function apply(ctx) {
     try {
       const config = loadConfig();
       const sessionId = agentSessionId(payload?.agent);
-      const cwd = agentCwd(payload?.agent);
+      const cwd = agentCwd(payload?.agent, sessionCwds.get(sessionId));
       sessionCwds.set(sessionId, cwd);
       const msgs = Array.isArray(decision.messages) ? decision.messages : [];
       const userMsgs = msgs.filter(isUserMessage);

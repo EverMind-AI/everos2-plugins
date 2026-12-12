@@ -98,6 +98,11 @@ runHook("PostToolUse", async (input, ctx) => {
     contentType: page.type,
     data,
   };
+  // Re-check upload state right before uploading the artifact in case /everos:off ran in flight.
+  if (!readState(config.dataDir, input.session_id).upload) {
+    debug("skipped: upload turned off before artifact upload");
+    return undefined;
+  }
   let doc;
   for (;;) {
     try {

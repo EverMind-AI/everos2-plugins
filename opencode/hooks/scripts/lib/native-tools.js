@@ -20,10 +20,6 @@ export const NATIVE_TOOLS = [
         code: { type: "string", description: "Invite code (evr-inv-...) or full invitation message containing it." },
         name: { type: "string", description: "Optional display name (defaults to git config user.name)." },
         email: { type: "string", description: "Optional email address." },
-        force: {
-          type: "boolean",
-          description: "Replace the saved profile when switching to a different engine URL (not needed to join another project or recover a revoked key on the same engine).",
-        },
       },
       required: ["code"],
     },
@@ -134,11 +130,12 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
   if (denied) return { ok: false, text: denied };
 
   if (toolName === "everos_join") {
+    // Never let a model-supplied tool argument overwrite a different saved engine URL.
     const res = await redeemInvite({
       rawCode: args?.code ?? "",
       name: args?.name ?? null,
       email: args?.email ?? null,
-      force: Boolean(args?.force),
+      force: false,
       config,
       cwd: cwd ?? process.cwd(),
       env,
@@ -160,11 +157,12 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
         ? undefined
         : (state.destination === "project" ? state.boundProject?.id : state.project?.id);
     const projectId = args?.project_id ?? inferredProject;
+    const canSendSession = hostSessionId && (state.destination !== "personal" || state.personalConfirmed === true);
     const mcpArgs = {
       query: String(args?.query ?? ""),
       ...(args?.top_k ? { top_k: args.top_k } : {}),
       ...(projectId ? { project_id: projectId } : {}),
-      ...(hostSessionId ? { caller_session_id: engineSessionIdFor(config.dataDir, hostSessionId) } : {}),
+      ...(canSendSession ? { caller_session_id: engineSessionIdFor(config.dataDir, hostSessionId) } : {}),
     };
     return callEngineMcp(config, cwd, "memory_search", mcpArgs, signal);
   }

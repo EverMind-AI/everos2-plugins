@@ -112,9 +112,9 @@ export async function runHook(eventName, handler) {
 
   let payload = {};
   if (eventName === "PreToolUse") {
-    payload = result?.deny
-      ? { decision: "deny", reason: result.deny }
-      : { decision: "allow" };
+    // Only emit an explicit decision when denying; omitting output defers to
+    // Antigravity's normal approval policy instead of auto-approving unrelated MCP servers.
+    payload = result?.deny ? { decision: "deny", reason: result.deny } : {};
   } else if (eventName === "Stop") {
     payload = { decision: "allow" };
   } else if (result?.stop) {

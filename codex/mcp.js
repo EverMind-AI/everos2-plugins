@@ -54,11 +54,6 @@ const JOIN_TOOL = {
       code: { type: "string", description: "Invite code (evr-inv-...) or full invitation message containing it." },
       name: { type: "string", description: "Optional display name (defaults to git config user.name)." },
       email: { type: "string", description: "Optional email address." },
-      force: {
-        type: "boolean",
-        description:
-          "Replace the saved profile when switching to a different engine URL (not needed to join another project or recover a revoked key on the same engine).",
-      },
     },
     required: ["code"],
   },
@@ -131,8 +126,8 @@ function joinToolFor(reason = null) {
   if (!reason) return JOIN_TOOL;
   const authRejected = /\bHTTP (?:401|403)\b/i.test(reason);
   const hint = authRejected
-    ? "The saved key was rejected — call everos_join with a fresh invite code (evr-inv-...) from an admin (pass force: true if switching to a different engine)."
-    : "Start the engine, or pass force: true to switch to a different engine.";
+    ? "The saved key was rejected — call everos_join with a fresh invite code (evr-inv-...) from an admin on the same engine, or switch engines via the EverOS desktop app."
+    : "Start the engine, or switch engines via the EverOS desktop app / local client.json.";
   return {
     ...JOIN_TOOL,
     description: `${JOIN_TOOL.description} (Saved engine unavailable: ${reason}. ${hint})`,
@@ -205,11 +200,13 @@ function codexHooksStatus() {
 
 async function handleJoinTool(args) {
   const config = loadConfig();
+  // Never let a model-supplied tool argument overwrite a different saved engine URL;
+  // switching engines requires out-of-band user action (desktop app or removing client.json).
   const result = await redeemInvite({
     rawCode: args?.code ?? "",
     name: args?.name ?? null,
     email: args?.email ?? null,
-    force: Boolean(args?.force),
+    force: false,
     config,
     cwd: process.env.CLAUDE_PROJECT_DIR || process.cwd(),
   });
@@ -266,7 +263,11 @@ async function forward(line, timeoutMs = CALL_TIMEOUT_MS) {
     throw new Error(`cannot reach ${url}: ${error?.cause?.code ?? error?.cause?.message ?? error?.message ?? error}`);
   }
   const text = await res.text();
-  if (res.status === 202 || text.trim() === "") return null;
+  if (res.status === 202) return null;
+  if (text.trim() === "") {
+    if (res.ok) return null;
+    throw new Error(`HTTP ${res.status}: empty response`);
+  }
   let body;
   try {
     body = JSON.parse(text);

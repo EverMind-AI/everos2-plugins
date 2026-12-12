@@ -23,13 +23,16 @@ function foreignSessionFilter(filters, ownSession) {
 
 runHook("PreToolUse", async (input, { config }) => {
   const tool = String(input.tool_name ?? "").replace(/^(?:mcp__plugin_everos_everos__|mcp__everos__)/, "");
-  if (tool === "everos_join" || tool === "everos_status") return undefined;
+  if (tool === "everos_status") return undefined;
   const hostSessionId = input.session_id ?? "unknown";
   const state = readState(config.dataDir, hostSessionId);
   if (!state.upload) {
     return { deny: `EverOS: upload is off for this session, so its memory tools are not used. The user can turn it on with ${COMMAND_PREFIX}on.` };
   }
   if (state.destination !== "personal") return undefined;
+  if (tool === "everos_join") {
+    return { deny: "EverOS: this session is in personal mode; everos_join is disabled. Start a normal session to join a project." };
+  }
   const args = input.tool_input && typeof input.tool_input === "object" && !Array.isArray(input.tool_input)
     ? input.tool_input : {};
   const ownSession = engineSessionIdFor(config.dataDir, hostSessionId);

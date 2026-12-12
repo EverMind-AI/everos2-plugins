@@ -83,14 +83,23 @@ function buildZodArgs(z, parameters) {
 export const EverosPlugin = async (pluginCtx = {}) => {
   const baseCwd = pluginCtx.directory ?? pluginCtx.worktree ?? process.cwd();
   const clientApi = pluginCtx.client ?? null;
+  const MAX_SESSION_STATE = 200;
   const sessionState = new Map();
 
   const getCtx = (sessionId) => {
     const id = sessionId || "default";
     let entry = sessionState.get(id);
-    if (!entry) {
-      entry = { noticed: false, lastPrompt: "", lastPromptSig: "", lastRecalledSig: "", pendingContext: [], turnSeq: 0, msgSeq: 0 };
+    if (entry) {
+      // Refresh LRU position
+      sessionState.delete(id);
       sessionState.set(id, entry);
+      return entry;
+    }
+    entry = { noticed: false, lastPrompt: "", lastPromptSig: "", lastRecalledSig: "", pendingContext: [], turnSeq: 0, msgSeq: 0 };
+    sessionState.set(id, entry);
+    if (sessionState.size > MAX_SESSION_STATE) {
+      const oldest = sessionState.keys().next().value;
+      if (oldest !== undefined) sessionState.delete(oldest);
     }
     return entry;
   };
@@ -283,6 +292,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
               debug,
             });
           }
+          mem.lastPrompt = "";
           return;
         }
 
@@ -293,6 +303,10 @@ export const EverosPlugin = async (pluginCtx = {}) => {
               await endActivity(engine, { hostSessionId: sessionId, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug });
             }
             await seal(engine, { hostSessionId: sessionId, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug }).catch(() => {});
+          }
+          if (event.type === "session.compacted") {
+            const mem = sessionState.get(sessionId);
+            if (mem) mem.lastPrompt = "";
           }
           if (event.type === "session.deleted") {
             clearSessionBuffer(sessionId);

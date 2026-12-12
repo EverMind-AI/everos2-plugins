@@ -84,6 +84,7 @@ _EVEROS_MEMORY_BLOCK_RE = re.compile(
 )
 _XML_TAG_RE = re.compile(r"<(\s*/?\s*[A-Za-z][A-Za-z0-9_:-]*[^>]*)>")
 _INVITE_CODE_RE = re.compile(r"evr-inv-[a-z2-7]+", re.I)
+_API_KEY_RE = re.compile(r"evk_[A-Za-z0-9_-]{8,}")
 _YAML_FRONTMATTER_RE = re.compile(r"\A---\s*\n.*?\n---\s*(?:\n|\Z)", re.S)
 _PROFILE_EVERY_RECALLS = 10
 _TOOL_RESULT_MAX_CHARS = 8000
@@ -98,7 +99,10 @@ def _now_ms() -> int:
 
 
 def _redact_invite_codes(text: str) -> str:
-    return _INVITE_CODE_RE.sub("[redacted-invite-code]", text)
+    return _API_KEY_RE.sub(
+        "[redacted-api-key]",
+        _INVITE_CODE_RE.sub("[redacted-invite-code]", text),
+    )
 
 
 def _redact_tool_arguments(fn_name: str, args_str: str) -> str:
@@ -460,10 +464,6 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Optional email address.",
                 },
-                "force": {
-                    "type": "boolean",
-                    "description": "Replace the saved profile when switching to a different engine URL (not needed to join another project or recover a revoked key on the same engine).",
-                },
             },
             "required": ["code"],
         },
@@ -509,6 +509,27 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "description": "Optional project ID (defaults to the current workspace's project).",
                 }
             },
+        },
+    },
+    {
+        "name": "everos_read",
+        "description": (
+            "Open a project wiki page (wiki:<path>), entity bundle (entity:<name>), "
+            "source document (source:<id>), or cited chunk (chunk:<id>) from EverOS 2.0."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ref": {
+                    "type": "string",
+                    "description": "Typed reference, e.g. wiki:index.md, wiki:decisions.md, entity:billing, source:<id>, or chunk:<id>.",
+                },
+                "project_id": {
+                    "type": "string",
+                    "description": "Optional project ID (defaults to the current workspace's project).",
+                },
+            },
+            "required": ["ref"],
         },
     },
 ]
@@ -652,9 +673,11 @@ class EverosMemoryProvider(MemoryProvider):
         self._pending_batch.clear()
 
     def _client_with_gen(self) -> tuple[ClientConfig, Everos2Client | None, int]:
-        cfg = load_client_config()
-        sig = (cfg.url, cfg.key)
+        # Load config inside self._lock so a stale disk snapshot from another thread
+        # can never overwrite a newer post-join _cfg_sig or reset post-join caches.
         with self._lock:
+            cfg = load_client_config()
+            sig = (cfg.url, cfg.key)
             if sig != self._cfg_sig:
                 # Credentials changed externally (e.g. another session ran everos_join):
                 # bump generation, invalidate cached engine/project session state, and
@@ -686,6 +709,7 @@ class EverosMemoryProvider(MemoryProvider):
         *,
         timeout: float = DEFAULT_TIMEOUT_S,
         expected_gen: int | None = None,
+        deadline_monotonic: float | None = None,
     ) -> tuple[str, str | None]:
         with self._lock:
             if expected_gen is not None and self._cfg_gen != expected_gen:
@@ -714,11 +738,20 @@ class EverosMemoryProvider(MemoryProvider):
         else:
             attempt_num = 2
         for _probe in range(16):
+            if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                raise TimeoutError("session open deadline exceeded")
             rotated = False
             for idx, attempt_anchors in enumerate(anchor_tries):
+                if deadline_monotonic is not None:
+                    rem = deadline_monotonic - time.monotonic()
+                    if rem <= 0:
+                        raise TimeoutError("session open deadline exceeded")
+                    call_timeout = max(0.25, min(timeout, rem))
+                else:
+                    call_timeout = timeout
                 try:
                     opened = client.open_session(
-                        session_id=esid, anchors=attempt_anchors, timeout=timeout
+                        session_id=esid, anchors=attempt_anchors, timeout=call_timeout
                     )
                     project_id = opened.get("project_id")
                     break
@@ -727,7 +760,7 @@ class EverosMemoryProvider(MemoryProvider):
                         continue
                     if err.status == 409:
                         try:
-                            existing = client.get_session(esid, timeout=timeout)
+                            existing = client.get_session(esid, timeout=call_timeout)
                             project_id = existing.get("project_id")
                         except EverosError:
                             pass
@@ -786,11 +819,17 @@ class EverosMemoryProvider(MemoryProvider):
 
         try:
             esid, project_id = self._ensure_session(
-                client, sid, timeout=_rem(2.5), expected_gen=gen
+                client,
+                sid,
+                timeout=_rem(2.5),
+                expected_gen=gen,
+                deadline_monotonic=deadline,
             )
             if time.monotonic() >= deadline:
                 return ""
             with self._lock:
+                if self._cfg_gen != gen:
+                    return ""
                 want_profile = self._recall_count % _PROFILE_EVERY_RECALLS == 0
                 self._recall_count += 1
             found = client.search(
@@ -800,6 +839,9 @@ class EverosMemoryProvider(MemoryProvider):
                 project_id=project_id,
                 timeout=_rem(3.0),
             )
+            with self._lock:
+                if self._cfg_gen != gen:
+                    return ""
             profile = None
             if want_profile and (deadline - time.monotonic()) >= 1.0:
                 try:
@@ -1263,14 +1305,14 @@ class EverosMemoryProvider(MemoryProvider):
                 raw_code=str(args.get("code") or ""),
                 name=args.get("name"),
                 email=args.get("email"),
-                force=bool(args.get("force")),
+                force=False,
                 cwd=cwd,
             )
             if res.get("ok"):
-                # Reset cached session state so the next turn opens cleanly on the joined engine
-                # and shutdown never sends a ghost seal for an old engine's session.
-                new_cfg = load_client_config()
+                # Reset cached session state under lock while re-reading client.json
+                # so no concurrent _client_with_gen() can overwrite the new signature.
                 with self._lock:
+                    new_cfg = load_client_config()
                     self._cfg = new_cfg
                     self._cfg_sig = (new_cfg.url, new_cfg.key)
                     self._reset_session_caches_locked()
@@ -1344,7 +1386,16 @@ class EverosMemoryProvider(MemoryProvider):
             mcp_args = {}
             if args.get("project_id"):
                 mcp_args["project_id"] = str(args["project_id"])
+            if sid:
+                mcp_args["session"] = self._engine_sid(sid)
             out = client.call_mcp_tool("navigation", mcp_args, cwd=cwd)
+            return json.dumps(out, ensure_ascii=False)
+
+        if tool_name == "everos_read":
+            mcp_args = {"ref": str(args.get("ref") or "")}
+            if args.get("project_id"):
+                mcp_args["project_id"] = str(args["project_id"])
+            out = client.call_mcp_tool("read", mcp_args, cwd=cwd)
             return json.dumps(out, ensure_ascii=False)
 
         raise NotImplementedError(f"Provider {self.name} does not handle tool {tool_name}")

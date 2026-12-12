@@ -205,7 +205,13 @@ export function toEverosMessages(entries, { userId, agentId }) {
   // saw. The engine itself only refuses role="tool" with NO tool_call_id (422),
   // which the filter above already makes unrepresentable. Across 3407 real 1.x
   // turns this dropped 26 of 26081 tool rows.
-  const redact = (s) => (typeof s === "string" ? s.replace(/evr-inv-[a-z2-7]+/gi, "[redacted-invite-code]") : s);
+  const redact = (s) =>
+    typeof s === "string"
+      ? s
+          .replace(/evr-inv-[a-z2-7]+/gi, "[redacted-invite-code]")
+          .replace(/\bevk_[A-Za-z0-9_-]{8,}\b/g, "[redacted-api-key]")
+          .replace(/("code"\s*:\s*")([0-9a-f]{32})(")/gi, "$1[redacted-invite-code]$3")
+      : s;
   const known = new Set();
   const kept = [];
   for (const message of messages) {

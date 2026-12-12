@@ -1,8 +1,8 @@
 import { engineSessionIdFor, readState } from "./state.js";
 import { COMMAND_PREFIX } from "./constants.js";
 
-const PERSONAL_TOOLS = new Set(["memory_search", "raw_read", "memory_correct", "everos_memory_search", "everos_status", "everos_join"]);
-const ALWAYS_ALLOWED = new Set(["everos_join", "everos_status"]);
+const PERSONAL_TOOLS = new Set(["memory_search", "raw_read", "memory_correct", "everos_memory_search", "everos_status"]);
+const ALWAYS_ALLOWED = new Set(["everos_status"]);
 const concrete = (value) => value !== undefined && value !== null && value !== "";
 
 function foreignSessionFilter(filters, ownSession) {
@@ -40,6 +40,9 @@ export function checkToolAllowed(rawToolName, rawInput, hostSessionId, config) {
     return `EverOS: upload is off for this session, so its memory tools are not used. The user can turn it on with ${COMMAND_PREFIX}on.`;
   }
   if (state.destination !== "personal") return null;
+  if (tool === "everos_join") {
+    return "EverOS: this session is in personal mode; everos_join is disabled. Start a normal session to join a project.";
+  }
   const args = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput) ? rawInput : {};
   const ownSession = engineSessionIdFor(config.dataDir, hostSessionId || "unknown");
   const confirmedOwn = state.personalConfirmed ? ownSession : null;

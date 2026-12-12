@@ -182,7 +182,7 @@ export async function redeemInvite({
   if (savedUrl && savedProfile?.key && savedProfile?.subject !== "default" && savedUrl !== targetUrl && !force) {
     return {
       ok: false,
-      message: `EverOS: profile "${config.profile}" in ${config.clientConfig} is already connected to ${savedUrl}. Set EVEROS_PROFILE=<name> to keep both engines, or pass force: true to replace it.`,
+      message: `EverOS: profile "${config.profile}" in ${config.clientConfig} is already connected to ${savedUrl}. To switch to a different engine, update/remove that profile locally (or use the EverOS desktop app) or set EVEROS_PROFILE=<name>.`,
     };
   }
   const displayName = (name && String(name).trim()) || gitUserName(cwd) || undefined;

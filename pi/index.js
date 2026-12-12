@@ -30,7 +30,6 @@ import {
  */
 export default function everosPiExtension(pi) {
   let noticedSession = null;
-  let turnSeq = 0;
   const pendingWrites = new Map(); // sessionId -> Set<Promise>
 
   const trackWrite = (sessionId, promise) => {
@@ -153,9 +152,8 @@ export default function everosPiExtension(pi) {
       if (!isConnected(config) || !readState(config.dataDir, sessionId).upload) return;
       const raw = Array.isArray(event.messages) ? event.messages : [];
       if (!raw.length) return;
-      turnSeq += 1;
-      const turnKey = `${sessionId}:t${turnSeq}`;
-      const stamped = rememberTurn(sessionId, raw);
+      const { stamped, turnKey, duplicate } = rememberTurn(sessionId, raw);
+      if (duplicate || !stamped.length) return;
       const messages = toEverosTurnMessages(stamped, {
         userId: config.subject ?? "user",
         agentId: AGENT_NAME,

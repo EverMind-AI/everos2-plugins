@@ -6,9 +6,15 @@ const INJECTED_EVEROS_CONTEXT = /<everos_context\b[^>]*>[\s\S]*?<\/everos_contex
 const INJECTED_EVEROS_BLOCK =
   /(?:<everos_(?:memory|team_rules|live_work|project_overview)\b[^>]*>[\s\S]*?<\/everos_(?:memory|team_rules|live_work|project_overview)>|\[EverOS command result — tell the user verbatim[^\]]*\][\s\S]*?(?=\n\n|$))/gi;
 const INVITE_CODE_RE = /evr-inv-[a-z2-7]+/gi;
+const API_KEY_RE = /\bevk_[A-Za-z0-9_-]{8,}\b/g;
+const BARE_HEX_CODE_RE = /("code"\s*:\s*")([0-9a-f]{32})(")/gi;
 
 function redactInviteCodes(text) {
-  return typeof text === "string" ? text.replace(INVITE_CODE_RE, "[redacted-invite-code]") : text;
+  if (typeof text !== "string") return text;
+  return text
+    .replace(INVITE_CODE_RE, "[redacted-invite-code]")
+    .replace(API_KEY_RE, "[redacted-api-key]")
+    .replace(BARE_HEX_CODE_RE, "$1[redacted-invite-code]$3");
 }
 
 /** Strip plugin-injected EverOS context blocks from captured user messages. */
