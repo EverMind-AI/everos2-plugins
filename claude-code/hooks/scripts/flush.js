@@ -4,7 +4,7 @@ import { isConnected } from "./lib/config.js";
 import { endActivity } from "./lib/activity.js";
 import { createClient, deadline } from "./lib/everos.js";
 import { seal } from "./lib/session.js";
-import { pruneState, readState } from "./lib/state.js";
+import { ensureConnectionScope, pruneState, readStateDetail } from "./lib/state.js";
 import { FLUSH_DISPATCH_MS } from "./lib/constants.js";
 
 // Registered for both SessionEnd and PreCompact: end the session, so its
@@ -21,10 +21,12 @@ runHook("SessionEnd", async (input, ctx) => {
     debug(`${event}: no session_id`);
     return undefined;
   }
-  if (isConnected(config) && readState(config.dataDir, input.session_id).upload) {
+  const detail = readStateDetail(config.dataDir, input.session_id);
+  if (isConnected(config) && detail.ok && detail.state.upload) {
+    ensureConnectionScope(config.dataDir, input.session_id, config);
     const client = createClient(config);
     // the session's live activity ends with it, rather than thirty minutes on
-    if (event === "SessionEnd") {
+    if (event === "SessionEnd" && config.memory !== "agent_memory") {
       await endActivity(client, { hostSessionId: input.session_id, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug });
     }
     try {

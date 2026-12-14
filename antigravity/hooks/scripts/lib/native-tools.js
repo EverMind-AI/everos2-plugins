@@ -1,8 +1,9 @@
 import { resolveAnchors } from "./anchors.js";
 import { isConnected, loadConfig } from "./config.js";
 import { statusLine } from "./commands.js";
+import { COMMAND_PREFIX } from "./constants.js";
 import { redeemInvite } from "./join.js";
-import { engineSessionIdFor, readState } from "./state.js";
+import { engineSessionIdFor, readStateDetail } from "./state.js";
 import { checkToolAllowed } from "./tool-guard-core.js";
 
 const MCP_CALL_TIMEOUT_MS = 30_000;
@@ -36,13 +37,18 @@ export const NATIVE_TOOLS = [
   {
     name: "everos_memory_search",
     label: "EverOS Memory Search",
-    description: "Search team and personal memories, project knowledge items, documents, and decisions in EverOS.",
+    description:
+      "Search personal memories (omit project_id) or personal plus team project memories, knowledge items, documents, and decisions (pass project_id='current' or a project ID, or '*' for all readable projects).",
     parameters: {
       type: "object",
       properties: {
         query: { type: "string", description: "Natural-language search query." },
         top_k: { type: "integer", description: "Maximum number of results to return (default 8)." },
-        project_id: { type: "string", description: "Optional project ID filter." },
+        project_id: {
+          type: "string",
+          description:
+            "Omit for personal memories only; pass 'current' or a project ID for personal plus that project's team knowledge and group chats; pass '*' for all readable projects.",
+        },
       },
       required: ["query"],
     },
@@ -145,18 +151,24 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
   }
 
   if (toolName === "everos_status") {
-    const state = readState(config.dataDir, hostSessionId || "unknown");
+    const detail = readStateDetail(config.dataDir, hostSessionId || "unknown");
     const conn = isConnected(config) ? `Connected to ${config.url}${config.subject ? ` as ${config.subject}` : ""}.` : "Not connected yet (run everos_join with an invite code).";
-    return { ok: true, text: `${conn}\n${statusLine(state)}` };
+    if (!detail.ok) {
+      return {
+        ok: true,
+        text: `${conn}\nEverOS: session state is unreadable; uploading and memory tools are paused for safety. Run ${COMMAND_PREFIX}off or ${COMMAND_PREFIX}on to reset.`,
+      };
+    }
+    return { ok: true, text: `${conn}\n${statusLine(detail.state, config)}` };
   }
 
   if (toolName === "everos_memory_search") {
-    const state = readState(config.dataDir, hostSessionId || "unknown");
-    const inferredProject =
-      state.destination === "personal"
-        ? undefined
-        : (state.destination === "project" ? state.boundProject?.id : state.project?.id);
-    const projectId = args?.project_id ?? inferredProject;
+    const detail = readStateDetail(config.dataDir, hostSessionId || "unknown");
+    if (!detail.ok || !detail.state.upload) {
+      return { ok: false, text: "EverOS: memory search is paused for this session." };
+    }
+    const state = detail.state;
+    const projectId = args?.project_id;
     const canSendSession = hostSessionId && (state.destination !== "personal" || state.personalConfirmed === true);
     const mcpArgs = {
       query: String(args?.query ?? ""),

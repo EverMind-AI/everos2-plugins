@@ -1,103 +1,114 @@
 #!/usr/bin/env node
-/**
- * Sync canonical shared core files from `claude-code/` and `scripts/shared/`
- * into every standalone host adapter directory (`cursor`, `antigravity`,
- * `opencode`, `pi`, `dsh`) so each plugin directory works standalone when
- * installed from GitHub or copied by a host.
- *
- * Usage:
- *   node clients/plugins/scripts/sync-shared.mjs          # sync files
- *   node clients/plugins/scripts/sync-shared.mjs --check  # verify parity (exit 1 on drift)
- */
+/** Compare standalone adapters. Only --from HOST FILE... writes files. */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
-const pluginsDir = path.resolve(scriptsDir, "..");
-const canonical = path.join(pluginsDir, "claude-code");
-const sharedExtrasDir = path.join(scriptsDir, "shared");
-const checkOnly = process.argv.includes("--check");
-
-const CORE_LIBS = [
-  "activity.js",
-  "anchors.js",
-  "command-input.js",
-  "commands.js",
-  "config.js",
-  "everos.js",
-  "join.js",
-  "notice.js",
-  "query.js",
-  "recall.js",
-  "render.js",
-  "session.js",
-  "state.js",
+const root = fileURLToPath(new URL("../", import.meta.url));
+const generic = ["cursor", "antigravity", "opencode", "pi", "dsh"];
+const hosts = ["claude-code", "codex", ...generic];
+const external = hosts.filter((host) => host !== "pi"); // Pi embeds its tools.
+const lib = "hooks/scripts/lib";
+const local = new Set(["hook-io.js", "transcript.js", "native-memory.js"]);
+const common = [
+  "activity.js", "agent-memory.js", "agent-query.js", "anchors.js", "command-input.js",
+  "commands.js", "compaction.js", "config.js", "consolidate.js", "constants.js",
+  "engine-status.js", "everos.js", "join.js", "notice.js", "progress.js", "query.js",
+  "recall.js", "render.js", "session.js", "state-data.js", "state.js", "sync-history.js",
+  "tokens.js",
 ];
-
-const EXTRA_LIBS = ["generic-turn.js", "tool-guard-core.js", "native-tools.js"];
-
-const TARGETS = [
-  { dir: "cursor", agentName: "cursor", commandPrefix: "/everos:", includeMcp: true, includeNodeSh: true, includeSkill: true },
-  { dir: "antigravity", agentName: "antigravity", commandPrefix: "/everos:", includeMcp: true, includeNodeSh: true, includeSkill: true },
-  { dir: "opencode", agentName: "opencode", commandPrefix: "/everos:", includeMcp: true, includeNodeSh: true, includeSkill: true },
-  { dir: "pi", agentName: "pi", commandPrefix: "/everos ", includeMcp: false, includeNodeSh: false, includeSkill: true },
-  { dir: "dsh", agentName: "dsh", commandPrefix: "/everos:", includeMcp: true, includeNodeSh: true, includeSkill: true },
+const extras = [
+  "generic-capture.js", "generic-transcript.js", "generic-turn.js", "native-tools.js", "tool-guard-core.js",
 ];
+const nativeTools = ["opencode", "pi", "dsh"];
+const mcpTools = hosts.filter((host) => !nativeTools.includes(host));
+const groups = new Map([
+  ...common.map((name) => [name, [hosts]]),
+  ...extras.map((name) => [name, [generic]]),
+  ["skills/project-memory/SKILL.md", [nativeTools, mcpTools]],
+  ["mcp.js", [external]],
+  ["hooks/node.sh", [external]],
+]);
 
-let drifted = [];
-
-function syncFile(srcContent, destPath, mode = null) {
-  const existing = fs.existsSync(destPath) ? fs.readFileSync(destPath, "utf8") : null;
-  if (existing === srcContent) return;
-  if (checkOnly) {
-    drifted.push(path.relative(pluginsDir, destPath));
-    return;
-  }
-  fs.mkdirSync(path.dirname(destPath), { recursive: true });
-  fs.writeFileSync(destPath, srcContent, "utf8");
-  if (mode !== null) fs.chmodSync(destPath, mode);
+function forHost(name, text, host) {
+  if (name !== "constants.js") return text;
+  const prefix = host === "codex" ? "$everos:" : host === "pi" ? "/everos " : "/everos:";
+  return text
+    .replace(/^export const AGENT_NAME = .*$/m, () => `export const AGENT_NAME = "${host}";`)
+    .replace(/^export const COMMAND_PREFIX = .*$/m, () => `export const COMMAND_PREFIX = "${prefix}";`);
 }
 
-const baseConstants = fs.readFileSync(path.join(canonical, "hooks/scripts/lib/constants.js"), "utf8");
-
-for (const t of TARGETS) {
-  const root = path.join(pluginsDir, t.dir);
-  const libDir = path.join(root, "hooks/scripts/lib");
-
-  for (const name of CORE_LIBS) {
-    const content = fs.readFileSync(path.join(canonical, "hooks/scripts/lib", name), "utf8");
-    syncFile(content, path.join(libDir, name));
+function compareFile(name, peers, source, problems, writes) {
+  const relative = common.includes(name) || extras.includes(name) ? path.join(lib, name) : name;
+  const versions = new Map();
+  for (const host of peers) {
+    const file = path.join(root, host, relative);
+    if (!fs.existsSync(file)) {
+      if (!fs.existsSync(path.dirname(file))) throw new Error(`Missing directory for ${file}`);
+      if (!source || host === source) problems.push(`Missing: ${host}/${relative}`);
+      continue;
+    }
+    if (!fs.lstatSync(file).isFile()) throw new Error(`Expected a regular file: ${file}`);
+    const text = fs.readFileSync(file, "utf8");
+    if (text !== forHost(name, text, host)) {
+      problems.push(`Incorrect host settings: ${host}/${relative}`);
+    }
+    versions.set(host, text);
   }
-  for (const name of EXTRA_LIBS) {
-    const content = fs.readFileSync(path.join(sharedExtrasDir, name), "utf8");
-    syncFile(content, path.join(libDir, name));
+  // Ignore host-specific constants when comparing the other copies. Never
+  // choose a winner between diverging edits in two destination folders.
+  const others = new Map();
+  for (const [host, text] of versions) {
+    if (host === source) continue;
+    const key = forHost(name, text, "shared");
+    if (!others.has(key)) others.set(key, []);
+    others.get(key).push(host);
   }
-  const constants = baseConstants
-    .replace(/^export const AGENT_NAME = .*$/m, `export const AGENT_NAME = ${JSON.stringify(t.agentName)};`)
-    .replace(/^export const COMMAND_PREFIX = .*$/m, `export const COMMAND_PREFIX = ${JSON.stringify(t.commandPrefix)};`);
-  syncFile(constants, path.join(libDir, "constants.js"));
-
-  if (t.includeMcp) {
-    syncFile(fs.readFileSync(path.join(canonical, "mcp.js"), "utf8"), path.join(root, "mcp.js"), 0o755);
-  }
-  if (t.includeNodeSh) {
-    syncFile(fs.readFileSync(path.join(canonical, "hooks/node.sh"), "utf8"), path.join(root, "hooks/node.sh"), 0o755);
-  }
-  if (t.includeSkill) {
-    syncFile(
-      fs.readFileSync(path.join(canonical, "skills/project-memory/SKILL.md"), "utf8"),
-      path.join(root, "skills/project-memory/SKILL.md"),
-    );
+  if (others.size > 1) {
+    const variants = [...others.values()].map((hosts) => hosts.join(", "));
+    problems.push(`Different copies of ${relative}: ${variants.join(" vs ")}`);
+  } else if (source && versions.has(source)) {
+    for (const host of peers) {
+      const text = forHost(name, versions.get(source), host);
+      if (versions.get(host) !== text) writes.push([path.join(root, host, relative), text]);
+    }
   }
 }
 
-if (checkOnly) {
-  if (drifted.length) {
-    console.error(`Shared plugin files out of sync:\n  ${drifted.join("\n  ")}`);
-    process.exit(1);
+function main(args) {
+  const check = !args.length || (args.length === 1 && args[0] === "--check");
+  if (!check && (args[0] !== "--from" || args.length < 3 || !hosts.includes(args[1]))) {
+    throw new Error("Usage: sync-shared.mjs [--check | --from HOST FILE...]");
   }
-  console.log(`OK: shared files in sync across ${TARGETS.length} adapters.`);
-} else {
-  console.log(`Synced shared core into ${TARGETS.map((t) => t.dir).join(", ")}.`);
+  const source = check ? null : args[1];
+  const writes = [];
+  const problems = [];
+  const names = check ? groups.keys() : new Set(args.slice(2));
+  for (const name of names) {
+    const sets = groups.get(name) ?? [];
+    const targets = source ? sets.filter((peers) => peers.includes(source)) : sets;
+    if (!targets.length) throw new Error(`Not shared by ${source}: ${name}`);
+    for (const peers of targets) compareFile(name, peers, source, problems, writes);
+  }
+  if (check) {
+    for (const host of hosts) {
+      for (const name of fs.readdirSync(path.join(root, host, lib))) {
+        if (name.endsWith(".js") && !local.has(name) && !groups.get(name)?.some((peers) => peers.includes(host))) {
+          problems.push(`Unclassified module: ${host}/${lib}/${name}`);
+        }
+      }
+    }
+  }
+  if (problems.length) throw new Error(problems.join("\n"));
+  for (const [file, text] of writes) {
+    fs.writeFileSync(file, text, { mode: file.endsWith("node.sh") ? 0o755 : 0o644 });
+  }
+  console.log(check ? `Verified ${hosts.length} standalone plugins.` : `Updated ${writes.length} copies from ${source}.`);
+}
+
+try {
+  main(process.argv.slice(2));
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
 }

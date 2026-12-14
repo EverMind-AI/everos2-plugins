@@ -10,7 +10,7 @@ const NOISE_TAGS = [
   "task-notification", "ide_opened_file",
   // AMUX appends where its terminals run to the end of the prompt, for the agent;
   // over a thousand characters, it would fill the query and be clipped mid-block.
-  "amux_terminal_context",
+  "amux_terminal_context", "amux_output_style",
   // Codex may append this to a command's user message in its rollout.
   "environment_context",
 ];
@@ -45,11 +45,17 @@ export function stripNoise(s) {
     .trim();
 }
 
-/** A slash command or a bare acknowledgement recalls only noise and costs an embedding. */
-export function shouldRecall(prompt) {
+/**
+ * A slash command or a bare acknowledgement recalls only noise and costs an
+ * embedding. When recent conversation `before` is present, short follow-ups
+ * (e.g., "continue" / "yes") still carry enough context for AgentMemory.
+ */
+export function shouldRecall(prompt, { hasBefore = false } = {}) {
   const raw = String(prompt ?? "").trim();
   if (raw === "" || raw.startsWith("/")) return false;
-  return countTokens(stripNoise(raw)) >= MIN_QUERY_TOKENS;
+  const cleaned = stripNoise(raw);
+  if (!cleaned) return false;
+  return hasBefore ? true : countTokens(cleaned) >= MIN_QUERY_TOKENS;
 }
 
 /** Head-clip: the start of a prompt carries the intent, the tail carries detail. */

@@ -9,7 +9,7 @@ const INVITE_CODE_RE = /evr-inv-[a-z2-7]+/gi;
 const API_KEY_RE = /\bevk_[A-Za-z0-9_-]{8,}\b/g;
 const BARE_HEX_CODE_RE = /("code"\s*:\s*")([0-9a-f]{32})(")/gi;
 
-function redactInviteCodes(text) {
+export function redactInviteCodes(text) {
   if (typeof text !== "string") return text;
   return text
     .replace(INVITE_CODE_RE, "[redacted-invite-code]")

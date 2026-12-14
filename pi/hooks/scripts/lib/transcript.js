@@ -1,5 +1,13 @@
 import crypto from "node:crypto";
-import { parseTimestampMs, toEverosTurnMessages } from "./generic-turn.js";
+import {
+  buildScanFromRaw,
+  emptyScan,
+  memoryTranscriptFloor,
+  readConversationBeforeFromScan,
+  scanToTaggedMessages as genericScanToTagged,
+  turnToTaggedMessages as genericTurnToTagged,
+} from "./generic-transcript.js";
+import { parseTimestampMs, stableMessageId } from "./generic-turn.js";
 
 const historyBySession = new Map();
 const lastTurnSigBySession = new Map();
@@ -34,33 +42,58 @@ function hasStableIdentity(messages) {
  * - Each turn receives a deterministic `turnKey` shared identically between
  *   `agent_end` and `readAllMessages` (`/everos sync`).
  */
-export function rememberTurn(sessionId, messages) {
+export function rememberTurn(sessionId, messages, { turnId = null } = {}) {
   if (!sessionId || !Array.isArray(messages) || !messages.length) {
     return { stamped: [], turnKey: `${sessionId}:empty`, duplicate: true };
   }
   const sig = turnSignature(messages);
-  if (hasStableIdentity(messages)) {
+  const stable = hasStableIdentity(messages);
+  if (stable) {
     if (lastTurnSigBySession.get(sessionId) === sig) {
       return { stamped: [], turnKey: `${sessionId}:${sig}`, duplicate: true };
     }
     lastTurnSigBySession.set(sessionId, sig);
+  } else {
+    lastTurnSigBySession.delete(sessionId);
   }
   const seq = (turnSeqBySession.get(sessionId) ?? 0) + 1;
   turnSeqBySession.set(sessionId, seq);
   const base = Date.now();
-  const stamped = messages.map((m, idx) => ({
-    ...m,
-    ts: parseTimestampMs(m?.ts ?? m?.timestamp) ?? base + idx,
-  }));
-  const anchorTs = stamped[0]?.ts ?? base;
-  const turnKey = hasStableIdentity(messages)
+  const anchorTs = parseTimestampMs(messages[0]?.ts ?? messages[0]?.timestamp) ?? base;
+  const turnKey = stable
     ? `${sessionId}:${anchorTs}:${sig}`
     : `${sessionId}:${anchorTs}:${seq}:${sig}`;
-  const turns = historyBySession.get(sessionId) ?? [];
-  turns.push({ turnKey, stamped });
-  if (turns.length > 200) turns.splice(0, turns.length - 200);
-  historyBySession.set(sessionId, turns);
+  // The generic scanner converts one event at a time. Pin missing IDs
+  // before capture so history sync retains them across buffer trimming.
+  const list = historyBySession.get(sessionId) ?? [];
+  let ts = list.at(-1)?.ts ?? 0;
+  const stamped = messages.map((m, idx) => {
+    ts = Math.max(ts + 1, parseTimestampMs(m?.ts ?? m?.timestamp) ?? base + idx);
+    return {
+      ...m,
+      id: m?.id || stableMessageId("pi", `${turnKey}:${idx}`),
+      turnId: turnId ?? turnKey,
+      ts,
+    };
+  });
+  list.push(...stamped);
+  if (list.length > 500) list.splice(0, list.length - 500);
+  historyBySession.set(sessionId, list);
   return { stamped, turnKey, duplicate: false };
+}
+
+export function recordCompaction(sessionId, { id, ts, summary = "" } = {}) {
+  if (!sessionId) return null;
+  const list = historyBySession.get(sessionId) ?? [];
+  const entryIndex = list.length;
+  // Normalize before uploading so a same-tick checkpoint replays identically.
+  const stamp = Math.max((list.at(-1)?.ts ?? 0) + 1, parseTimestampMs(ts) ?? Date.now());
+  const cmpId = stableMessageId("cmp", id ?? `pi:${sessionId}:cmp:${entryIndex}:${stamp}`);
+  const record = { role: "compaction", id: cmpId, ts: stamp, summary: String(summary ?? "") };
+  list.push(record);
+  if (list.length > 500) list.splice(0, list.length - 500);
+  historyBySession.set(sessionId, list);
+  return { id: cmpId, entryIndex, ts: stamp, summary: record.summary };
 }
 
 export function clearSessionHistory(sessionId) {
@@ -69,11 +102,47 @@ export function clearSessionHistory(sessionId) {
   turnSeqBySession.delete(sessionId);
 }
 
-export async function readAllMessages(sessionKey, { userId = "user", agentId = "pi" } = {}) {
-  const turns = historyBySession.get(sessionKey) ?? [];
-  const all = [];
-  for (const { turnKey, stamped } of turns) {
-    all.push(...toEverosTurnMessages(stamped, { userId, agentId, turnKey }));
-  }
-  return all;
+export async function scanCompactions(sessionKey) {
+  if (!sessionKey) return emptyScan();
+  const list = historyBySession.get(sessionKey) ?? [];
+  return buildScanFromRaw(list, {
+    fileId: `mem:pi:${sessionKey}`,
+    turnKey: "pi-sync",
+    agentId: "pi",
+  });
+}
+
+export async function scanCompactionsIncremental(sessionKey) {
+  const scan = await scanCompactions(sessionKey);
+  return { scan, nextCursor: null };
+}
+
+export function scanToTaggedMessages(scan, opts = {}) {
+  return genericScanToTagged(scan, { agentId: "pi", ...opts });
+}
+
+export function turnToTaggedMessages(scan, turnId, opts = {}) {
+  return genericTurnToTagged(scan, turnId, { agentId: "pi", ...opts });
+}
+
+export async function transcriptFloor(sessionKey) {
+  const scan = await scanCompactions(sessionKey);
+  return memoryTranscriptFloor(sessionKey, scan);
+}
+
+export async function readConversationBefore(
+  sessionKey,
+  { allowedTurns, allowedTurnsPath, maxPairs = 12, scan: preScanned } = {},
+) {
+  if (!sessionKey) return [];
+  const scan = preScanned ?? await scanCompactions(sessionKey);
+  return readConversationBeforeFromScan(scan, { allowedTurns, allowedTurnsPath, transcriptPath: sessionKey, maxPairs });
+}
+
+export async function readAllMessages(
+  sessionKey,
+  { userId = "user", agentId = "pi", includeCompactions = "all", emptyCompactionSummary = false } = {},
+) {
+  const scan = await scanCompactions(sessionKey);
+  return scanToTaggedMessages(scan, { userId, agentId, includeCompactions, emptyCompactionSummary }).map((r) => r.message);
 }

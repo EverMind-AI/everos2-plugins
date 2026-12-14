@@ -2,14 +2,19 @@ import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
 import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
 import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
-import { toEverosTurnMessages } from "./hooks/scripts/lib/generic-turn.js";
+import {
+  observeHostCompaction,
+  prepareCaptureGuard,
+} from "./hooks/scripts/lib/generic-transcript.js";
+import { parseTimestampMs, redactInviteCodes, toEverosTurnMessages } from "./hooks/scripts/lib/generic-turn.js";
 import { sessionNotice } from "./hooks/scripts/lib/notice.js";
 import { recall } from "./hooks/scripts/lib/recall.js";
-import { seal, writeTurn } from "./hooks/scripts/lib/session.js";
-import { pruneState, readState } from "./hooks/scripts/lib/state.js";
+import { writeCapturedTurn } from "./hooks/scripts/lib/generic-capture.js";
+import { seal } from "./hooks/scripts/lib/session.js";
+import { connectionKey, pruneState, readStateDetail } from "./hooks/scripts/lib/state.js";
 import { checkToolAllowed, isEverosToolName } from "./hooks/scripts/lib/tool-guard-core.js";
 import { executeNativeTool, NATIVE_TOOLS } from "./hooks/scripts/lib/native-tools.js";
-import { clearSessionHistory, rememberTurn } from "./hooks/scripts/lib/transcript.js";
+import { clearSessionHistory, recordCompaction, rememberTurn, scanCompactions } from "./hooks/scripts/lib/transcript.js";
 import {
   ACTIVITY_DEADLINE_MS,
   AGENT_NAME,
@@ -22,14 +27,17 @@ import {
  *
  * Wired hooks & APIs:
  * - `before_agent_start`: session notice + EverOS memory recall -> `{ systemPrompt }`
- * - `tool_call`: enforces `/everos:off` and `/everos:personal` tool guard
- * - `agent_end`: writes completed turn from `event.messages` + reports activity
- * - `session_before_compact` / `session_shutdown`: seals session + ends activity
+ * - `tool_call`: enforces `/everos off`, `/everos personal`, and fail-closed tool guard
+ * - `agent_end`: writes completed turn from `event.messages` + updates privacy-safe `before`
+ * - `session_before_compact`: records compaction, resets local ledger, and seals session
+ * - `session_shutdown`: seals session + ends activity
  * - `registerCommand("everos", ...)`: `/everos status|off|on|personal|sync`
  * - `registerTool(...)`: `everos_join`, `everos_status`, `everos_memory_search`, `everos_project_context`
  */
 export default function everosPiExtension(pi) {
   let noticedSession = null;
+  let turnSeq = 0;
+  const activeTurnBySession = new Map();
   const pendingWrites = new Map(); // sessionId -> Set<Promise>
 
   const trackWrite = (sessionId, promise) => {
@@ -113,8 +121,10 @@ export default function everosPiExtension(pi) {
       }
 
       if (prompt) {
+        const turnId = `pi_${Date.now()}_${turnSeq + 1}`;
+        activeTurnBySession.set(sessionId, turnId);
         const recalled = await recall(
-          { session_id: sessionId, cwd, prompt, transcript_path: sessionId },
+          { session_id: sessionId, cwd, prompt, prompt_id: turnId, transcript_path: sessionId },
           { config, debug },
         );
         if (recalled?.stop) {
@@ -144,35 +154,52 @@ export default function everosPiExtension(pi) {
     return undefined;
   });
 
-  pi.on("agent_end", async (event = {}, ctx = {}) => {
-    try {
-      const config = loadConfig();
-      const sessionId = sessionIdOf(ctx);
-      const cwd = cwdOf(ctx);
-      if (!isConnected(config) || !readState(config.dataDir, sessionId).upload) return;
-      const raw = Array.isArray(event.messages) ? event.messages : [];
-      if (!raw.length) return;
-      const { stamped, turnKey, duplicate } = rememberTurn(sessionId, raw);
-      if (duplicate || !stamped.length) return;
-      const messages = toEverosTurnMessages(stamped, {
-        userId: config.subject ?? "user",
-        agentId: AGENT_NAME,
-        turnKey,
-      });
-      if (!messages.length) return;
-      const client = createClient(config);
-      await trackWrite(
-        sessionId,
-        writeTurn(client, {
-          hostSessionId: sessionId,
-          dataDir: config.dataDir,
-          cwd,
-          messages,
-          signal: deadline(CAPTURE_DEADLINE_MS),
-          debug,
-        }).then((committed) => {
-          if (committed > 0) {
-            return reportActivity(client, {
+  pi.on("agent_end", (event = {}, ctx = {}) => {
+    const sessionId = sessionIdOf(ctx);
+    return trackWrite(
+      sessionId,
+      (async () => {
+        try {
+          const config = loadConfig();
+          const cwd = cwdOf(ctx);
+          if (!isConnected(config)) return;
+          const raw = Array.isArray(event.messages) ? event.messages : [];
+          if (!raw.length) return;
+          const prevScan = await scanCompactions(sessionId);
+          const turnId = activeTurnBySession.get(sessionId) ?? null;
+          const guard = prepareCaptureGuard(config.dataDir, sessionId, config, {
+            turnId,
+            scan: prevScan,
+            transcriptPath: sessionId,
+          });
+          if (!guard.ok) return;
+          turnSeq += 1;
+          const { stamped, turnKey, duplicate } = rememberTurn(sessionId, raw, { turnId });
+          if (duplicate || !stamped.length) return;
+          const effectiveTurnId = turnId ?? turnKey;
+          const messages = toEverosTurnMessages(stamped, {
+            userId: config.subject ?? "user",
+            agentId: AGENT_NAME,
+            turnKey,
+          });
+          if (!messages.length) return;
+          const client = createClient(config);
+          const captured = await scanCompactions(sessionId);
+          const committed = await writeCapturedTurn(client, {
+            guard, scan: captured, transcriptPath: sessionId,
+            turnId: effectiveTurnId,
+            hostSessionId: sessionId,
+            dataDir: config.dataDir,
+            cwd,
+            memory: config.memory,
+            messages,
+            signal: deadline(CAPTURE_DEADLINE_MS),
+            debug,
+            config,
+            scheduleIdleTimer: true,
+          });
+          if (committed > 0 && config.memory !== "agent_memory") {
+            await reportActivity(client, {
               hostSessionId: sessionId,
               dataDir: config.dataDir,
               cwd,
@@ -181,30 +208,61 @@ export default function everosPiExtension(pi) {
               debug,
             });
           }
-        }),
-      );
-    } catch (error) {
-      debug(`agent_end failed: ${error.message}`);
-    }
+        } catch (error) {
+          debug(`agent_end failed: ${error.message}`);
+        }
+      })(),
+    );
   });
 
-  const handleSeal = (ending) => async (_event = {}, ctx = {}) => {
+  const handleSeal = (ending) => async (event = {}, ctx = {}) => {
     try {
       const config = loadConfig();
       const sessionId = sessionIdOf(ctx);
+      const cwd = cwdOf(ctx);
       const pending = pendingWrites.get(sessionId);
       if (pending?.size) {
         await Promise.allSettled([...pending]);
       }
-      if (isConnected(config) && readState(config.dataDir, sessionId).upload) {
+      const detail = readStateDetail(config.dataDir, sessionId);
+      const connKey = connectionKey(config);
+      if (!ending) {
+        const cmp = recordCompaction(sessionId, {
+          id: event?.id ?? event?.compactionId,
+          ts: parseTimestampMs(event?.timestamp),
+          summary: detail.ok && detail.state.hadOffGap ? "" : (event?.summary ?? ""),
+        });
+        if (cmp) {
+          observeHostCompaction(config.dataDir, sessionId, cmp, { fileId: `mem:pi:${sessionId}`, connKey });
+          if (isConnected(config) && detail.ok && detail.state.upload) {
+            const client = createClient(config);
+            const cmpMsg = {
+              message_id: cmp.id,
+              role: "compaction",
+              sender_id: "system",
+              content: detail.state.hadOffGap ? "" : redactInviteCodes(cmp.summary),
+              timestamp: cmp.ts,
+            };
+            await writeCapturedTurn(client, {
+              guard: { state: detail.state, privacyGen: detail.state.privacyGen ?? 0, connKey },
+              scan: await scanCompactions(sessionId), transcriptPath: sessionId,
+              tagged: [{ message: cmpMsg, entryIndex: cmp.entryIndex, compactionId: cmp.id }],
+              hostSessionId: sessionId, dataDir: config.dataDir, cwd, memory: config.memory,
+              signal: deadline(FLUSH_DISPATCH_MS), debug,
+            }).catch((error) => debug(`compaction capture failed: ${error.message}`));
+          }
+        }
+      }
+      if (isConnected(config) && detail.ok && detail.state.upload) {
         const client = createClient(config);
-        if (ending) {
+        if (ending && config.memory !== "agent_memory") {
           await endActivity(client, { hostSessionId: sessionId, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug });
         }
-        await seal(client, { hostSessionId: sessionId, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug }).catch(() => {});
+        await seal(client, { hostSessionId: sessionId, dataDir: config.dataDir, memory: config.memory, signal: deadline(FLUSH_DISPATCH_MS), debug }).catch(() => {});
       }
       if (ending) {
         clearSessionHistory(sessionId);
+        activeTurnBySession.delete(sessionId);
         pendingWrites.delete(sessionId);
         pruneState(config.dataDir);
       }

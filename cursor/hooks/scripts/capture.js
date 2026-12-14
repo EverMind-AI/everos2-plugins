@@ -3,42 +3,78 @@ import { runHook } from "./lib/hook-io.js";
 import { isConnected } from "./lib/config.js";
 import { reportActivity } from "./lib/activity.js";
 import { createClient, deadline } from "./lib/everos.js";
-import { writeTurn } from "./lib/session.js";
-import { readState, updateState } from "./lib/state.js";
-import { readLatestTurn } from "./lib/transcript.js";
+import {
+  prepareCaptureGuard,
+  selectTurnCompactions,
+} from "./lib/generic-transcript.js";
+import { writeCapturedTurn } from "./lib/generic-capture.js";
+import { readStateDetail, updateState } from "./lib/state.js";
+import { readLatestTurn, scanCompactions, turnToTaggedMessages } from "./lib/transcript.js";
 import { ACTIVITY_DEADLINE_MS, AGENT_NAME, CAPTURE_DEADLINE_MS } from "./lib/constants.js";
 
 runHook("stop", async (input, { config, debug }) => {
   const sessionId = input.session_id;
-  if (sessionId && input.transcript_path) updateState(config.dataDir, sessionId, { transcriptPath: input.transcript_path });
-  if (!isConnected(config) || !sessionId) return undefined;
-  const state = readState(config.dataDir, sessionId);
-  if (!state.upload) return undefined;
+  if (!sessionId) return undefined;
+  const initial = readStateDetail(config.dataDir, sessionId);
+  if (input.transcript_path && initial.ok) {
+    updateState(config.dataDir, sessionId, { transcriptPath: input.transcript_path });
+  }
+  if (!isConnected(config) || !initial.ok || !initial.state.upload) return undefined;
 
-  const turnKey = input.generation_id ?? state.prompts?._lastGenerationId ?? "turn";
-  const messages = await readLatestTurn(
-    input.transcript_path ?? state.transcriptPath,
-    {
-      prompt: state.prompts?._lastPrompt,
-      promptId: `${sessionId}:${turnKey}:u`,
-      response: input.response ?? input.assistant_message ?? "",
-      responseId: `${sessionId}:${turnKey}:a`,
-      ts: state.prompts?._lastTurnTs,
-    },
-    { userId: config.subject ?? "user", agentId: AGENT_NAME, turnKey: `${sessionId}:${turnKey}` },
-  );
+  const transcriptPath = input.transcript_path ?? initial.state.transcriptPath;
+  const scan = transcriptPath ? await scanCompactions(transcriptPath) : null;
+  const turnKey = input.generation_id ?? initial.state.prompts?._lastGenerationId ?? "turn";
+  const diskTurnId = scan?.turnOrder?.at(-1) ?? null;
+
+  const guard = prepareCaptureGuard(config.dataDir, sessionId, config, {
+    turnId: input.generation_id ?? initial.state.prompts?._lastGenerationId ?? diskTurnId,
+    scan,
+    transcriptPath,
+  });
+  if (!guard.ok) {
+    debug(`stop skipped (${guard.reason})`);
+    return undefined;
+  }
+
+  let tagged = [];
+  if (scan && diskTurnId) {
+    const sel = selectTurnCompactions(scan, diskTurnId, guard.state, transcriptPath);
+    tagged = turnToTaggedMessages(scan, diskTurnId, {
+      userId: config.subject ?? "user",
+      agentId: AGENT_NAME,
+      allowedCompactions: sel.allowedIds,
+      emptyCompactionSummary: sel.emptySummary,
+    });
+  }
+  let messages = tagged.map((t) => t.message);
+  if (!messages.length) {
+    messages = await readLatestTurn(
+      transcriptPath,
+      {
+        prompt: initial.state.prompts?._lastPrompt,
+        promptId: `${sessionId}:${turnKey}:u`,
+        response: input.response ?? input.assistant_message ?? "",
+        responseId: `${sessionId}:${turnKey}:a`,
+        ts: initial.state.prompts?._lastTurnTs,
+      },
+      { userId: config.subject ?? "user", agentId: AGENT_NAME, turnKey: `${sessionId}:${turnKey}` },
+    );
+  }
   if (!messages.length) return undefined;
 
   const client = createClient(config);
-  const committed = await writeTurn(client, {
+  const committed = await writeCapturedTurn(client, {
+    guard, scan, transcriptPath, turnId: diskTurnId, tagged,
     hostSessionId: sessionId,
     dataDir: config.dataDir,
     cwd: input.cwd ?? process.cwd(),
+    memory: config.memory,
     messages,
     signal: deadline(CAPTURE_DEADLINE_MS),
     debug,
+    config,
   });
-  if (committed > 0) {
+  if (committed > 0 && config.memory !== "agent_memory") {
     await reportActivity(client, {
       hostSessionId: sessionId,
       dataDir: config.dataDir,

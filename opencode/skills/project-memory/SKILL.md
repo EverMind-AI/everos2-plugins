@@ -21,7 +21,7 @@ snippets.
    `wiki:architecture.md`, `wiki:decisions.md`, `wiki:rules.md`,
    `wiki:pitfalls.md`), or assemble live state for one module/requirement with
    `everos_read(ref="entity:<name>")`.
-3. Call `everos_memory_search(query=...)` at most twice, with the task's
+3. Call `everos_memory_search(project_id="current", query=...)` at most twice, with the task's
    strongest handles: a path, a symbol, a command, an error text, a module, a
    slang alias, or a PR/issue number. It searches team decisions, rules,
    experiences, wiki pages, open disputes, and sources together.

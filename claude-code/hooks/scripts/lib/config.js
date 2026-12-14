@@ -3,10 +3,19 @@ import os from "node:os";
 import path from "node:path";
 import {
   AGENT_NAME,
+  CONSOLIDATE_CHECK_INTERVAL_MS,
+  CONSOLIDATE_IDLE_LEAF_COUNT,
+  CONSOLIDATE_IDLE_MS,
+  CONSOLIDATE_LEAF_COUNT,
   DEFAULT_CLIENT_CONFIG,
-  RECALL_DEADLINE_MS,
-  RECALL_DEADLINE_MIN_MS,
+  DEFAULT_LANG,
+  DEFAULT_MEMORY_MODE,
+  DEFAULT_PLUGIN_CONFIG,
+  LANG_MODES,
+  MEMORY_MODES,
   RECALL_DEADLINE_MAX_MS,
+  RECALL_DEADLINE_MIN_MS,
+  RECALL_DEADLINE_MS,
 } from "./constants.js";
 
 /** A value that is absent or whitespace-only counts as unset and never shadows a lower layer. */
@@ -51,13 +60,34 @@ function truthy(v) {
   return ["1", "true", "yes", "on"].includes(String(v ?? "").trim().toLowerCase());
 }
 
-function readClientConfig(file) {
+function boolSetting(envVal, prefVal, fallback) {
+  const fromEnv = nonBlank(envVal);
+  if (fromEnv !== undefined) {
+    const low = fromEnv.toLowerCase();
+    if (["1", "true", "yes", "on"].includes(low)) return true;
+    if (["0", "false", "no", "off"].includes(low)) return false;
+  }
+  if (typeof prefVal === "boolean") return prefVal;
+  if (typeof prefVal === "string" && prefVal.trim() !== "") {
+    const low = prefVal.trim().toLowerCase();
+    if (["1", "true", "yes", "on"].includes(low)) return true;
+    if (["0", "false", "no", "off"].includes(low)) return false;
+  }
+  return fallback;
+}
+
+function readJsonObject(file) {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
+}
+
+function pickChoice(raw, allowed, fallback) {
+  const text = nonBlank(raw)?.toLowerCase();
+  return text && allowed.includes(text) ? text : fallback;
 }
 
 /**
@@ -77,18 +107,62 @@ function pickProfile(saved, wanted) {
 }
 
 /**
- * Where the engine is and which key to show: `EVEROS_URL` / `EVEROS_KEY`, else
- * the profile of the client configuration written by `everos_join` or the desktop
- * app - the same order as the engine's own CLI. The file is read on every
- * hook, so connecting takes effect without restarting the host. Who the plugin
- * acts as comes from the key alone.
+ * Where the engine is, which key to show, and user plugin preferences:
+ *
+ * - Connection: `EVEROS_URL` / `EVEROS_KEY`, else `~/.config/everos2/client.json`
+ *   (or `EVEROS_AUTH__CLIENT_CONFIG`). Read on every hook so connecting takes
+ *   effect without restarting the host.
+ * - Plugin preferences: `EVEROS_PLUGIN_MEMORY` / `EVEROS_PLUGIN_LANG`, else
+ *   `~/.config/everos2/plugin.json` (or `EVEROS_PLUGIN_CONFIG`), else defaults
+ *   (`memory: "all"`, `lang: "auto"`). Kept separate from `client.json` so keys
+ *   and user preferences never share one file.
  */
 export function loadConfig(env = process.env) {
   const home = nonBlank(env.HOME) ?? os.homedir();
   const clientConfig = expandHome(nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG) ?? DEFAULT_CLIENT_CONFIG, home);
-  const { name: profile, entry: saved } = pickProfile(readClientConfig(clientConfig), nonBlank(env.EVEROS_PROFILE));
+  const pluginConfig = expandHome(nonBlank(env.EVEROS_PLUGIN_CONFIG) ?? DEFAULT_PLUGIN_CONFIG, home);
+  const { name: profile, entry: saved } = pickProfile(readJsonObject(clientConfig), nonBlank(env.EVEROS_PROFILE));
+  const prefs = readJsonObject(pluginConfig);
   const envKey = nonBlank(env.EVEROS_KEY);
   const key = envKey ?? nonBlank(saved.key) ?? null;
+
+  const memory = pickChoice(
+    nonBlank(env.EVEROS_PLUGIN_MEMORY) ?? nonBlank(prefs.memory),
+    MEMORY_MODES,
+    DEFAULT_MEMORY_MODE,
+  );
+  const lang = pickChoice(
+    nonBlank(env.EVEROS_PLUGIN_LANG) ?? nonBlank(prefs.lang),
+    LANG_MODES,
+    DEFAULT_LANG,
+  );
+  const rawTimeout = nonBlank(env.EVEROS_PLUGIN_RECALL_TIMEOUT_MS);
+  const consolidateAuto = boolSetting(env.EVEROS_PLUGIN_CONSOLIDATE_AUTO, prefs.consolidate_auto, true);
+  const consolidateCount = boundedInt(
+    nonBlank(env.EVEROS_PLUGIN_CONSOLIDATE_COUNT) ?? prefs.consolidate_count,
+    CONSOLIDATE_LEAF_COUNT,
+    1,
+    10_000,
+  );
+  const consolidateIdleCount = boundedInt(
+    nonBlank(env.EVEROS_PLUGIN_CONSOLIDATE_IDLE_COUNT) ?? prefs.consolidate_idle_count,
+    CONSOLIDATE_IDLE_LEAF_COUNT,
+    1,
+    10_000,
+  );
+  const consolidateIdleMs = boundedInt(
+    nonBlank(env.EVEROS_PLUGIN_CONSOLIDATE_IDLE_MS) ?? prefs.consolidate_idle_ms,
+    CONSOLIDATE_IDLE_MS,
+    1000,
+    7 * 24 * 60 * 60 * 1000,
+  );
+  const consolidateCheckIntervalMs = boundedInt(
+    nonBlank(env.EVEROS_PLUGIN_CONSOLIDATE_CHECK_INTERVAL_MS) ?? prefs.consolidate_check_interval_ms,
+    CONSOLIDATE_CHECK_INTERVAL_MS,
+    0,
+    24 * 60 * 60 * 1000,
+  );
+
   return {
     url: normalizeUrl(nonBlank(env.EVEROS_URL) ?? nonBlank(saved.url)),
     key,
@@ -96,14 +170,17 @@ export function loadConfig(env = process.env) {
     // messages; it says nothing about a key given in the environment.
     subject: envKey ? null : nonBlank(saved.subject) ?? null,
     clientConfig,
+    pluginConfig,
     profile,
+    memory,
+    lang,
+    consolidateAuto,
+    consolidateCount,
+    consolidateIdleCount,
+    consolidateIdleMs,
+    consolidateCheckIntervalMs,
     dataDir: nonBlank(env.CLAUDE_PLUGIN_DATA) ?? nonBlank(env.PLUGIN_DATA) ?? path.join(home, ".everos2", "plugins", AGENT_NAME),
-    recallTimeoutMs: boundedInt(
-      env.EVEROS_PLUGIN_RECALL_TIMEOUT_MS,
-      RECALL_DEADLINE_MS,
-      RECALL_DEADLINE_MIN_MS,
-      RECALL_DEADLINE_MAX_MS,
-    ),
+    recallTimeoutMs: boundedInt(rawTimeout, RECALL_DEADLINE_MS, RECALL_DEADLINE_MIN_MS, RECALL_DEADLINE_MAX_MS),
     verbose: truthy(env.EVEROS_PLUGIN_VERBOSE),
     debug: truthy(env.EVEROS_PLUGIN_DEBUG),
   };
@@ -111,4 +188,21 @@ export function loadConfig(env = process.env) {
 
 export function isConnected(config) {
   return Boolean(config.url && config.key);
+}
+
+const CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
+
+/**
+ * Effective display language (`"zh"` or `"en"`): explicit `configLang` wins;
+ * `"auto"` inspects candidate texts in priority order (recalled memory content
+ * first, then user prompt) and picks `"zh"` when any carries CJK characters.
+ */
+export function resolveLang(configLang, ...texts) {
+  if (configLang === "zh" || configLang === "en") return configLang;
+  for (const text of texts) {
+    if (typeof text === "string" && text.trim() !== "") {
+      return CJK.test(text) ? "zh" : "en";
+    }
+  }
+  return "en";
 }

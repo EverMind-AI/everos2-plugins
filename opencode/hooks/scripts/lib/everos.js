@@ -71,10 +71,13 @@ export function createClient({ url, key, fetchImpl = fetch }) {
 
   return {
     me(signal) { return call("GET", "/me", undefined, signal); },
+    status(signal) { return call("GET", "/status", undefined, signal); },
     openSession(body, signal) { return call("POST", "/sessions", body, signal); },
     getSession(id, signal) { return call("GET", `/sessions/${encodeURIComponent(id)}`, undefined, signal); },
     getProject(id, signal) { return call("GET", `/projects/${encodeURIComponent(id)}`, undefined, signal); },
     add(body, signal) { return call("POST", "/memories/add", body, signal); },
+    consolidate(body = {}, signal) { return call("POST", "/memories/consolidate", body, signal); },
+    getTask(id, signal) { return call("GET", `/tasks/${encodeURIComponent(id)}`, undefined, signal); },
     /** What this session works on now; answers who else changes the same files and the tasks it looks like. */
     reportActivity(projectId, body, signal) {
       return call("POST", `/collab/projects/${encodeURIComponent(projectId)}/activity`, body, signal);

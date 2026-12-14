@@ -1,7 +1,7 @@
-import { engineSessionIdFor, readState } from "./state.js";
+import { engineSessionIdFor, readStateDetail } from "./state.js";
 import { COMMAND_PREFIX } from "./constants.js";
 
-const PERSONAL_TOOLS = new Set(["memory_search", "raw_read", "memory_correct", "everos_memory_search", "everos_status"]);
+const PERSONAL_TOOLS = new Set(["memory_search", "raw_read", "memory_rule_set", "everos_memory_search", "everos_status"]);
 const ALWAYS_ALLOWED = new Set(["everos_status"]);
 const concrete = (value) => value !== undefined && value !== null && value !== "";
 
@@ -35,7 +35,11 @@ export function normalizeToolName(rawName) {
 export function checkToolAllowed(rawToolName, rawInput, hostSessionId, config) {
   const tool = normalizeToolName(rawToolName);
   if (ALWAYS_ALLOWED.has(tool)) return null;
-  const state = readState(config.dataDir, hostSessionId || "unknown");
+  const detail = readStateDetail(config.dataDir, hostSessionId || "unknown");
+  if (!detail.ok) {
+    return `EverOS: session state is unreadable; uploading and memory tools are paused for safety. Run ${COMMAND_PREFIX}off or ${COMMAND_PREFIX}on to reset this session's state.`;
+  }
+  const state = detail.state;
   if (!state.upload) {
     return `EverOS: upload is off for this session, so its memory tools are not used. The user can turn it on with ${COMMAND_PREFIX}on.`;
   }
@@ -52,12 +56,11 @@ export function checkToolAllowed(rawToolName, rawInput, hostSessionId, config) {
     || foreignSessionFilter(args.filters, confirmedOwn)
   );
   const unsafeRawRead = tool === "raw_read" && (!confirmedOwn || args.session_id !== confirmedOwn);
-  const unsafeCorrection = tool === "memory_correct" && (
-    concrete(args.memory_id)
-    || (concrete(args.revoke) && args.revoke !== false)
+  const unsafeRuleSet = tool === "memory_rule_set" && (
+    concrete(args.rule_id)
     || (concrete(args.scope_kind) && args.scope_kind !== "subject" && !(args.scope_kind === "session" && confirmedOwn && args.scope_id === confirmedOwn))
     || (!concrete(args.scope_kind) && concrete(args.scope_id))
   );
-  if (PERSONAL_TOOLS.has(tool) && !projectScope && !unsafeSearch && !unsafeRawRead && !unsafeCorrection) return null;
+  if (PERSONAL_TOOLS.has(tool) && !projectScope && !unsafeSearch && !unsafeRawRead && !unsafeRuleSet) return null;
   return "EverOS: this session is in personal mode. Project/team board and Collab tools, project overrides, rule listings, and arbitrary-id memory or session access are not allowed. Start a new session to work in a project.";
 }

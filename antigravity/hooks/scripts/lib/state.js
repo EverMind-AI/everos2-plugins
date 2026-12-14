@@ -1,40 +1,48 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { PROMPT_KEY_MAX_CHARS, STATE_MAX_PROMPTS, STATE_TTL_DAYS } from "./constants.js";
+import {
+  PROMPT_KEY_MAX_CHARS,
+  STATE_LOCK_TIMEOUT_MS,
+  STATE_MAX_PROMPTS,
+  STATE_TTL_DAYS,
+} from "./constants.js";
+import { applyConnectionScope, isValidDiskState, parseState } from "./state-data.js";
+export {
+  LEDGER_KEYS, applyConnectionScope, emptyLedger, ledgerOf, mergeLedger, replaceEngineIdentity,
+} from "./state-data.js";
 
 /**
- * Per host session, under the data directory. Never the memory itself; apart
- * from the user's upload switch and destination, a cache: losing it costs a repeated warning or a
- * skipped seal (the engine extracts a session that goes quiet anyway), never a
- * message (the engine dedupes on `message_id`).
+ * Per host session, under the data directory.
  *
- * - wrote:   messages were written since the last seal, so a seal has something to end
- * - warned:  the session's one "memory is off" line has been shown
- * - recalls: recalls so far, for the profile cadence
- * - prompts: turn_id -> what the user typed (Codex; see capture.js there)
- * - upload:  false once the user switched upload off for this session (see
- *            commands.js): no hook and no memory tool sends anything of it
- * - project: where the session goes, as last learned: {id, name}, null (no
- *            project), absent (not known yet)
- * - destination: auto (resolve anchors), personal, or project (boundProject);
- *                independent of upload and never inferred from cached project
- * - engineSessionId: permanent replacement after the engine purges a session id
- * - boundProject: explicit {id, name} chosen by sync; persists across resumes
- * - transcriptPath: latest path reported by the host, for sync without a path
- * - intent:  the session's first request, told to the team as what it works on
- * - live:    the engine's answer to the last activity report (activity.js):
- *            who else changes the same files, the tasks it looks like
- * - liveShown: which of those answers the agent was last told, so a recall
- *            tells it again only when it changed
- *
- * A lost switch would turn upload back on, so a file that holds one is never
- * pruned.
+ * Security & durability invariants:
+ * - Only a missing file (`ENOENT`) defaults to `upload: true`. Any corrupt or
+ *   unreadable state file fails CLOSED (`upload: false`) so hooks and MCP tools
+ *   never leak a session that may have been switched off; explicit `/everos:off`
+ *   or `/everos:on` can reset a damaged file.
+ * - All mutations run under a per-session `wx` lockfile with live-PID checks,
+ *   re-read -> mutate -> same-directory atomic rename. On lock timeout we NEVER
+ *   fall back to a lockless overwrite.
+ * - Connection-scoped caches (`ledger`, `allowedTurns`, `boundProject`,
+ *   `project`, `writeMode`, `engineCompactions`, frontiers, etc.) are isolated
+ *   per `(url, profile, subject, keyTag)` via `ensureConnectionScope`, while
+ *   global privacy state (`upload`, `privacyGen`, `hadOffGap`) persists across
+ *   connection switches.
  */
 const EMPTY = () => ({ wrote: false, warned: false, recalls: 0, prompts: {}, upload: true, destination: "auto" });
 
-function isPlainObject(v) {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+const CORRUPT_LOCK_REAP_MS = 60_000;
+
+function sleepSync(ms) {
+  if (ms > 0) Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
+}
+
+/** Stable connection key for isolating caches per engine/account (never stores raw key). */
+export function connectionKey(config, subject = config?.subject ?? null) {
+  if (!config || (!config.url && !config.key)) return null;
+  const keyTag = config.key ? createHash("sha256").update(config.key).digest("hex").slice(0, 12) : null;
+  return JSON.stringify([config.url ?? null, config.profile ?? "default", subject ?? config.subject ?? null, keyTag]);
 }
 
 /**
@@ -69,159 +77,235 @@ export function statePath(dataDir, hostSessionId) {
   return path.join(stateDir(dataDir), `${sessionIdFor(hostSessionId)}.json`);
 }
 
-function parseState(raw) {
-  const bound = isPlainObject(raw?.boundProject) && typeof raw.boundProject.id === "string" && raw.boundProject.id.trim();
-  const destination = ["auto", "personal", "project"].includes(raw?.destination)
-    ? raw.destination : raw?.destination === undefined && bound ? "project" : "auto";
-  return {
-    wrote: raw?.wrote === true,
-    warned: raw?.warned === true,
-    recalls: Number.isInteger(raw?.recalls) && raw.recalls >= 0 ? raw.recalls : 0,
-    prompts: isPlainObject(raw?.prompts) ? raw.prompts : {},
-    upload: raw?.upload !== false,
-    destination,
-    ...(destination === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {}),
-    ...(typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId)
-      ? { engineSessionId: raw.engineSessionId } : {}),
-    ...(bound
-      ? { boundProject: { id: raw.boundProject.id, name: String(raw.boundProject.name ?? raw.boundProject.id) } }
-      : {}),
-    ...(typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {}),
-    ...(typeof raw?.intent === "string" && raw.intent ? { intent: raw.intent } : {}),
-    ...(isPlainObject(raw?.live) ? { live: raw.live } : {}),
-    ...(typeof raw?.liveShown === "string" ? { liveShown: raw.liveShown } : {}),
-    ...(raw?.project === null || (isPlainObject(raw?.project) && typeof raw.project.id === "string")
-      ? { project: raw.project && { id: raw.project.id, name: String(raw.project.name ?? raw.project.id) } }
-      : {}),
-  };
-}
-
-const LOCK_STALE_MS = 5000;
-const LOCK_WAIT_MS = 500;
-const SLEEP_ARR = new Int32Array(new SharedArrayBuffer(4));
-
-function sleepMs(ms) {
-  Atomics.wait(SLEEP_ARR, 0, 0, ms);
+export function lockPathFor(dataDir, hostSessionId) {
+  return `${statePath(dataDir, hostSessionId)}.lock`;
 }
 
 /**
- * Serialize state writes across concurrent hook processes. Never runs `fn`
- * unlocked: if lock acquisition fails or times out, `onBusy()` runs instead
- * so a stale snapshot can never overwrite an explicit `/everos:off` setting.
+ * Read state while distinguishing absent files (`ENOENT`, defaults to
+ * `upload: true`) from corrupt/unreadable or structurally invalid files
+ * (fails CLOSED with `upload: false` so hooks and MCP tools pause sending until
+ * recovered).
  */
-function withStateLock(file, fn, onBusy) {
-  const lockFile = `${file}.lock`;
-  let acquired = false;
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch { return onBusy(); }
-  while (Date.now() < deadline) {
-    try {
-      const fd = fs.openSync(lockFile, "wx", 0o600);
-      fs.closeSync(fd);
-      acquired = true;
-      break;
-    } catch (err) {
-      if (err?.code !== "EEXIST") return onBusy();
-      try {
-        const st = fs.statSync(lockFile);
-        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) fs.unlinkSync(lockFile);
-      } catch { /* raced */ }
-      sleepMs(5);
-    }
-  }
-  if (!acquired) return onBusy();
+export function readStateDetail(dataDir, hostSessionId) {
+  const file = statePath(dataDir, hostSessionId);
   try {
-    return fn();
-  } finally {
-    try { fs.unlinkSync(lockFile); } catch { /* ignore */ }
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!isValidDiskState(raw)) {
+      return { ok: false, missing: false, state: { ...EMPTY(), upload: false }, reason: "corrupt" };
+    }
+    return { ok: true, missing: false, state: parseState(raw) };
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return { ok: true, missing: true, state: EMPTY() };
+    }
+    return { ok: false, missing: false, state: { ...EMPTY(), upload: false }, reason: "read_error", error };
   }
 }
 
 export function readState(dataDir, hostSessionId) {
+  return readStateDetail(dataDir, hostSessionId).state;
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
-    return parseState(JSON.parse(fs.readFileSync(statePath(dataDir, hostSessionId), "utf8")));
-  } catch (err) {
-    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return EMPTY();
-    // Existing state file is unreadable or corrupt: fail-closed so an explicit
-    // /everos:off or /everos:personal setting is never silently reverted to upload:true.
-    return { ...EMPTY(), upload: false, destination: "personal" };
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
   }
 }
 
-function writeStateUnlocked(file, state) {
-  const temp = `${file}.${process.pid}.tmp`;
+function tryReapDeadLock(lockPath) {
+  let statBefore;
+  let text;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    statBefore = fs.statSync(lockPath);
+    text = fs.readFileSync(lockPath, "utf8");
+  } catch {
+    return false;
+  }
+  let dead = false;
+  if (text.trim() !== "") {
+    try {
+      const parsed = JSON.parse(text);
+      if (Number.isInteger(parsed?.pid) && parsed.pid > 0) {
+        if (isPidAlive(parsed.pid)) return false;
+        dead = true;
+      }
+    } catch {
+      // Unparseable lock file: only reap once genuinely old so we never cut off a concurrent writer.
+    }
+  }
+  if (!dead && Date.now() - statBefore.mtimeMs <= CORRUPT_LOCK_REAP_MS) {
+    return false;
+  }
+  try {
+    const statAfter = fs.statSync(lockPath);
+    if (statAfter.ino !== statBefore.ino || statAfter.mtimeMs !== statBefore.mtimeMs) {
+      return false;
+    }
+    fs.unlinkSync(lockPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function acquireLock(lockPath, timeoutMs) {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  let delay = 5;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockPath, "wx", 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+      } finally {
+        fs.closeSync(fd);
+      }
+      return true;
+    } catch (error) {
+      if (error?.code !== "EEXIST") return false;
+      if (tryReapDeadLock(lockPath)) continue;
+      const left = deadline - Date.now();
+      if (left <= 0) return false;
+      sleepSync(Math.min(delay, left));
+      delay = Math.min(delay * 2, 25);
+    }
+  }
+}
+
+function releaseLock(lockPath) {
+  try {
+    fs.unlinkSync(lockPath);
+  } catch { /* already gone */ }
+}
+
+function atomicWrite(file, state) {
+  const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+  try {
     fs.writeFileSync(temp, JSON.stringify(state), { mode: 0o600 });
     fs.chmodSync(temp, 0o600);
     fs.renameSync(temp, file);
     return true;
   } catch {
-    try { fs.unlinkSync(temp); } catch { /* no temporary file to remove */ }
+    try { fs.unlinkSync(temp); } catch { /* ignore */ }
     return false;
   }
 }
 
 /**
- * Write via a locked temporary file and rename, so concurrent hooks never
- * clobber `/everos:off` or leave a half-written document. Returns false when
- * the directory is unwritable or the lock cannot be acquired.
+ * Locked read-modify-write for a session state file. Never writes locklessly on
+ * timeout, and refuses to clobber an unreadable/corrupt file unless the caller
+ * explicitly authorizes recovery (`allowCorruptReset: true`, e.g. `/off`, `/on`).
  */
-export function writeState(dataDir, hostSessionId, state) {
+export function mutateState(dataDir, hostSessionId, mutator, options = {}) {
+  const timeoutMs = options.timeoutMs ?? STATE_LOCK_TIMEOUT_MS;
+  const allowCorruptReset = options.allowCorruptReset === true;
   const file = statePath(dataDir, hostSessionId);
-  return withStateLock(file, () => writeStateUnlocked(file, state), () => false);
+  const lockPath = `${file}.lock`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+  } catch {
+    return { ok: false, written: false, reason: "io_error", state: null };
+  }
+  if (!acquireLock(lockPath, timeoutMs)) {
+    return { ok: false, written: false, reason: "lock_timeout", state: null };
+  }
+  try {
+    const loaded = readStateDetail(dataDir, hostSessionId);
+    if (!loaded.ok && !allowCorruptReset) {
+      return { ok: false, written: false, reason: loaded.reason ?? "read_error", state: null };
+    }
+    const base = loaded.ok ? loaded.state : EMPTY();
+    const next = mutator(base, { loadedOk: loaded.ok, missing: loaded.missing });
+    if (next === null || next === undefined) {
+      return { ok: true, written: false, state: base };
+    }
+    const normalized = parseState(next);
+    if (!atomicWrite(file, normalized)) {
+      return { ok: false, written: false, reason: "io_error", state: null };
+    }
+    return { ok: true, written: true, state: normalized };
+  } finally {
+    releaseLock(lockPath);
+  }
 }
 
-export function updateState(dataDir, hostSessionId, patch) {
-  const file = statePath(dataDir, hostSessionId);
-  return withStateLock(
-    file,
-    () => {
-      const next = { ...readState(dataDir, hostSessionId), ...patch };
-      writeStateUnlocked(file, next);
-      return next;
-    },
-    () => readState(dataDir, hostSessionId),
-  );
+/**
+ * Isolate connection-scoped caches whenever the active engine URL, profile,
+ * subject, or API key changes, while preserving global `/off` (`upload`),
+ * `privacyGen`, `hadOffGap`, `prompts`, and `transcriptPath` across switches.
+ */
+export function ensureConnectionScope(dataDir, hostSessionId, config) {
+  const nextKey = connectionKey(config);
+  if (!nextKey) return { ok: true, switched: false, state: readState(dataDir, hostSessionId) };
+  let switched = false;
+  const res = mutateState(dataDir, hostSessionId, (cur) => {
+    const applied = applyConnectionScope(cur, nextKey);
+    if (!applied.changed) return null;
+    switched = applied.switched;
+    return applied.state;
+  });
+  return { ok: res.ok, switched, state: res.state ?? readState(dataDir, hostSessionId) };
+}
+
+/** Record which privacy generation and connection authorized (or denied) `turnId` at UserPromptSubmit. */
+export function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
+  if (!turnId) return { ok: true, written: false };
+  return mutateState(dataDir, hostSessionId, (cur) => {
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    const auth = {
+      ...(cur.turnAuth ?? {}),
+      [turnId]: {
+        privacyGen,
+        ...(connKey ? { connKey } : {}),
+        ...(denied ? { denied: true } : {}),
+      },
+    };
+    const keys = Object.keys(auth);
+    for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS))) delete auth[stale];
+    return { ...cur, turnAuth: auth };
+  });
+}
+
+export function writeState(dataDir, hostSessionId, state, options = {}) {
+  const res = mutateState(dataDir, hostSessionId, () => state, { allowCorruptReset: true, ...options });
+  return res.ok;
+}
+
+export function updateState(dataDir, hostSessionId, patch, options = {}) {
+  const res = mutateState(dataDir, hostSessionId, (cur) => ({ ...cur, ...patch }), options);
+  return res.state ?? { ...readState(dataDir, hostSessionId), ...patch };
 }
 
 /** True at most once per session: the caller may print a "memory is off" line. */
 export function claimWarning(dataDir, hostSessionId) {
-  const file = statePath(dataDir, hostSessionId);
-  return withStateLock(
-    file,
-    () => {
-      const state = readState(dataDir, hostSessionId);
-      if (state.warned) return false;
-      return writeStateUnlocked(file, { ...state, warned: true });
-    },
-    () => false,
-  );
+  let claimed = false;
+  const res = mutateState(dataDir, hostSessionId, (cur) => {
+    if (cur.warned) return null;
+    claimed = true;
+    return { ...cur, warned: true };
+  });
+  return res.ok && claimed;
 }
 
 /**
- * Record what the user actually typed this turn (Codex). UserPromptSubmit is
- * handed `prompt` verbatim; the transcript is not so clear, because Codex posts
- * its own scaffolding as role:"user" items stamped with the same turn_id.
- * Bounded: only the open turns of one session, oldest evicted.
+ * Record what the user actually typed this turn (Codex). Bounded: only the open
+ * turns of one session, oldest evicted.
  */
 export function rememberPrompt(dataDir, hostSessionId, turnId, prompt) {
   if (!turnId || typeof prompt !== "string" || prompt.trim() === "") return;
-  const file = statePath(dataDir, hostSessionId);
-  withStateLock(
-    file,
-    () => {
-      const state = readState(dataDir, hostSessionId);
-      const prompts = { ...state.prompts, [turnId]: prompt.slice(0, PROMPT_KEY_MAX_CHARS) };
-      const keys = Object.keys(prompts);
-      for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS))) delete prompts[stale];
-      writeStateUnlocked(file, { ...state, prompts });
-    },
-    () => {},
-  );
+  mutateState(dataDir, hostSessionId, (cur) => {
+    const prompts = { ...cur.prompts, [turnId]: prompt.slice(0, PROMPT_KEY_MAX_CHARS) };
+    const keys = Object.keys(prompts);
+    for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS))) delete prompts[stale];
+    return { ...cur, prompts };
+  });
 }
 
-/** Sessions end without telling us; sweep the leftovers on SessionEnd, keeping a user's switch. */
+/** Sessions end without telling us; sweep the leftovers on SessionEnd, keeping switches & bindings. */
 export function pruneState(dataDir, ttlDays = STATE_TTL_DAYS) {
   const dir = stateDir(dataDir);
   const cutoff = Date.now() - ttlDays * 24 * 60 * 60 * 1000;
@@ -229,20 +313,43 @@ export function pruneState(dataDir, ttlDays = STATE_TTL_DAYS) {
   let names;
   try { names = fs.readdirSync(dir); } catch { return 0; }
   for (const name of names) {
+    if (name.endsWith(".lock")) {
+      tryReapDeadLock(path.join(dir, name));
+      continue;
+    }
     if (!name.endsWith(".json")) continue;
     const file = path.join(dir, name);
+    const lockPath = `${file}.lock`;
     try {
       if (fs.statSync(file).mtimeMs >= cutoff) continue;
-      let state;
+      if (!acquireLock(lockPath, 25)) continue;
       try {
-        state = parseState(JSON.parse(fs.readFileSync(file, "utf8")));
-      } catch {
-        // Corrupt or unreadable state file must fail-closed; never prune it away.
-        continue;
+        if (fs.statSync(file).mtimeMs >= cutoff) continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+        } catch {
+          continue; // corrupt state could hold upload: false; never prune blindly
+        }
+        if (!isValidDiskState(parsed)) continue; // structurally corrupt state must stay paused until explicit recovery
+        const state = parseState(parsed);
+        const hasSavedBound = Object.values(state.savedConnections ?? {}).some((s) => Boolean(s?.boundProject || s?.engineSessionId || s?.destination === "personal"));
+        if (
+          !state.upload
+          || state.hadOffGap
+          || (state.privacyGen ?? 0) > 0
+          || Boolean(state.privacyFloor)
+          || Boolean(state.boundProject)
+          || state.engineSessionId || state.destination === "personal"
+          || hasSavedBound
+        ) {
+          continue;
+        }
+        fs.unlinkSync(file);
+        removed += 1;
+      } finally {
+        releaseLock(lockPath);
       }
-      if (!state.upload || state.destination === "personal" || Boolean(state.boundProject) || state.engineSessionId) continue;
-      fs.unlinkSync(file);
-      removed += 1;
     } catch { /* raced with another window; nothing to do */ }
   }
   return removed;

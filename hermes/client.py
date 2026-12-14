@@ -22,7 +22,16 @@ from typing import Any
 AGENT_NAME = "hermes"
 ADD_MAX_MESSAGES = 500
 DEFAULT_TIMEOUT_S = 15.0
-RECALL_TIMEOUT_S = 4.5
+SHORT_TIMEOUT_S = 4.5
+RECALL_TIMEOUT_S = 15.0
+RECALL_TIMEOUT_MIN_S = 0.5
+RECALL_TIMEOUT_MAX_S = 25.0
+MEMORY_MODES = ("all", "agent_memory")
+LANG_MODES = ("auto", "zh", "en")
+CONSOLIDATE_LEAF_COUNT = 200
+CONSOLIDATE_IDLE_LEAF_COUNT = 30
+CONSOLIDATE_IDLE_MS = 4 * 60 * 60 * 1000
+CONSOLIDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000
 
 _INVITE_PREFIX = "evr-inv-"
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -50,6 +59,15 @@ class ClientConfig:
     subject: str | None
     profile: str
     client_config: Path
+    plugin_config: Path | None = None
+    memory: str = "all"
+    lang: str = "auto"
+    recall_timeout_s: float = RECALL_TIMEOUT_S
+    consolidate_auto: bool = True
+    consolidate_count: int = CONSOLIDATE_LEAF_COUNT
+    consolidate_idle_count: int = CONSOLIDATE_IDLE_LEAF_COUNT
+    consolidate_idle_ms: int = CONSOLIDATE_IDLE_MS
+    consolidate_check_interval_ms: int = CONSOLIDATE_CHECK_INTERVAL_MS
 
     @property
     def connected(self) -> bool:
@@ -161,13 +179,70 @@ def read_profiles(path: Path) -> tuple[str | None, dict[str, dict[str, Any]]]:
     return current, profiles
 
 
+def default_plugin_config_path(env: dict[str, str] | None = None) -> Path:
+    e = env if env is not None else os.environ
+    home = e.get("HOME") or str(Path.home())
+    override = (e.get("EVEROS_PLUGIN_CONFIG") or "").strip()
+    if override:
+        return _expand_home(override, home)
+    return Path(home) / ".config" / "everos2" / "plugin.json"
+
+
+def _pick_choice(raw: Any, allowed: tuple[str, ...], fallback: str) -> str:
+    if isinstance(raw, str):
+        val = raw.strip().lower()
+        if val in allowed:
+            return val
+    return fallback
+
+
+def _bounded_timeout_s(raw_ms: Any, fallback_s: float) -> float:
+    if raw_ms is None:
+        return fallback_s
+    try:
+        ms = int(str(raw_ms).strip())
+    except ValueError:
+        return fallback_s
+    return max(RECALL_TIMEOUT_MIN_S, min(RECALL_TIMEOUT_MAX_S, ms / 1000.0))
+
+
+def _bool_setting(env_val: Any, pref_val: Any, fallback: bool) -> bool:
+    if isinstance(env_val, str) and env_val.strip():
+        low = env_val.strip().lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off"):
+            return False
+    if isinstance(pref_val, bool):
+        return pref_val
+    if isinstance(pref_val, str) and pref_val.strip():
+        low = pref_val.strip().lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off"):
+            return False
+    return fallback
+
+
+def _bounded_int(raw: Any, fallback: int, low: int, high: int) -> int:
+    if raw is None or isinstance(raw, bool):
+        return fallback
+    try:
+        val = int(str(raw).strip())
+    except ValueError:
+        return fallback
+    return max(low, min(high, val))
+
+
 def load_client_config(env: dict[str, str] | None = None) -> ClientConfig:
     e = env if env is not None else os.environ
     cfg_path = default_client_config_path(e)
+    plugin_cfg_path = default_plugin_config_path(e)
     current, profiles = read_profiles(cfg_path)
     env_profile = (e.get("EVEROS_PROFILE") or "").strip() or None
     profile_name = env_profile or current or "default"
     entry = profiles.get(profile_name) or {}
+    prefs = _read_json_dict(plugin_cfg_path)
 
     env_url = normalize_url(e.get("EVEROS_URL"))
     env_key = (e.get("EVEROS_KEY") or "").strip() or None
@@ -182,6 +257,48 @@ def load_client_config(env: dict[str, str] | None = None) -> ClientConfig:
         if isinstance(entry.get("subject"), str) and entry.get("subject").strip()
         else None
     )
+    memory = _pick_choice(
+        (e.get("EVEROS_PLUGIN_MEMORY") or "").strip() or prefs.get("memory"),
+        MEMORY_MODES,
+        "all",
+    )
+    lang = _pick_choice(
+        (e.get("EVEROS_PLUGIN_LANG") or "").strip() or prefs.get("lang"),
+        LANG_MODES,
+        "auto",
+    )
+    recall_timeout_s = _bounded_timeout_s(
+        (e.get("EVEROS_PLUGIN_RECALL_TIMEOUT_MS") or "").strip() or None,
+        RECALL_TIMEOUT_S,
+    )
+    consolidate_auto = _bool_setting(
+        e.get("EVEROS_PLUGIN_CONSOLIDATE_AUTO"), prefs.get("consolidate_auto"), True
+    )
+    consolidate_count = _bounded_int(
+        (e.get("EVEROS_PLUGIN_CONSOLIDATE_COUNT") or "").strip() or prefs.get("consolidate_count"),
+        CONSOLIDATE_LEAF_COUNT,
+        1,
+        10_000,
+    )
+    consolidate_idle_count = _bounded_int(
+        (e.get("EVEROS_PLUGIN_CONSOLIDATE_IDLE_COUNT") or "").strip() or prefs.get("consolidate_idle_count"),
+        CONSOLIDATE_IDLE_LEAF_COUNT,
+        1,
+        10_000,
+    )
+    consolidate_idle_ms = _bounded_int(
+        (e.get("EVEROS_PLUGIN_CONSOLIDATE_IDLE_MS") or "").strip() or prefs.get("consolidate_idle_ms"),
+        CONSOLIDATE_IDLE_MS,
+        1000,
+        7 * 24 * 60 * 60 * 1000,
+    )
+    consolidate_check_interval_ms = _bounded_int(
+        (e.get("EVEROS_PLUGIN_CONSOLIDATE_CHECK_INTERVAL_MS") or "").strip()
+        or prefs.get("consolidate_check_interval_ms"),
+        CONSOLIDATE_CHECK_INTERVAL_MS,
+        0,
+        24 * 60 * 60 * 1000,
+    )
     # Match config.js: when EVEROS_KEY overrides the saved key, never attribute
     # the env credential to client.json's saved subject.
     subject = None if env_key else file_subject
@@ -191,6 +308,15 @@ def load_client_config(env: dict[str, str] | None = None) -> ClientConfig:
         subject=subject,
         profile=profile_name,
         client_config=cfg_path,
+        plugin_config=plugin_cfg_path,
+        memory=memory,
+        lang=lang,
+        recall_timeout_s=recall_timeout_s,
+        consolidate_auto=consolidate_auto,
+        consolidate_count=consolidate_count,
+        consolidate_idle_count=consolidate_idle_count,
+        consolidate_idle_ms=consolidate_idle_ms,
+        consolidate_check_interval_ms=consolidate_check_interval_ms,
     )
 
 
@@ -576,19 +702,27 @@ def redeem_invite(
             }
 
     who = data.get("subject_id") or "member"
-    is_device = data.get("kind") == "device" or not data.get("project_id")
-    project = data.get("project_id") or "the project"
+    is_device = data.get("kind") == "device"
+    has_project = bool(data.get("project_id"))
+    project = data.get("project_id") or ""
     env_note = (
         " Note: EVEROS_URL/EVEROS_KEY in your environment overrides client.json until unset."
         if (e.get("EVEROS_URL") or e.get("EVEROS_KEY"))
         else ""
     )
     if data.get("status") == "pending_approval":
-        pending_detail = (
-            f"Your existing credentials stay active; project {project} will appear once approved."
-            if key_reused
-            else f"Your credentials were saved locally to {cfg.client_config}, and memory/workspace access stays inactive until a project admin approves your request for project {project}."
-        )
+        if has_project:
+            pending_detail = (
+                f"Your existing credentials stay active; project {project} will appear once approved."
+                if key_reused
+                else f"Your credentials were saved locally to {cfg.client_config}, and memory/workspace access stays inactive until an admin approves your request for project {project}."
+            )
+        else:
+            pending_detail = (
+                "Your existing credentials stay active; workspace access will update once a team admin approves."
+                if key_reused
+                else f"Your credentials were saved locally to {cfg.client_config}, and memory/workspace access stays inactive until a team admin approves your request."
+            )
         return {
             "ok": True,
             "data": {
@@ -614,10 +748,12 @@ def redeem_invite(
             if key_reused
             else f"EverOS: connected to {target_url} as {who}."
         )
-    else:
+    elif has_project:
         headline = (
             f"EverOS: joined project {project} as {data.get('access') or 'member'} ({who}) on {target_url}."
         )
+    else:
+        headline = f"EverOS: joined workspace on {target_url} as {who}."
     return {
         "ok": True,
         "data": {
@@ -678,12 +814,16 @@ class Everos2Client:
             return payload["data"]
         return payload
 
-    def me(self, *, timeout: float = RECALL_TIMEOUT_S) -> dict[str, Any]:
+    def me(self, *, timeout: float = SHORT_TIMEOUT_S) -> dict[str, Any]:
         res = self._api("GET", "/me", timeout=timeout)
         return res if isinstance(res, dict) else {}
 
+    def status(self, *, timeout: float = SHORT_TIMEOUT_S) -> dict[str, Any]:
+        res = self._api("GET", "/status", timeout=timeout)
+        return res if isinstance(res, dict) else {}
+
     def get_session(
-        self, session_id: str, *, timeout: float = RECALL_TIMEOUT_S
+        self, session_id: str, *, timeout: float = SHORT_TIMEOUT_S
     ) -> dict[str, Any]:
         sid = session_id_for(session_id)
         res = self._api(
@@ -699,6 +839,7 @@ class Everos2Client:
         session_id: str,
         anchors: list[str] | None = None,
         project_id: str | None = None,
+        mode: str | None = None,
         timeout: float = DEFAULT_TIMEOUT_S,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -709,6 +850,8 @@ class Everos2Client:
             body["anchors"] = anchors
         if project_id:
             body["project_id"] = project_id
+        if mode:
+            body["mode"] = mode
         res = self._api("POST", "/sessions", body=body, timeout=timeout)
         return res if isinstance(res, dict) else {}
 
@@ -716,9 +859,11 @@ class Everos2Client:
         self,
         *,
         query: str,
-        top_k: int = 8,
+        top_k: int = 100,
         caller_session_id: str | None = None,
         project_id: str | None = None,
+        types: list[str] | None = None,
+        budget_max_ms: int | None = None,
         timeout: float = RECALL_TIMEOUT_S,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -730,16 +875,55 @@ class Everos2Client:
             body["caller_session_id"] = session_id_for(caller_session_id)
         if project_id:
             body["project_id"] = project_id
+        if types:
+            body["types"] = list(types)
+        if isinstance(budget_max_ms, int) and budget_max_ms >= 1:
+            body["budget"] = {"max_ms": min(60000, budget_max_ms)}
         res = self._api("POST", "/memories/search", body=body, timeout=timeout)
         return res if isinstance(res, dict) else {}
 
-    def get_profile(self, *, timeout: float = RECALL_TIMEOUT_S) -> Any:
+    def get_profile(self, *, timeout: float = SHORT_TIMEOUT_S) -> Any:
         data = self._api(
             "GET", "/memories?type=profile&scope_kind=subject&limit=1", timeout=timeout
         )
         if isinstance(data, dict) and isinstance(data.get("items"), list):
             return data["items"]
         return data
+
+    def list_memories(
+        self,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float = SHORT_TIMEOUT_S,
+    ) -> dict[str, Any]:
+        qs = urllib.parse.urlencode(
+            {k: str(v) for k, v in (params or {}).items() if v is not None}
+        )
+        suffix = f"?{qs}" if qs else ""
+        res = self._api("GET", f"/memories{suffix}", timeout=timeout)
+        return res if isinstance(res, dict) else {}
+
+    def consolidate(
+        self,
+        *,
+        since: str | None = None,
+        timeout: float = SHORT_TIMEOUT_S,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if since:
+            body["since"] = since
+        res = self._api("POST", "/memories/consolidate", body=body, timeout=timeout)
+        return res if isinstance(res, dict) else {}
+
+    def get_task(
+        self, task_id: str, *, timeout: float = SHORT_TIMEOUT_S
+    ) -> dict[str, Any]:
+        res = self._api(
+            "GET",
+            f"/tasks/{urllib.parse.quote(task_id, safe='')}",
+            timeout=timeout,
+        )
+        return res if isinstance(res, dict) else {}
 
     def add_messages(
         self,
@@ -759,7 +943,7 @@ class Everos2Client:
         return res if isinstance(res, dict) else {}
 
     def end_activity(
-        self, project_id: str, session_id: str, *, timeout: float = RECALL_TIMEOUT_S
+        self, project_id: str, session_id: str, *, timeout: float = SHORT_TIMEOUT_S
     ) -> None:
         self._api(
             "POST",

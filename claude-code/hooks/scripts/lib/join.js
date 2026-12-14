@@ -262,12 +262,17 @@ export async function redeemInvite({
     ? " Note: EVEROS_URL/EVEROS_KEY in your environment overrides client.json until unset."
     : "";
   const who = data.subject_id || "member";
-  const isDevice = data.kind === "device" || !data.project_id;
-  const project = data.project_id || "the project";
+  const isDevice = data.kind === "device";
+  const hasProject = Boolean(data.project_id);
+  const project = data.project_id || "";
   if (data.status === "pending_approval") {
-    const pendingDetail = data.key_reused
-      ? `Your existing credentials stay active; project ${project} will appear once approved.`
-      : `Your credentials were saved locally to ${config.clientConfig}, and memory/workspace access stays inactive until a project admin approves your request for project ${project}.`;
+    const pendingDetail = hasProject
+      ? (data.key_reused
+        ? `Your existing credentials stay active; project ${project} will appear once approved.`
+        : `Your credentials were saved locally to ${config.clientConfig}, and memory/workspace access stays inactive until an admin approves your request for project ${project}.`)
+      : (data.key_reused
+        ? "Your existing credentials stay active; workspace access will update once a team admin approves."
+        : `Your credentials were saved locally to ${config.clientConfig}, and memory/workspace access stays inactive until a team admin approves your request.`);
     return {
       ok: true,
       data: { subject_id: data.subject_id, project_id: data.project_id, status: data.status, key_reused: Boolean(data.key_reused), kind: data.kind ?? "team_link" },
@@ -279,7 +284,9 @@ export async function redeemInvite({
     ? (data.key_reused
       ? `EverOS: already connected to ${targetUrl} as ${who}.`
       : `EverOS: connected to ${targetUrl} as ${who}.`)
-    : `EverOS: joined project ${project} as ${data.access ?? "member"} (${who}) on ${targetUrl}.`;
+    : hasProject
+      ? `EverOS: joined project ${project} as ${data.access ?? "member"} (${who}) on ${targetUrl}.`
+      : `EverOS: joined workspace on ${targetUrl} as ${who}.`;
   return {
     ok: true,
     data: { subject_id: data.subject_id, project_id: data.project_id, status: data.status, access: data.access, key_reused: Boolean(data.key_reused), kind: data.kind ?? (isDevice ? "device" : "named") },

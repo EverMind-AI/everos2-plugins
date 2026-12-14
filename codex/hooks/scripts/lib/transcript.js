@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   MESSAGE_ID_MAX_LEN,
@@ -10,13 +11,9 @@ import { stripInjectedMemory } from "./render.js";
 import { parseCommand } from "./command-input.js";
 
 /**
- * Codex writes one JSONL rollout per session under
- * `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<ts>-<session_id>.jsonl`, and hands
- * the path to every hook as `transcript_path`.
- *
- * Every line is `{timestamp, ordinal, type, payload}`. Only `response_item`
- * carries conversation; `event_msg` repeats it for the UI, and re-reading those
- * would post every message twice.
+ * Codex rollout reader: top-level `response_item` carries conversation and
+ * top-level `compacted` marks a context compaction. `event_msg` and
+ * `compacted.payload.replacement_history` are ignored as UI echoes / snapshots.
  */
 export function parseTranscript(text) {
   const entries = [];
@@ -31,20 +28,10 @@ export function parseTranscript(text) {
   return entries;
 }
 
-/**
- * Codex stamps the turn on the item itself, so a turn is a filter rather than a
- * range.
- *
- * The Claude Code plugin has to find the first entry of a turn and guess where
- * it ends, which produced two defects there: a queued prompt landed in the
- * previous turn, and the closing assistant entry arrived after the slice was
- * taken. Neither is representable here.
- */
 export function turnIdOf(entry) {
   const payload = entry?.payload;
   const stamped = payload?.internal_chat_message_metadata_passthrough?.turn_id;
   if (typeof stamped === "string" && stamped !== "") return stamped;
-  // turn_context announces a turn without being part of the conversation.
   const own = payload?.turn_id;
   return typeof own === "string" && own !== "" ? own : null;
 }
@@ -54,7 +41,6 @@ export function sliceTurn(entries, turnId) {
   return entries.filter((e) => e?.type === "response_item" && turnIdOf(e) === turnId);
 }
 
-/** The id of the last turn on disk, for a Stop that arrived without one. */
 export function lastTurnId(entries) {
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const id = turnIdOf(entries[i]);
@@ -72,7 +58,6 @@ export function truncateMiddle(text, max, headRatio = 0.7) {
   return `${s.slice(0, head)}\n[... trimmed ${cut} chars by the EverOS plugin ...]\n${s.slice(s.length - tail)}`;
 }
 
-/** `{type: "input_text"|"output_text", text}` blocks, or a bare string. */
 function textOfBlocks(content) {
   if (typeof content === "string") return content.trim();
   if (!Array.isArray(content)) return "";
@@ -86,32 +71,11 @@ function textOfBlocks(content) {
 function millis(entry, fallback) {
   const raw = entry?.timestamp;
   const parsed = typeof raw === "string" ? Date.parse(raw) : typeof raw === "number" ? raw : NaN;
-  return Number.isFinite(parsed) ? parsed : fallback;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-/**
- * One turn of a Codex session as EverOS messages.
- *
- * What is deliberately dropped, and why each one matters:
- *
- * - `role: "developer"`. Codex puts its own instructions, the environment
- *   block and its built-in memories there. Across 25 real sessions these
- *   outnumbered actual user messages 174 to 74: store them and 70% of what the
- *   library holds as "what the user said" is the host talking to itself.
- * - `reasoning`. The payload is `encrypted_content` - there is nothing to store
- *   even if we wanted it.
- * - `event_msg`. The UI echo of a message that is already a `response_item`.
- */
-/**
- * Shapes Codex posts as role:"user" that the user did not type.
- *
- * Only reached when the prompt for this turn was not recorded - a session that
- * started before this plugin, or one where UserPromptSubmit did not run. It is
- * a fallback, and it is written to fail toward keeping: a stored line of host
- * scaffolding is noise, a dropped line of the user's own words is a loss.
- */
 const HOST_AUTHORED = [
-  /^<[a-z_][\w-]*[\s>]/i, // <recommended_plugins>, <environment_context>, <codex_internal_context …>
+  /^<[a-z_][\w-]*[\s>]/i,
   /^#\s*AGENTS\.md instructions for /i,
   /^#\s*Context from my IDE setup:/i,
 ];
@@ -120,30 +84,16 @@ function looksHostAuthored(text) {
   return HOST_AUTHORED.some((re) => re.test(text));
 }
 
-/**
- * Is this the user's own message?
- *
- * `userPrompt` is what UserPromptSubmit was handed, so when it is present this
- * is a lookup rather than a judgement. Compared on a prefix because the host
- * appends its own context to the same item often enough to matter.
- */
 function isUserSpeech(text, userPrompt) {
   if (typeof userPrompt !== "string" || userPrompt.trim() === "") return !looksHostAuthored(text);
   const key = userPrompt.trim().slice(0, 200);
   return text.includes(key);
 }
 
-/**
- * A message's id on the engine: the rollout item's own `id`, so the same item
- * read again (a re-fired Stop, a retry) is the same message, which the engine
- * takes as an idempotent repeat. The role prefix keeps a tool result apart from
- * its call. Without an item id the engine derives one from the content.
- */
 function messageId(role, itemId) {
   return typeof itemId === "string" && itemId !== "" ? { message_id: `${role}:${itemId}`.slice(0, MESSAGE_ID_MAX_LEN) } : {};
 }
 
-/** The first timestamp the turn carries, so a missing one never depends on when the hook ran. */
 function firstMillis(entries) {
   for (const entry of entries) {
     const ts = millis(entry, NaN);
@@ -152,56 +102,328 @@ function firstMillis(entries) {
   return Date.now();
 }
 
-export function toEverosMessages(entries, { userId, agentId, userPrompt }) {
+function compactionId(entry, entryIndex) {
+  if (typeof entry?.id === "string" && entry.id !== "") return entry.id;
+  if (typeof entry?.payload?.id === "string" && entry.payload.id !== "") return entry.payload.id;
+  const anchor = Number.isInteger(entry?.ordinal) ? `ord:${entry.ordinal}` : `idx:${entryIndex}`;
+  return createHash("sha256")
+    .update(`codex:compact:${anchor}:${entry?.timestamp ?? ""}`)
+    .digest("hex")
+    .slice(0, 24);
+}
+
+/** Convert a scanned compaction record to an EverOS `role: "compaction"` message (empty summary on Codex). */
+export function compactionMessage(compaction) {
+  return {
+    message_id: `compaction:${compaction.id}`.slice(0, MESSAGE_ID_MAX_LEN),
+    sender_id: "host",
+    role: "compaction",
+    timestamp: compaction.timestamp,
+    content: "",
+  };
+}
+
+/**
+ * Walk a parsed Codex rollout into a unified physical event sequence of turn
+ * segments and compaction boundaries. Mid-turn compactions split a turn into
+ * `[pre-compaction segment, compaction, post-compaction segment]` under the
+ * same `turnId`. Items inside `compacted.payload.replacement_history` are
+ * skipped; genuine duplicate top-level user turns are preserved.
+ */
+export function scanTranscript(entries, { baseIndex = 0 } = {}) {
+  const list = entries ?? [];
+  const compactions = [];
+  const events = [];
+  const turnOrder = [];
+  const turnStart = new Map();
+  const turnEnd = new Map();
+  const messageIndex = new Map();
+  let previousTs = firstMillis(list);
+  let segmentTurns = new Map(); // turnId -> { entries, startIndex, endIndex }
+  let lastTurn = null;
+
+  const flushSegment = () => {
+    for (const [tid, seg] of segmentTurns) {
+      events.push({
+        kind: "segment",
+        turnId: tid,
+        entries: seg.entries,
+        entryIndices: seg.entryIndices,
+        startIndex: seg.startIndex,
+        endIndex: seg.endIndex,
+      });
+    }
+    segmentTurns = new Map();
+  };
+
+  for (let i = 0; i < list.length; i += 1) {
+    const entry = list[i];
+    const idx = baseIndex + i;
+    const ts = millis(entry, previousTs + 1);
+    previousTs = ts;
+
+    if (entry?.type === "compacted") {
+      flushSegment();
+      const compaction = {
+        id: compactionId(entry, idx),
+        entryIndex: idx,
+        timestamp: ts,
+        summary: "",
+        afterTurnId: lastTurn,
+      };
+      compactions.push(compaction);
+      events.push({ kind: "compaction", compaction });
+      continue;
+    }
+
+    if (entry?.type !== "response_item") continue;
+    const payload = entry.payload ?? {};
+    if (typeof payload.id === "string" && payload.id) {
+      const role = payload.type === "message"
+        ? payload.role
+        : (payload.type === "custom_tool_call" || payload.type === "function_call")
+          ? "assistant"
+          : (payload.type === "custom_tool_call_output" || payload.type === "function_call_output")
+            ? "tool"
+            : null;
+      if (role) messageIndex.set(`${role}:${payload.id}`.slice(0, MESSAGE_ID_MAX_LEN), idx);
+    }
+    const tid = turnIdOf(entry);
+    if (tid) {
+      if (!turnStart.has(tid)) {
+        turnStart.set(tid, idx);
+        turnOrder.push(tid);
+      }
+      turnEnd.set(tid, idx);
+      lastTurn = tid;
+    }
+    const existing = segmentTurns.get(tid);
+    if (!existing) {
+      segmentTurns.set(tid, { entries: [entry], entryIndices: [idx], startIndex: idx, endIndex: idx });
+    } else {
+      existing.entries.push(entry);
+      existing.entryIndices.push(idx);
+      existing.endIndex = idx;
+    }
+  }
+  flushSegment();
+
+  const lastEntryIndex = list.length > 0 ? baseIndex + list.length - 1 : baseIndex - 1;
+  return { compactions, events, turnOrder, turnStart, turnEnd, messageIndex, lastEntryIndex };
+}
+
+const CURSOR_TAIL_TURNS = 16;
+
+function lineDigest(lineStr) {
+  return createHash("sha256").update(lineStr).digest("hex").slice(0, 16);
+}
+
+function firstNonEmptyLine(buf) {
+  let lineStart = 0;
+  for (let i = 0; i <= buf.length; i += 1) {
+    if (i < buf.length && buf[i] !== 0x0a) continue;
+    const s = buf.subarray(lineStart, i).toString("utf8").trim();
+    if (s) return s;
+    lineStart = i + 1;
+  }
+  return null;
+}
+
+export function fileIdentity(ino, firstLine) {
+  if (!Number.isFinite(ino)) return null;
+  return `${ino}:${firstLine ? lineDigest(firstLine) : "empty"}`;
+}
+
+export async function scanCompactionsIncremental(filePath, cursor = null) {
+  const empty = { compactions: [], events: [], turnOrder: [], turnStart: new Map(), turnEnd: new Map(), messageIndex: new Map(), lastEntryIndex: -1, fileId: null, ino: null };
+  if (!filePath) return { scan: empty, nextCursor: null };
+  let stat;
+  try {
+    stat = await fs.stat(filePath);
+  } catch {
+    return { scan: empty, nextCursor: null };
+  }
+
+  const canResume = cursor
+    && cursor.path === filePath
+    && cursor.ino === stat.ino
+    && Number.isInteger(cursor.offset)
+    && cursor.offset > 0
+    && cursor.offset <= stat.size;
+
+  if (canResume) {
+    try {
+      const fh = await fs.open(filePath, "r");
+      try {
+        const headLen = Math.min(4096, stat.size);
+        const headBuf = Buffer.alloc(headLen);
+        if (headLen > 0) await fh.read(headBuf, 0, headLen, 0);
+        const headLine = firstNonEmptyLine(headBuf);
+        const currentFileId = fileIdentity(stat.ino, headLine);
+        const fileIdOk = !cursor.fileId || currentFileId === cursor.fileId;
+
+        const len = stat.size - cursor.offset;
+        const buf = Buffer.alloc(len);
+        if (len > 0) await fh.read(buf, 0, len, cursor.offset);
+        const firstLine = firstNonEmptyLine(buf);
+        const hashOk = !cursor.anchorHash || (firstLine !== null && lineDigest(firstLine) === cursor.anchorHash);
+        if (fileIdOk && hashOk) {
+          const scan = scanTranscript(parseTranscript(buf.toString("utf8")), { baseIndex: cursor.baseIndex });
+          scan.fileId = currentFileId;
+          scan.ino = stat.ino;
+          const nextCursor = computeTailCursor(filePath, stat.ino, currentFileId, buf, cursor.offset, cursor.baseIndex)
+            ?? { ...cursor, ...(currentFileId ? { fileId: currentFileId } : {}) };
+          return { scan, nextCursor };
+        }
+      } finally {
+        await fh.close();
+      }
+    } catch { /* fall through */ }
+  }
+
+  let buf;
+  try {
+    buf = await fs.readFile(filePath);
+  } catch {
+    return { scan: empty, nextCursor: null };
+  }
+  const currentFileId = fileIdentity(stat.ino, firstNonEmptyLine(buf));
+  const scan = scanTranscript(parseTranscript(buf.toString("utf8")), { baseIndex: 0 });
+  scan.fileId = currentFileId;
+  scan.ino = stat.ino;
+  const nextCursor = computeTailCursor(filePath, stat.ino, currentFileId, buf, 0, 0);
+  return { scan, nextCursor };
+}
+
+function computeTailCursor(filePath, ino, fileId, buf, baseOffset, baseIndex) {
+  let lastCompactAnchor = null;
+  let postCompactTurnStarts = [];
+  const seenTurnInWindow = new Set();
+  let entryIdx = baseIndex;
+  let lineStart = 0;
+
+  for (let i = 0; i <= buf.length; i += 1) {
+    if (i < buf.length && buf[i] !== 0x0a) continue;
+    const lineStr = buf.subarray(lineStart, i).toString("utf8").trim();
+    if (lineStr) {
+      try {
+        const entry = JSON.parse(lineStr);
+        const byteOffset = baseOffset + lineStart;
+        if (entry?.type === "compacted") {
+          lastCompactAnchor = {
+            path: filePath,
+            ino,
+            ...(fileId ? { fileId } : {}),
+            offset: byteOffset,
+            baseIndex: entryIdx,
+            anchorHash: lineDigest(lineStr),
+          };
+          postCompactTurnStarts = [];
+          seenTurnInWindow.clear();
+        } else if (entry?.type === "response_item") {
+          const tid = turnIdOf(entry);
+          if (tid && !seenTurnInWindow.has(tid)) {
+            seenTurnInWindow.add(tid);
+            postCompactTurnStarts.push({
+              path: filePath,
+              ino,
+              ...(fileId ? { fileId } : {}),
+              offset: byteOffset,
+              baseIndex: entryIdx,
+              anchorHash: lineDigest(lineStr),
+            });
+          }
+        }
+        entryIdx += 1;
+      } catch { /* ignore partial line */ }
+    }
+    lineStart = i + 1;
+  }
+
+  let anchor = null;
+  if (postCompactTurnStarts.length > CURSOR_TAIL_TURNS) {
+    anchor = postCompactTurnStarts[postCompactTurnStarts.length - CURSOR_TAIL_TURNS];
+  } else if (lastCompactAnchor) {
+    anchor = lastCompactAnchor;
+  }
+  return anchor && anchor.offset > 0 ? anchor : null;
+}
+
+export async function scanCompactions(filePath) {
+  const { scan } = await scanCompactionsIncremental(filePath, null);
+  return scan;
+}
+
+/** Snapshot the current rollout end index + file identity for privacy floors (`/on`, `/sync`). Returns `null` when absent. */
+export async function transcriptFloor(filePath) {
+  if (!filePath) return null;
+  try {
+    await fs.stat(filePath);
+  } catch {
+    return null;
+  }
+  const scan = await scanCompactions(filePath);
+  if (!scan.fileId) return null;
+  return { path: filePath, ino: scan.ino, fileId: scan.fileId, entryIndex: scan.lastEntryIndex };
+}
+
+function toEverosMessagesIndexed(entries, entryIndices, { userId, agentId, userPrompt, knownToolCalls } = {}) {
   if (parseCommand(userPrompt)) return [];
-  const messages = [];
-  const openResults = new Map(); // call_id -> the one tool row for that call
+  const rows = [];
+  const openResults = new Map();
   let previousTs = firstMillis(entries);
 
-  for (const entry of entries) {
+  for (let k = 0; k < entries.length; k += 1) {
+    const entry = entries[k];
     if (entry?.type !== "response_item") continue;
+    const entryIndex = entryIndices ? entryIndices[k] : k;
     const payload = entry.payload ?? {};
     const ts = millis(entry, previousTs);
     previousTs = ts;
 
     if (payload.type === "message") {
       if (payload.role === "user") {
-        // role:"user" is not "the user wrote this". Codex posts its plugin
-        // catalogue, the environment block, AGENTS.md and IDE context under the
-        // same role and the same turn_id - 158 of 495 user-role items across
-        // 151 real sessions, and 95% of the text by volume.
         const text = stripInjectedMemory(textOfBlocks(payload.content)).trim();
         if (!text || parseCommand(text) || !isUserSpeech(text, userPrompt)) continue;
-        messages.push({ ...messageId("user", payload.id), sender_id: userId, role: "user", timestamp: ts, content: text });
+        rows.push({
+          message: { ...messageId("user", payload.id), sender_id: userId, role: "user", timestamp: ts, content: text },
+          entryIndex,
+        });
       } else if (payload.role === "assistant") {
+        // Drop intermediate Codex commentary; keep final answers and legacy no-phase entries.
+        if (payload.phase === "commentary") continue;
         const text = textOfBlocks(payload.content);
         if (!text) continue;
-        messages.push({ ...messageId("assistant", payload.id), sender_id: agentId, role: "assistant", timestamp: ts, content: text });
+        rows.push({
+          message: { ...messageId("assistant", payload.id), sender_id: agentId, role: "assistant", timestamp: ts, content: text },
+          entryIndex,
+        });
       }
-      continue; // developer and anything else: not conversation.
+      continue;
     }
 
-    // custom_tool_call carries `input`, function_call `arguments`; both are
-    // already serialized strings, which is what `function.arguments` wants.
     if (payload.type === "custom_tool_call" || payload.type === "function_call") {
       if (!payload.call_id || !payload.name) continue;
       const args = payload.type === "function_call" ? payload.arguments : payload.input;
-      messages.push({
-        ...messageId("assistant", payload.id),
-        sender_id: agentId,
-        role: "assistant",
-        timestamp: ts,
-        content: "",
-        tool_calls: [
-          {
-            id: payload.call_id,
-            type: "function",
-            function: {
-              name: String(payload.name),
-              arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}),
+      rows.push({
+        message: {
+          ...messageId("assistant", payload.id),
+          sender_id: agentId,
+          role: "assistant",
+          timestamp: ts,
+          content: "",
+          tool_calls: [
+            {
+              id: payload.call_id,
+              type: "function",
+              function: {
+                name: String(payload.name),
+                arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}),
+              },
             },
-          },
-        ],
+          ],
+        },
+        entryIndex,
       });
       continue;
     }
@@ -209,30 +431,31 @@ export function toEverosMessages(entries, { userId, agentId, userPrompt }) {
     if (payload.type === "custom_tool_call_output" || payload.type === "function_call_output") {
       if (!payload.call_id) continue;
       const text = textOfBlocks(payload.output);
-      // One call can emit several output items: a long-running `exec` posted 16
-      // for a single call, every one of them empty. Collapse them onto the first
-      // row for that call rather than storing a call answered sixteen times.
       const open = openResults.get(payload.call_id);
       if (open) {
-        if (text) open.content = [open.content, text].filter(Boolean).join("\n");
+        if (text) open.message.content = [open.message.content, text].filter(Boolean).join("\n");
+        open.entryIndex = entryIndex;
         continue;
       }
-      const message = {
-        ...messageId("tool", payload.id),
-        sender_id: agentId,
-        role: "tool",
-        timestamp: ts,
-        content: text,
-        tool_call_id: payload.call_id,
+      const row = {
+        message: {
+          ...messageId("tool", payload.id),
+          sender_id: agentId,
+          role: "tool",
+          timestamp: ts,
+          content: text,
+          tool_call_id: payload.call_id,
+        },
+        entryIndex,
       };
-      openResults.set(payload.call_id, message);
-      messages.push(message);
+      openResults.set(payload.call_id, row);
+      rows.push(row);
       continue;
     }
   }
 
-  for (const message of openResults.values()) {
-    message.content = truncateMiddle(message.content, TOOL_RESULT_MAX_CHARS);
+  for (const row of openResults.values()) {
+    row.message.content = truncateMiddle(row.message.content, TOOL_RESULT_MAX_CHARS);
   }
 
   // A tool result whose call is not in this turn is an answer with no question.
@@ -245,60 +468,159 @@ export function toEverosMessages(entries, { userId, agentId, userPrompt }) {
           .replace(/\bevk_[A-Za-z0-9_-]{8,}\b/g, "[redacted-api-key]")
           .replace(/("code"\s*:\s*")([0-9a-f]{32})(")/gi, "$1[redacted-invite-code]$3")
       : s;
-  const known = new Set();
+  const known = knownToolCalls ?? new Set();
   const kept = [];
-  for (const message of messages) {
+  for (const row of rows) {
+    const message = row.message;
     if (message.role === "assistant") for (const call of message.tool_calls ?? []) known.add(call.id);
     if (message.role === "tool" && !known.has(message.tool_call_id)) continue;
     kept.push({
-      ...message,
-      content: redact(message.content),
-      ...(message.tool_calls
-        ? {
-            tool_calls: message.tool_calls.map((c) => ({
-              ...c,
-              function: { ...c.function, arguments: redact(c.function?.arguments) },
-            })),
-          }
-        : {}),
+      ...row,
+      message: {
+        ...message,
+        content: redact(message.content),
+        ...(message.tool_calls
+          ? {
+              tool_calls: message.tool_calls.map((c) => ({
+                ...c,
+                function: { ...c.function, arguments: redact(c.function?.arguments) },
+              })),
+            }
+          : {}),
+      },
     });
   }
   return kept;
 }
 
+export function toEverosMessages(entries, options = {}) {
+  return toEverosMessagesIndexed(entries, null, options).map((r) => r.message);
+}
+
+function shouldIncludeCompaction(compaction, policy) {
+  if (policy === "none") return false;
+  if (policy === "all" || policy === undefined) return true;
+  if (policy instanceof Set) return policy.has(compaction.id);
+  if (typeof policy === "function") return Boolean(policy(compaction));
+  return false;
+}
+
+/** Shared by `readAllMessages` and `/sync`, preserving each message's individual JSONL entryIndex. */
+export function scanToTaggedMessages(
+  scan,
+  { userId, agentId, prompts, includeCompactions = "all" } = {},
+) {
+  const out = [];
+  const knownByTurn = new Map();
+  for (const event of scan?.events ?? []) {
+    if (event.kind === "compaction") {
+      if (shouldIncludeCompaction(event.compaction, includeCompactions)) {
+        out.push({
+          message: compactionMessage(event.compaction),
+          entryIndex: event.compaction.entryIndex,
+          turnId: null,
+          compactionId: event.compaction.id,
+        });
+      }
+      continue;
+    }
+    const tid = event.turnId ?? "__none__";
+    if (!knownByTurn.has(tid)) knownByTurn.set(tid, new Set());
+    const rows = toEverosMessagesIndexed(event.entries, event.entryIndices, {
+      userId,
+      agentId,
+      userPrompt: prompts?.[event.turnId],
+      knownToolCalls: knownByTurn.get(tid),
+    });
+    for (const row of rows) {
+      out.push({ message: row.message, entryIndex: row.entryIndex, turnId: event.turnId, compactionId: null });
+    }
+  }
+  return out;
+}
+
 /**
- * A turn is finished once its closing assistant message is on disk. Stop fires
- * the moment the turn ends and the host is still flushing, so "the turn id
- * exists" is not "the reply is readable" - waiting only for the id is what lost
- * every assistant reply in the Claude Code plugin until it was measured.
+ * Convert one turn (`turnId`) plus any eligible compactions before or inside it
+ * into tagged items in exact physical event order for `Stop` capture.
  */
+export function turnToTaggedMessages(
+  scan,
+  turnId,
+  { userId, agentId, prompts, allowedCompactions = new Set() } = {},
+) {
+  const out = [];
+  const turnEnd = scan?.turnEnd?.get(turnId);
+  const upper = turnEnd === undefined ? Infinity : turnEnd;
+  const knownToolCalls = new Set();
+  for (const event of scan?.events ?? []) {
+    if (event.kind === "compaction") {
+      if (event.compaction.entryIndex <= upper && allowedCompactions.has(event.compaction.id)) {
+        out.push({
+          message: compactionMessage(event.compaction),
+          entryIndex: event.compaction.entryIndex,
+          turnId: null,
+          compactionId: event.compaction.id,
+        });
+      }
+      continue;
+    }
+    if (event.turnId !== turnId) continue;
+    const rows = toEverosMessagesIndexed(event.entries, event.entryIndices, {
+      userId,
+      agentId,
+      userPrompt: prompts?.[turnId],
+      knownToolCalls,
+    });
+    for (const row of rows) {
+      out.push({ message: row.message, entryIndex: row.entryIndex, turnId, compactionId: null });
+    }
+  }
+  return out;
+}
+
 function looksComplete(turn) {
   for (let i = turn.length - 1; i >= 0; i -= 1) {
     const payload = turn[i]?.payload ?? {};
-    if (payload.type === "message" && payload.role === "assistant") return true;
-    // A turn that ended in a tool call is still in flight.
+    if (payload.type === "message" && payload.role === "assistant" && payload.phase !== "commentary") return true;
     if (payload.type === "message" && payload.role === "user") return false;
   }
   return false;
 }
 
-/**
- * Read the transcript, retrying until the turn reads as finished. An interrupted
- * turn may never get its closing message, so after the last attempt we capture
- * whatever is there rather than dropping the turn.
- */
-/** Full rollout, converted one turn at a time using the prompt cache when available. */
-export async function readAllMessages(filePath, { userId, agentId, prompts } = {}) {
-  let text;
-  try { text = await fs.readFile(filePath, "utf8"); } catch { return []; }
-  const turns = new Map();
-  for (const entry of parseTranscript(text)) {
-    const turnId = turnIdOf(entry);
-    if (!turns.has(turnId)) turns.set(turnId, []);
-    turns.get(turnId).push(entry);
+export async function readAllMessages(
+  filePath,
+  { userId, agentId, prompts, includeCompactions = "all" } = {},
+) {
+  if (!filePath) return [];
+  const scan = await scanCompactions(filePath);
+  return scanToTaggedMessages(scan, { userId, agentId, prompts, includeCompactions })
+    .map((x) => x.message);
+}
+
+export async function readConversationBefore(
+  filePath,
+  { allowedTurns, allowedTurnsPath, maxPairs = 12, prompts, scan: preScanned } = {},
+) {
+  if (!filePath || !Array.isArray(allowedTurns) || allowedTurns.length === 0) return [];
+  if (allowedTurnsPath && allowedTurnsPath !== filePath) return [];
+  const scan = preScanned ?? await scanCompactions(filePath);
+  const allowed = new Set(allowedTurns);
+  const lastCompactionIdx = scan.compactions.length > 0 ? scan.compactions.at(-1).entryIndex : -1;
+  const pairs = [];
+  for (const event of scan.events) {
+    if (event.kind !== "segment" || !event.turnId || !allowed.has(event.turnId)) continue;
+    if (event.startIndex <= lastCompactionIdx) continue;
+    const msgs = toEverosMessages(event.entries, {
+      userId: "user",
+      agentId: "agent",
+      userPrompt: prompts?.[event.turnId],
+    });
+    for (const m of msgs) {
+      if (m.role === "user" && m.content) pairs.push(["user", m.content]);
+      else if (m.role === "assistant" && m.content) pairs.push(["agent", m.content]);
+    }
   }
-  return [...turns].flatMap(([turnId, entries]) =>
-    toEverosMessages(entries, { userId, agentId, userPrompt: prompts?.[turnId] }));
+  return pairs.slice(-maxPairs * 2);
 }
 
 export async function readTurn(filePath, turnId, options = {}) {

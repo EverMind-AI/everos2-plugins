@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { runHook } from "./lib/hook-io.js";
-import { engineSessionIdFor, readState } from "./lib/state.js";
+import { engineSessionIdFor, readStateDetail } from "./lib/state.js";
 import { COMMAND_PREFIX } from "./lib/constants.js";
 
 // PreToolUse on the plugin's own MCP tools (hooks.json names them): with upload
 // off for this session, the agent's call is refused here, before the bridge
 // (mcp.js) sends its arguments to the engine. The bridge cannot tell sessions
 // apart; the host hands this hook the session id.
-const PERSONAL_TOOLS = new Set(["memory_search", "raw_read", "memory_correct"]);
+const PERSONAL_TOOLS = new Set(["memory_search", "raw_read", "memory_rule_set"]);
 const concrete = (value) => value !== undefined && value !== null && value !== "";
 
 /** A session filter can supply project context on the engine, even without project_id. */
@@ -25,7 +25,9 @@ runHook("PreToolUse", async (input, { config }) => {
   const tool = String(input.tool_name ?? "").replace(/^(?:mcp__plugin_everos_everos__|mcp__everos__)/, "");
   if (tool === "everos_status") return undefined;
   const hostSessionId = input.session_id ?? "unknown";
-  const state = readState(config.dataDir, hostSessionId);
+  const detail = readStateDetail(config.dataDir, hostSessionId);
+  if (!detail.ok) return { deny: `EverOS: session state is unreadable; memory tools are paused. Run ${COMMAND_PREFIX}off or ${COMMAND_PREFIX}on to reset it.` };
+  const state = detail.state;
   if (!state.upload) {
     return { deny: `EverOS: upload is off for this session, so its memory tools are not used. The user can turn it on with ${COMMAND_PREFIX}on.` };
   }
@@ -43,12 +45,11 @@ runHook("PreToolUse", async (input, { config }) => {
     || foreignSessionFilter(args.filters, confirmedOwn)
   );
   const unsafeRawRead = tool === "raw_read" && (!confirmedOwn || args.session_id !== confirmedOwn);
-  const unsafeCorrection = tool === "memory_correct" && (
-    concrete(args.memory_id)
-    || (concrete(args.revoke) && args.revoke !== false)
+  const unsafeRuleSet = tool === "memory_rule_set" && (
+    concrete(args.rule_id)
     || (concrete(args.scope_kind) && args.scope_kind !== "subject" && !(args.scope_kind === "session" && confirmedOwn && args.scope_id === confirmedOwn))
     || (!concrete(args.scope_kind) && concrete(args.scope_id))
   );
-  if (PERSONAL_TOOLS.has(tool) && !projectScope && !unsafeSearch && !unsafeRawRead && !unsafeCorrection) return undefined;
+  if (PERSONAL_TOOLS.has(tool) && !projectScope && !unsafeSearch && !unsafeRawRead && !unsafeRuleSet) return undefined;
   return { deny: `EverOS: this session is in personal mode. Project/team board and Collab tools, project overrides, rule listings, and arbitrary-id memory or session access are not allowed. Start a new session to work in a project.` };
 });

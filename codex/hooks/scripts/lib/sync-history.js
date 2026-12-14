@@ -1,0 +1,203 @@
+import { parseCommand } from "./command-input.js";
+import {
+  frontierIndex,
+  hasTrustedFrontier,
+  syncCompactionPolicy,
+} from "./compaction.js";
+import { AGENT_NAME, COMMAND_PREFIX, STATE_COMMAND_LOCK_TIMEOUT_MS } from "./constants.js";
+import { createBatchCommitter } from "./progress.js";
+import { addMessages, ensureSessionDetail } from "./session.js";
+import { connectionKey, mutateState, readStateDetail } from "./state.js";
+import { scanCompactions, scanToTaggedMessages, transcriptFloor } from "./transcript.js";
+
+const SYNC_COMMAND = COMMAND_PREFIX + "sync";
+
+/** Replay a single transcript snapshot after its destination and upload switch are authorized. */
+export async function syncHistory(client, hostSessionId, input, { config, debug, snapshot, onSynced }, signal, syncGen, engineLastSeq) {
+  const connKey = connectionKey(config);
+  const state = readStateDetail(config.dataDir, hostSessionId).state;
+  const transcriptPath = input.transcript_path ?? state.transcriptPath;
+  const userId = config.subject ?? "user";
+
+  // Parse transcript ONCE so emptiness check, compaction policy, message
+  // conversion, and frontier updates all operate on the exact same snapshot.
+  const scan = snapshot ?? await scanCompactions(transcriptPath);
+  const allTagged = scanToTaggedMessages(scan, {
+    userId,
+    agentId: AGENT_NAME,
+    prompts: state.prompts,
+    includeCompactions: "all",
+    emptyCompactionSummary: false,
+  }).filter((t) => t.message.role !== "user" || parseCommand(t.message.content) === null);
+
+  const saveEmptyFloor = async () => {
+    const floor = await transcriptFloor(transcriptPath);
+    if (!floor) return;
+    mutateState(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || (cur.connKey && cur.connKey !== connKey)) {
+          return null;
+        }
+        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS },
+    );
+  };
+
+  if (!allTagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+
+  if (engineLastSeq === null) {
+    const preOpen = readStateDetail(config.dataDir, hostSessionId);
+    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
+      return "EverOS: sync stopped before opening session because upload state changed.";
+    }
+    const info = await ensureSessionDetail(client, {
+      hostSessionId, dataDir: config.dataDir, cwd: input.cwd ?? process.cwd(), memory: config.memory, signal, debug,
+    });
+    engineLastSeq = info.lastSeq;
+  }
+
+  const allowedCompactions = syncCompactionPolicy(scan, state, {
+    engineLastSeq: engineLastSeq ?? 0,
+    transcriptPath,
+  });
+  const tagged = allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
+  if (!tagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+
+  // Write-ahead sync intent BEFORE sending batch 1: if batch 1 commits
+  // remotely and local post-batch persistence then fails (e.g. lock timeout),
+  // retrying /sync recovers the planned compaction policy instead of dropping
+  // batch-2 compactions behind an unknown frontier.
+  const prevIntentMatches = Boolean(
+    state.syncIntent && (
+      (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId)
+      || (!state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
+    ),
+  );
+  const syncIntent = prevIntentMatches
+    ? state.syncIntent
+    : {
+      engineLastSeqAtStart: engineLastSeq ?? 0,
+      ...(scan.fileId ? { fileId: scan.fileId } : {}),
+      ...(transcriptPath ? { transcriptPath } : {}),
+      ...(allowedCompactions.size > 0 ? { plannedCompactions: [...allowedCompactions] } : {}),
+      ...(hasTrustedFrontier(state, scan, transcriptPath)
+        ? { frontierBefore: frontierIndex(scan, state, transcriptPath) }
+        : {}),
+    };
+  let walAborted = false;
+  const walSave = mutateState(
+    config.dataDir,
+    hostSessionId,
+    (cur) => {
+      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || (cur.connKey && cur.connKey !== connKey)) {
+        walAborted = true;
+        return null;
+      }
+      return { ...cur, syncIntent };
+    },
+    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS },
+  );
+  if (walAborted) {
+    return "EverOS: sync cancelled because upload state changed before sending messages.";
+  }
+  if (!walSave.ok) {
+    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND}.`;
+  }
+
+  let persistenceFailed = false;
+  const onPersistenceFailure = () => { persistenceFailed = true; };
+  const onBatchCommitted = createBatchCommitter({
+    dataDir: config.dataDir, sessionId: hostSessionId, privacyGen: syncGen, connKey,
+    scan, transcriptPath, tagged, sync: true, freshEngine: engineLastSeq === 0, onPersistenceFailure,
+  });
+
+  const messages = tagged.map((t) => t.message);
+  const committed = await addMessages(client, {
+    hostSessionId,
+    dataDir: config.dataDir,
+    messages,
+    signal,
+    debug,
+    expectedPrivacyGen: syncGen,
+    expectedConnKey: connKey,
+    onBatchCommitted,
+    onPersistenceFailure,
+  });
+
+  if (persistenceFailed) {
+    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND}.`;
+  }
+
+  const fullSync = committed === messages.length;
+  const syncedTurns = fullSync
+    ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))]
+    : [];
+
+  if (fullSync) {
+    let abortedBySwitch = false;
+    const finalSave = mutateState(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || (cur.connKey && cur.connKey !== connKey)) {
+          abortedBySwitch = true;
+          return null;
+        }
+        const next = { ...cur };
+        delete next.hadOffGap;
+        delete next.pendingCompactions;
+        // Only clear syncIntent once every planned compaction still present
+        // in `scan` is confirmed committed in `engineCompactions`.
+        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
+        const engineSet = new Set(next.engineCompactions ?? []);
+        const missingPlanned = (next.syncIntent?.plannedCompactions ?? [])
+          .filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
+        if (missingPlanned.length === 0) delete next.syncIntent;
+        if (transcriptPath) {
+          next.privacyFloor = {
+            path: transcriptPath,
+            entryIndex: scan.lastEntryIndex,
+            privacyGen: syncGen,
+            ...(Number.isFinite(scan.ino) ? { ino: scan.ino } : {}),
+            ...(scan.fileId ? { fileId: scan.fileId } : {}),
+          };
+        }
+        if (syncedTurns.length > 0) {
+          next.allowedTurns = syncedTurns;
+          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+        }
+        return next;
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS },
+    );
+    if (abortedBySwitch) {
+      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
+    }
+    if (!finalSave.ok) {
+      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND}.`;
+    }
+  } else {
+    const latest = readStateDetail(config.dataDir, hostSessionId);
+    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
+      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
+    }
+  }
+
+  if (fullSync) onSynced?.(committed);
+  const after = readStateDetail(config.dataDir, hostSessionId).state;
+  const project = after.boundProject ?? after.project;
+  const where = project ? `project ${project.name}` : "your personal space";
+  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND} again to retry the remaining messages.` : "";
+  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
+}

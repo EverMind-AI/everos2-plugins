@@ -6,19 +6,26 @@ import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
 import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
 import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
-import { extractText, parseTimestampMs, toEverosTurnMessages } from "./hooks/scripts/lib/generic-turn.js";
+import {
+  observeHostCompaction,
+  prepareCaptureGuard,
+} from "./hooks/scripts/lib/generic-transcript.js";
+import { extractText, parseTimestampMs, redactInviteCodes, toEverosTurnMessages } from "./hooks/scripts/lib/generic-turn.js";
 import { sessionNotice } from "./hooks/scripts/lib/notice.js";
 import { recall } from "./hooks/scripts/lib/recall.js";
-import { seal, writeTurn } from "./hooks/scripts/lib/session.js";
-import { pruneState, readState } from "./hooks/scripts/lib/state.js";
+import { writeCapturedTurn } from "./hooks/scripts/lib/generic-capture.js";
+import { seal } from "./hooks/scripts/lib/session.js";
+import { connectionKey, pruneState, readStateDetail } from "./hooks/scripts/lib/state.js";
 import { checkToolAllowed, isEverosToolName } from "./hooks/scripts/lib/tool-guard-core.js";
 import { executeNativeTool, NATIVE_TOOLS } from "./hooks/scripts/lib/native-tools.js";
 import {
   clearSessionBuffer,
   clearTurnBuffer,
   drainTurnMessages,
+  recordCompaction,
   recordHistoryMessages,
   recordSessionMessage,
+  scanCompactions,
 } from "./hooks/scripts/lib/transcript.js";
 import {
   ACTIVITY_DEADLINE_MS,
@@ -75,10 +82,10 @@ function buildZodArgs(z, parameters) {
  * Hooks wired:
  * - `chat.message`: captures user prompts & runs `/everos:*` commands
  * - `experimental.chat.system.transform`: injects session notice + recalled EverOS memory
- * - `tool.execute.before`: enforces `/everos:off` and `/everos:personal` tool guard
- * - `event`: captures completed turns on `session.idle`, seals on `session.compacted` / `session.deleted`
+ * - `tool.execute.before`: enforces `/everos:off`, `/everos:personal`, and fail-closed guard
+ * - `event`: captures completed turns on `session.idle`, records compaction & resets ledger on
+ *   `session.compacted`, seals on `session.compacted` / `session.deleted`
  * - `tool`: exposes `everos_join`, `everos_status`, `everos_memory_search`, `everos_project_context`
- *   using OpenCode's Zod `args` schema when `@opencode-ai/plugin` / `zod` is present in host
  */
 export const EverosPlugin = async (pluginCtx = {}) => {
   const baseCwd = pluginCtx.directory ?? pluginCtx.worktree ?? process.cwd();
@@ -121,7 +128,6 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         ts: parseTimestampMs(m.info?.time?.created ?? m.ts),
       }));
       recordHistoryMessages(sessionId, normalized);
-      // Take from last user message onward
       let start = normalized.length - 1;
       while (start > 0 && normalized[start].role !== "user") start--;
       return toEverosTurnMessages(normalized.slice(start), {
@@ -149,7 +155,6 @@ export const EverosPlugin = async (pluginCtx = {}) => {
             hostSessionId: execCtx.sessionID ?? execCtx.sessionId ?? "default",
             signal: execCtx.abort,
           });
-          if (!res.ok) throw new Error(res.text);
           return res.text;
         },
       };
@@ -181,11 +186,13 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         const msgNonce = input.messageID ?? output?.message?.id ?? `m${mem.msgSeq}`;
         mem.lastPrompt = text;
         mem.lastPromptSig = crypto.createHash("sha256").update(`${msgNonce}:${text}`).digest("hex").slice(0, 16);
-        if (readState(config.dataDir, sessionId).upload) {
+        const detail = readStateDetail(config.dataDir, sessionId);
+        if (detail.ok && detail.state.upload) {
           recordSessionMessage(sessionId, {
             role: "user",
             content: text,
             id: input.messageID ?? output?.message?.id,
+            turnId: mem.lastPromptSig,
             ts: parseTimestampMs(output?.message?.time?.created) ?? Date.now(),
           });
         }
@@ -215,7 +222,13 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         if (mem.lastPrompt && mem.lastPromptSig && mem.lastRecalledSig !== mem.lastPromptSig) {
           mem.lastRecalledSig = mem.lastPromptSig;
           const recalled = await recall(
-            { session_id: sessionId, cwd: baseCwd, prompt: mem.lastPrompt, transcript_path: sessionId },
+            {
+              session_id: sessionId,
+              cwd: baseCwd,
+              prompt: mem.lastPrompt,
+              prompt_id: mem.lastPromptSig,
+              transcript_path: sessionId,
+            },
             { config, debug },
           );
           if (recalled?.systemMessage) output.system.push(recalled.systemMessage);
@@ -243,7 +256,8 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         const sessionId = props.sessionID ?? props.sessionId ?? props.info?.sessionID ?? props.info?.sessionId ?? props.info?.id ?? "default";
 
         if (event.type === "message.updated" && props.info?.role === "assistant") {
-          if (!readState(config.dataDir, sessionId).upload) return;
+          const detail = readStateDetail(config.dataDir, sessionId);
+          if (!detail.ok || !detail.state.upload) return;
           const text = extractText(props.parts ?? props.info?.content ?? "");
           if (text) {
             recordSessionMessage(sessionId, {
@@ -258,8 +272,15 @@ export const EverosPlugin = async (pluginCtx = {}) => {
 
         if (event.type === "session.idle") {
           if (!isConnected(config)) return;
-          if (!readState(config.dataDir, sessionId).upload) return;
           const mem = getCtx(sessionId);
+          const scan = await scanCompactions(sessionId);
+          const turnId = mem.lastPromptSig || scan.turnOrder.at(-1) || null;
+          const guard = prepareCaptureGuard(config.dataDir, sessionId, config, {
+            turnId,
+            scan,
+            transcriptPath: sessionId,
+          });
+          if (!guard.ok) return;
           mem.turnSeq += 1;
           const turnKey = `${sessionId}:t${mem.turnSeq}`;
           let messages = await extractMessagesFromClient(sessionId, config, turnKey);
@@ -274,15 +295,21 @@ export const EverosPlugin = async (pluginCtx = {}) => {
           }
           if (!messages.length) return;
           const engine = createClient(config);
-          const committed = await writeTurn(engine, {
+          const captured = await scanCompactions(sessionId);
+          const committed = await writeCapturedTurn(engine, {
+            guard, scan: captured, transcriptPath: sessionId,
+            turnId: captured.turnOrder.at(-1) ?? turnId,
             hostSessionId: sessionId,
             dataDir: config.dataDir,
             cwd: baseCwd,
+            memory: config.memory,
             messages,
             signal: deadline(CAPTURE_DEADLINE_MS),
             debug,
+            config,
+            scheduleIdleTimer: true,
           });
-          if (committed > 0) {
+          if (committed > 0 && config.memory !== "agent_memory") {
             await reportActivity(engine, {
               hostSessionId: sessionId,
               dataDir: config.dataDir,
@@ -297,12 +324,41 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         }
 
         if (event.type === "session.compacted" || event.type === "session.deleted") {
-          if (isConnected(config) && readState(config.dataDir, sessionId).upload) {
+          const detail = readStateDetail(config.dataDir, sessionId);
+          const connKey = connectionKey(config);
+          if (event.type === "session.compacted") {
+            const cmp = recordCompaction(sessionId, {
+              id: props.id ?? props.compactionID,
+              ts: parseTimestampMs(props.time ?? props.timestamp),
+              summary: detail.ok && detail.state.hadOffGap ? "" : (props.summary ?? ""),
+            });
+            if (cmp) {
+              observeHostCompaction(config.dataDir, sessionId, cmp, { fileId: `mem:opencode:${sessionId}`, connKey });
+              if (isConnected(config) && detail.ok && detail.state.upload) {
+                const engine = createClient(config);
+                const cmpMsg = {
+                  message_id: cmp.id,
+                  role: "compaction",
+                  sender_id: "system",
+                  content: detail.state.hadOffGap ? "" : redactInviteCodes(cmp.summary),
+                  timestamp: cmp.ts,
+                };
+                await writeCapturedTurn(engine, {
+                  guard: { state: detail.state, privacyGen: detail.state.privacyGen ?? 0, connKey },
+                  scan: await scanCompactions(sessionId), transcriptPath: sessionId,
+                  tagged: [{ message: cmpMsg, entryIndex: cmp.entryIndex, compactionId: cmp.id }],
+                  hostSessionId: sessionId, dataDir: config.dataDir, cwd: baseCwd, memory: config.memory,
+                  signal: deadline(FLUSH_DISPATCH_MS), debug,
+                }).catch((error) => debug(`compaction capture failed: ${error.message}`));
+              }
+            }
+          }
+          if (isConnected(config) && detail.ok && detail.state.upload) {
             const engine = createClient(config);
-            if (event.type === "session.deleted") {
+            if (event.type === "session.deleted" && config.memory !== "agent_memory") {
               await endActivity(engine, { hostSessionId: sessionId, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug });
             }
-            await seal(engine, { hostSessionId: sessionId, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug }).catch(() => {});
+            await seal(engine, { hostSessionId: sessionId, dataDir: config.dataDir, memory: config.memory, signal: deadline(FLUSH_DISPATCH_MS), debug }).catch(() => {});
           }
           if (event.type === "session.compacted") {
             const mem = sessionState.get(sessionId);
@@ -315,7 +371,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
           }
         }
       } catch (error) {
-        debug(`event ${event.type} failed: ${error.message}`);
+        debug(`event handler failed: ${error.message}`);
       }
     },
   };

@@ -3,10 +3,29 @@ import fs from "node:fs/promises";
 import { runHook } from "./lib/hook-io.js";
 import { isConnected } from "./lib/config.js";
 import { reportActivity } from "./lib/activity.js";
+import {
+  compactionsForTurn,
+  hasPendingSyncIntent,
+  hasTrustedFrontier,
+  isTurnAuthorizedForCapture,
+} from "./lib/compaction.js";
+import { createBatchCommitter, recordCapturedContext } from "./lib/progress.js";
 import { createClient, deadline } from "./lib/everos.js";
-import { writeTurn } from "./lib/session.js";
-import { readState, updateState } from "./lib/state.js";
-import { lastPromptId, parseTranscript, readTurn, toEverosMessages } from "./lib/transcript.js";
+import { ensureSessionDetail, writeTurn } from "./lib/session.js";
+import {
+  connectionKey,
+  ensureConnectionScope,
+  mutateState,
+  readStateDetail,
+  updateState,
+} from "./lib/state.js";
+import {
+  lastPromptId,
+  parseTranscript,
+  readTurn,
+  scanCompactions,
+  turnToTaggedMessages,
+} from "./lib/transcript.js";
 import { ACTIVITY_DEADLINE_MS, AGENT_NAME, CAPTURE_DEADLINE_MS } from "./lib/constants.js";
 
 async function readFileOrEmpty(filePath) {
@@ -21,9 +40,14 @@ runHook("Stop", async (input, ctx) => {
   const { config, debug } = ctx;
   const sessionId = input.session_id;
   const transcriptPath = input.transcript_path;
+  const initDetail = sessionId ? readStateDetail(config.dataDir, sessionId) : { ok: true, state: { upload: true } };
+  if (!initDetail.ok) {
+    debug("session state is unreadable; skipping capture for safety");
+    return undefined;
+  }
   if (sessionId && transcriptPath) updateState(config.dataDir, sessionId, { transcriptPath });
   if (!isConnected(config)) return undefined;
-  if (sessionId && !readState(config.dataDir, sessionId).upload) {
+  if (sessionId && !initDetail.state.upload) {
     debug("upload is off for this session; the turn is not sent");
     return undefined;
   }
@@ -31,8 +55,10 @@ runHook("Stop", async (input, ctx) => {
     debug(`missing stdin fields: session_id=${sessionId} transcript_path=${transcriptPath}`);
     return undefined;
   }
-  // prompt_id is documented as optional. When it is absent, the turn that just
-  // ended is the last one on disk; without this the hook would be a silent no-op.
+
+  ensureConnectionScope(config.dataDir, sessionId, config);
+  const connKey = connectionKey(config);
+
   let promptId = input.prompt_id;
   if (!promptId) {
     promptId = lastPromptId(parseTranscript(await readFileOrEmpty(transcriptPath)));
@@ -40,36 +66,131 @@ runHook("Stop", async (input, ctx) => {
     if (!promptId) return undefined;
   }
 
+  // Wait for the closing assistant reply to flush, then scan the full transcript
+  // once so mid-turn compactions stay in exact physical order.
   const turn = await readTurn(transcriptPath, promptId);
-  const messages = toEverosMessages(turn, { userId: config.subject ?? "user", agentId: AGENT_NAME });
-  if (messages.length === 0) {
+  if (turn.length === 0) {
     debug(`nothing to capture for ${promptId}`);
     return undefined;
   }
 
-  // A Stop that fires twice for one prompt (interrupt, then resume) re-sends the
-  // turn; every message keeps its message_id, so the engine takes the repeat
-  // without storing anything twice.
+  const beforeDetail = readStateDetail(config.dataDir, sessionId);
+  if (!beforeDetail.ok || !beforeDetail.state.upload) {
+    debug("upload turned off or state unreadable before send; aborting capture");
+    return undefined;
+  }
+  const stateBefore = beforeDetail.state;
+  const captureGen = stateBefore.privacyGen ?? 0;
+
+  const scan = await scanCompactions(transcriptPath);
+
+  // Positive authorization check: rejects denied/stale turnAuth, AND after any
+  // privacy switch (privacyGen > 0) requires either matching turnAuth or proof
+  // that this turn started strictly after the active privacyFloor.
+  if (!isTurnAuthorizedForCapture(stateBefore, { turnId: promptId, captureGen, connKey, transcriptPath, scan })) {
+    debug(`aborting unauthorized or stale Stop for ${promptId}`);
+    return undefined;
+  }
+
+  // Defer automatic Stop while an interrupted /sync has an unresolved WAL
+  // syncIntent on this file so newer turns never jump ahead of pending batch-2 compactions.
+  if (hasPendingSyncIntent(stateBefore, scan, transcriptPath)) {
+    debug(`deferring Stop for ${promptId}: interrupted /sync still pending recovery`);
+    return undefined;
+  }
+
   const client = createClient(config);
+  const captureSignal = deadline(CAPTURE_DEADLINE_MS);
+  let sessionOpened = false;
+  let onlyMidTurnComps = false;
+
+  // When local state has no trusted frontier (e.g. plugin upgrade or new
+  // machine resuming an existing engine session), verify the engine session
+  // first so historical compactions from before this turn are NEVER appended to
+  // the tail of an existing engine timeline.
+  if (!hasTrustedFrontier(stateBefore, scan, transcriptPath)) {
+    const recheck = readStateDetail(config.dataDir, sessionId);
+    if (!recheck.ok || !recheck.state.upload || (recheck.state.privacyGen ?? 0) !== captureGen) {
+      debug("upload/privacy changed before verifying engine session; aborting capture");
+      return undefined;
+    }
+    const info = await ensureSessionDetail(client, {
+      hostSessionId: sessionId,
+      dataDir: config.dataDir,
+      cwd: input.cwd ?? process.cwd(),
+      memory: config.memory,
+      signal: captureSignal,
+      debug,
+    });
+    sessionOpened = true;
+    if (info.lastSeq > 0) {
+      onlyMidTurnComps = true;
+      mutateState(config.dataDir, sessionId, (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== captureGen || (cur.connKey && cur.connKey !== connKey)) {
+          return null;
+        }
+        const next = { ...cur, hasEngineTurns: true };
+        delete next.pendingCompactions;
+        return next;
+      });
+    }
+  }
+
+  const eligibleComps = compactionsForTurn(scan, promptId, stateBefore, transcriptPath, {
+    onlyMidTurn: onlyMidTurnComps,
+  });
+  const allowedCompIds = new Set(eligibleComps.map((c) => c.id));
+  const tagged = turnToTaggedMessages(scan, promptId, {
+    userId: config.subject ?? "user",
+    agentId: AGENT_NAME,
+    allowedCompactions: allowedCompIds,
+    emptyCompactionSummary: Boolean(stateBefore.hadOffGap),
+  });
+  const hasTurnMsg = tagged.some((t) => !t.compactionId);
+  if (!hasTurnMsg) {
+    debug(`nothing to capture for ${promptId}`);
+    return undefined;
+  }
+
+  const messages = tagged.map((t) => t.message);
+  const progress = { dataDir: config.dataDir, sessionId, privacyGen: captureGen, connKey, scan, transcriptPath };
+  let persistenceFailed = false;
+  const onPersistenceFailure = () => { persistenceFailed = true; };
+
   const committed = await writeTurn(client, {
     hostSessionId: sessionId,
     dataDir: config.dataDir,
     cwd: input.cwd ?? process.cwd(),
+    memory: config.memory,
     messages,
-    signal: deadline(CAPTURE_DEADLINE_MS),
+    signal: captureSignal,
     debug,
+    expectedPrivacyGen: captureGen,
+    expectedConnKey: connKey,
+    onBatchCommitted: createBatchCommitter({
+      ...progress, tagged, initialFileId: stateBefore.committedFileId, onPersistenceFailure,
+    }),
+    onPersistenceFailure,
+    sessionOpened,
+    config,
   });
-  // What the session works on now, for the team's live view: after the turn
-  // is stored, so the session is open in its project (activity.js).
-  if (committed > 0) {
-    await reportActivity(client, {
-      hostSessionId: sessionId,
-      dataDir: config.dataDir,
-      cwd: input.cwd ?? process.cwd(),
-      prompt: messages.find((m) => m.role === "user")?.content,
-      signal: deadline(ACTIVITY_DEADLINE_MS),
-      debug,
-    });
+
+  if (committed > 0 && !persistenceFailed) {
+    recordCapturedContext({ ...progress, turnId: promptId, complete: committed === messages.length });
+  }
+
+  if (committed > 0 && config.memory !== "agent_memory") {
+    const recheck = readStateDetail(config.dataDir, sessionId);
+    if (recheck.ok && recheck.state.upload && (recheck.state.privacyGen ?? 0) === captureGen) {
+      await reportActivity(client, {
+        hostSessionId: sessionId,
+        dataDir: config.dataDir,
+        cwd: input.cwd ?? process.cwd(),
+        prompt: messages.find((m) => m.role === "user")?.content,
+        signal: deadline(ACTIVITY_DEADLINE_MS),
+        debug,
+      });
+    }
   }
   debug(`stored ${committed} of ${messages.length} messages for ${promptId}`);
   return config.verbose && committed ? { systemMessage: `EverOS: saved ${committed} messages` } : undefined;

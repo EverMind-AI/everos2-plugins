@@ -18,7 +18,7 @@ import { runHook } from "./lib/hook-io.js";
 import { isConnected } from "./lib/config.js";
 import { createClient, deadline } from "./lib/everos.js";
 import { sessionProject } from "./lib/session.js";
-import { readState } from "./lib/state.js";
+import { connectionKey, ensureConnectionScope, readStateDetail } from "./lib/state.js";
 import {
   ARTIFACT_DEADLINE_MS,
   ARTIFACT_MAX_BYTES,
@@ -58,14 +58,29 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 runHook("PostToolUse", async (input, ctx) => {
   const { config, debug } = ctx;
-  if (readState(config.dataDir, input.session_id ?? "unknown").destination === "personal") return undefined;
   if (!isConnected(config)) return undefined;
   const page = publishedPage(input);
   if (!page) return undefined;
-  if (!readState(config.dataDir, input.session_id ?? "unknown").upload) {
-    debug(`published ${page.file}; upload is off for this session, not kept`);
+  const sessionId = input.session_id ?? "unknown";
+  const detail = readStateDetail(config.dataDir, sessionId);
+  if (detail.state.destination === "personal") return undefined;
+  if (!detail.ok || !detail.state.upload) {
+    debug(`published ${page.file}; upload is off or state unreadable, not kept`);
     return undefined;
   }
+  const privacyGen = detail.state.privacyGen ?? 0;
+  ensureConnectionScope(config.dataDir, sessionId, config);
+  const connKey = connectionKey(config);
+  const authStillValid = () => {
+    const cur = readStateDetail(config.dataDir, sessionId);
+    return (
+      cur.ok
+      && cur.state.destination !== "personal"
+      && cur.state.upload
+      && (cur.state.privacyGen ?? 0) === privacyGen
+      && (!connKey || !cur.state.connKey || cur.state.connKey === connKey)
+    );
+  };
   const link = artifactLink(input.tool_input, input.tool_response);
   if (!link) {
     debug(`published ${page.file} but no artifact link in the answer; not kept`);
@@ -79,13 +94,19 @@ runHook("PostToolUse", async (input, ctx) => {
 
   const client = createClient(config);
   const signal = deadline(ARTIFACT_DEADLINE_MS);
+  if (!authStillValid()) {
+    debug(`published ${page.file}; upload/privacy/connection changed before sessionProject, not kept`);
+    return undefined;
+  }
   const project = await sessionProject(client, {
     hostSessionId: input.session_id,
     dataDir: config.dataDir,
     cwd: input.cwd ?? process.cwd(),
+    memory: config.memory,
     signal,
     debug,
   });
+  if (project === undefined) return undefined;
   const upload = {
     fields: {
       title: pageTitle(data.toString("utf8"), page.file),
@@ -98,13 +119,12 @@ runHook("PostToolUse", async (input, ctx) => {
     contentType: page.type,
     data,
   };
-  // Re-check upload state right before uploading the artifact in case /everos:off ran in flight.
-  if (!readState(config.dataDir, input.session_id).upload) {
-    debug("skipped: upload turned off before artifact upload");
-    return undefined;
-  }
   let doc;
   for (;;) {
+    if (!authStillValid()) {
+      debug(`published ${page.file}; upload/privacy/connection changed before putDocument, aborting`);
+      return undefined;
+    }
     try {
       doc = await client.putDocument(upload, signal);
       break;

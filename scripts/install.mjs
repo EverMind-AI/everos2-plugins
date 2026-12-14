@@ -8,10 +8,10 @@
  *
  *   --hosts <list>   claude-code,codex (default: each of the two whose CLI is on PATH)
  *   --source <src>   the marketplace: a local directory holding the marketplace
- *                    manifests (clients/plugins, or the repository root), or the
+ *                    manifests (the repository root), or the
  *                    repository's git URL (https, ssh, git@host:path) or GitHub
  *                    owner/repo, read through the manifests at its root (default:
- *                    the directory above this script, clients/plugins)
+ *                    the repository root)
  *   --ref <ref>      branch or tag, git sources only (default: the remote's HEAD)
  *   --timeout <s>    limit for each host command, in seconds (default 120)
  *   --quiet          no progress on stderr
@@ -60,7 +60,7 @@ const PLUGIN = "everos@everos2";
 const HOSTS = ["claude-code", "codex"];
 const BINS = { "claude-code": "claude", codex: "codex" };
 const COMMANDS = ["install", "update", "uninstall", "check"];
-// clients/plugins in a checkout, or a copy of it (the desktop app ships one)
+// repository root, or a copy of it (the desktop app ships one)
 const pluginsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const env = {
