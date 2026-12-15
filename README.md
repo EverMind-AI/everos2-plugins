@@ -2,9 +2,19 @@
 
 > **Early-Access Plugins Repository** — zero-dependency plugins for **all 8 supported coding agents** in one GitHub repository (no npm/PyPI publishing required).
 
-## Quick Install (All 8 Coding Agents)
+## Quick Install & Agent Onboarding (All 8 Coding Agents)
 
-After installing the plugin for your agent, open a new session and paste your EverOS invite code (`evr-inv-...`) — the agent will call `everos_join` to save your credentials to `~/.config/everos2/client.json` (`0600`) without exposing the issued key to the model.
+When a user pastes an EverOS invite code (`evr-inv-...`):
+
+1. **Already installed (`everos_join` tool available)**: call `everos_join` directly with the invite code.
+2. **Not installed yet**: install the plugin for your host from the table below.
+3. **Bind immediately in the SAME session** (do not ask the user to paste the invite code again):
+   - If `everos_join` is now available (hosts with hot-reload, e.g. Antigravity), call `everos_join` directly.
+   - Otherwise locate the newly installed plugin's `hooks/scripts/lib/join.js` (all 7 JS hosts) and run:
+     `node <plugin-dir>/hooks/scripts/lib/join.js "<invite-code>"`
+     (Hermes: `python3 <plugin-dir>/client.py --join "<invite-code>"`).
+   - It automatically reads `git config user.name` and `git config user.email`, writes `~/.config/everos2/client.json` (`0600`), enforces cross-engine confirmation, and never prints any API key.
+   - **Never** call `/api/v3/collab/invites/redeem` with `curl` or print any `evk_` API key in chat. Only fall back to asking the user to open a new session if you cannot run the installer/script (e.g. GUI-only Cursor `/add-plugin`).
 
 | Agent | Directory | Install from GitHub (`EverMind-AI/everos2-plugins`) | Notes |
 |---|---|---|---|
@@ -17,7 +27,7 @@ After installing the plugin for your agent, open a new session and paste your Ev
 | **DSH** | `dsh/` | `dsh plugin --profile tui add https://github.com/EverMind-AI/everos2-plugins` | Native Cordis bundle (`dsh.bundle` + `cordis.root.patch.yml`, `agent/created`, `agent/pre-step`, `tools/pre-execute`, `session/event`, `session/flush`, `agent/disposed`, `ctx.tools.register`). |
 | **Hermes** | `hermes/` | `hermes plugins install EverMind-AI/everos2-plugins/hermes --enable` | Zero-dependency Python `MemoryProvider` (`prefetch`, `sync_turn`, `on_pre_compress`, `on_session_end`, `shutdown`, plus `everos_join`, `everos_status`, `everos_memory_search`, `everos_project_context`, `everos_read`). |
 
-> **Private / intranet fallback (Claude Code & Codex only)**: a running engine also serves `/plugins/marketplace.json` (native HTTPS Claude Code marketplace) and `/plugins/install.sh` (`curl -fsSL https://<engine>/plugins/install.sh | sh`, Claude Code & Codex only).
+> **Private / intranet fallback (Claude Code HTTPS only)**: a running engine also serves `/plugins/marketplace.json` (native HTTPS Claude Code marketplace).
 
 Each plugin gives its host memory backed by an EverOS 2.0 engine:
 

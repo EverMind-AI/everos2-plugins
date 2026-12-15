@@ -38,6 +38,9 @@ const CALL_TIMEOUT_MS = 300_000;
 const HANDSHAKE_TIMEOUT_MS = 3_000;
 const HANDSHAKE_METHODS = new Set(["initialize", "ping", "tools/list"]);
 const WATCH_INTERVAL_MS = 500;
+const RECOVERY_INITIAL_MS = 2_000;
+const RECOVERY_MAX_MS = 30_000;
+const RECOVERY_PROBE_BODY = JSON.stringify({ jsonrpc: "2.0", id: "__everos_probe", method: "tools/list" });
 const HIDDEN_TOOLS = new Set(["session_open", "session_append"]);
 const HIDDEN_WHY =
   "Not offered by the EverOS plugin: it already saves this conversation, every finished turn, " +
@@ -96,31 +99,115 @@ let initialized = false;
 let degradedByFailure = false;
 let connectWatcher = null;
 let watchBaseline = null;
+let recoveryTimer = null;
+let recoveryAbort = null;
+let recoveryBaseline = null;
+
+function stopRecoveryProbe() {
+  if (recoveryTimer !== null) {
+    clearTimeout(recoveryTimer);
+    recoveryTimer = null;
+  }
+  if (recoveryAbort !== null) {
+    recoveryAbort.abort();
+    recoveryAbort = null;
+  }
+  recoveryBaseline = null;
+}
+
 function stopWatchingConnect() {
   if (connectWatcher !== null) {
     clearInterval(connectWatcher);
     connectWatcher = null;
     watchBaseline = null;
   }
+  stopRecoveryProbe();
 }
+
+function isRecoverableError(reason) {
+  if (!reason) return false;
+  if (/pending_approval|waiting for an admin to approve/i.test(reason)) return true;
+  if (/\bHTTP (?:401|403)\b/i.test(reason)) return false;
+  return true;
+}
+
+/**
+ * When degraded by a recoverable engine failure (pending approval on an older
+ * engine, engine temporarily down, or 5xx), probe tools/list with bounded
+ * backoff so hosts with list_changed support refresh automatically once ready.
+ */
+function scheduleRecoveryProbe(baseline, delayMs = RECOVERY_INITIAL_MS) {
+  if (stdinClosed || !degradedByFailure) return;
+  if (recoveryBaseline === baseline && (recoveryTimer !== null || recoveryAbort !== null)) return;
+  stopRecoveryProbe();
+  recoveryBaseline = baseline;
+  recoveryTimer = setTimeout(() => {
+    recoveryTimer = null;
+    if (stdinClosed || !degradedByFailure) {
+      stopRecoveryProbe();
+      return;
+    }
+    const cfg = loadConfig();
+    if (!cfg.url || !cfg.key || configSignature(cfg) !== baseline) {
+      stopRecoveryProbe();
+      return;
+    }
+    const abort = new AbortController();
+    recoveryAbort = abort;
+    forward(RECOVERY_PROBE_BODY, HANDSHAKE_TIMEOUT_MS, abort.signal)
+      .then((answer) => {
+        if (recoveryAbort === abort) recoveryAbort = null;
+        if (stdinClosed || !degradedByFailure || configSignature(loadConfig()) !== baseline) return;
+        if (Array.isArray(answer?.result?.tools)) {
+          degradedByFailure = false;
+          stopWatchingConnect();
+          process.stderr.write("[everos mcp] engine recovered; refreshing tool list\n");
+          process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);
+          return;
+        }
+        recoveryBaseline = null;
+        scheduleRecoveryProbe(baseline, Math.min(delayMs * 2, RECOVERY_MAX_MS));
+      })
+      .catch((error) => {
+        if (recoveryAbort === abort) recoveryAbort = null;
+        if (stdinClosed || !degradedByFailure || configSignature(loadConfig()) !== baseline) return;
+        if (!isRecoverableError(error?.message)) {
+          stopRecoveryProbe();
+          process.stderr.write(`[everos mcp] stopped recovery probe: ${error?.message ?? error}\n`);
+          return;
+        }
+        recoveryBaseline = null;
+        scheduleRecoveryProbe(baseline, Math.min(delayMs * 2, RECOVERY_MAX_MS));
+      });
+  }, delayMs);
+  recoveryTimer.unref();
+}
+
 /**
  * When started before joining (or when the saved engine is unreachable/rejected),
  * watch for credentials written externally (e.g. by the desktop app or another
- * session) and notify the host to refresh tools/list.
+ * session) and, for recoverable engine failures, probe until tools/list succeeds,
+ * then notify the host to refresh tools/list.
  */
-function watchForConnect(baseline = configSignature()) {
+function watchForConnect(baseline = configSignature(), reason = null) {
   if (stdinClosed) return;
-  if (connectWatcher !== null && watchBaseline === baseline) return;
-  stopWatchingConnect();
-  watchBaseline = baseline;
-  connectWatcher = setInterval(() => {
-    const cfg = loadConfig();
-    if (cfg.url && cfg.key && configSignature(cfg) !== watchBaseline) {
-      stopWatchingConnect();
-      process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);
-    }
-  }, WATCH_INTERVAL_MS);
-  connectWatcher.unref();
+  const sameBaseline = connectWatcher !== null && watchBaseline === baseline;
+  if (!sameBaseline) {
+    stopWatchingConnect();
+    watchBaseline = baseline;
+    connectWatcher = setInterval(() => {
+      const cfg = loadConfig();
+      if (cfg.url && cfg.key && configSignature(cfg) !== watchBaseline) {
+        degradedByFailure = false;
+        stopWatchingConnect();
+        process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);
+      }
+    }, WATCH_INTERVAL_MS);
+    connectWatcher.unref();
+  }
+  if (degradedByFailure && isRecoverableError(reason)) {
+    scheduleRecoveryProbe(baseline);
+  }
 }
 
 function joinToolFor(reason = null) {
@@ -128,7 +215,7 @@ function joinToolFor(reason = null) {
   const pendingApproval = /pending_approval|waiting for an admin to approve/i.test(reason);
   const authRejected = !pendingApproval && /\bHTTP (?:401|403)\b/i.test(reason);
   const hint = pendingApproval
-    ? "Your join request is still waiting for a team admin to approve it; start a new agent session (or reload MCP tools) once approved."
+    ? "Your join request is still waiting for a team admin to approve it; EverOS tools will appear automatically once approved (or start a new session if your host does not support live MCP refresh)."
     : authRejected
       ? "The saved key was rejected — call everos_join with a fresh invite code (evr-inv-...) from an admin on the same engine, or switch engines via the EverOS desktop app."
       : "Start the engine, or switch engines via the EverOS desktop app / local client.json.";
@@ -141,7 +228,7 @@ function joinToolFor(reason = null) {
 function answerLocally(message, reason = null, baseline = configSignature()) {
   if (message?.method === "initialize" && "id" in message) {
     initialized = true;
-    watchForConnect(baseline);
+    watchForConnect(baseline, reason);
     return {
       jsonrpc: "2.0",
       id: message.id,
@@ -156,7 +243,7 @@ function answerLocally(message, reason = null, baseline = configSignature()) {
     return { jsonrpc: "2.0", id: message.id, result: {} };
   }
   if (message?.method === "tools/list" && "id" in message) {
-    watchForConnect(baseline);
+    watchForConnect(baseline, reason);
     return { jsonrpc: "2.0", id: message.id, result: { tools: [joinToolFor(reason)] } };
   }
   return null;
@@ -244,14 +331,33 @@ async function handleJoinTool(args) {
   return result;
 }
 
-async function forward(line, timeoutMs = CALL_TIMEOUT_MS) {
+async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null) {
   const { url, key, clientConfig } = loadConfig();
   if (!url || !key) {
     throw new Error(
       `not connected: no engine address and key in ${clientConfig}. Call the everos_join tool with your invite code (evr-inv-...).`,
     );
   }
+  let controller = null;
+  let timer = null;
+  let onExternalAbort = null;
+  let signal;
+  if (externalSignal) {
+    controller = new AbortController();
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      onExternalAbort = () => controller.abort();
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref();
+    signal = controller.signal;
+  } else {
+    signal = AbortSignal.timeout(timeoutMs);
+  }
   let res;
+  let text;
   try {
     res = await fetch(`${url}/mcp`, {
       method: "POST",
@@ -262,12 +368,15 @@ async function forward(line, timeoutMs = CALL_TIMEOUT_MS) {
         ...(ANCHORS ? { "x-everos-anchors": ANCHORS } : {}),
       },
       body: line,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     });
+    text = await res.text();
   } catch (error) {
     throw new Error(`cannot reach ${url}: ${error?.cause?.code ?? error?.cause?.message ?? error?.message ?? error}`);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (onExternalAbort) externalSignal.removeEventListener("abort", onExternalAbort);
   }
-  const text = await res.text();
   if (res.status === 202) return null;
   if (text.trim() === "") {
     if (res.ok) return null;
@@ -334,6 +443,7 @@ input.on("line", (line) => {
         };
         process.stdout.write(`${JSON.stringify(answer)}\n`);
         if (result.ok) {
+          degradedByFailure = false;
           stopWatchingConnect();
           process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);
         }
@@ -389,9 +499,11 @@ input.on("line", (line) => {
       process.stderr.write(`[everos mcp] ${error.message}\n`);
       // Keep handshake/list alive if the saved engine is stopped, unreachable, or
       // refuses the saved key, so the host still loads everos_join to reconnect.
+      if (cfg.url && cfg.key && message && "id" in message && HANDSHAKE_METHODS.has(message.method)) {
+        degradedByFailure = true;
+      }
       const fallback = answerLocally(message, error.message, baseline);
       if (fallback) {
-        if (cfg.url && cfg.key) degradedByFailure = true;
         process.stdout.write(`${JSON.stringify(fallback)}\n`);
         return;
       }
@@ -405,7 +517,7 @@ input.on("line", (line) => {
       if (cfg.url && cfg.key && id !== undefined) {
         degradedByFailure = true;
         const wasWatching = connectWatcher !== null && watchBaseline === baseline;
-        watchForConnect(baseline);
+        watchForConnect(baseline, error.message);
         if (initialized && !wasWatching && !stdinClosed) {
           process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);
         }
