@@ -53,7 +53,7 @@ const JOIN_TOOL = {
     properties: {
       code: { type: "string", description: "Invite code (evr-inv-...) or full invitation message containing it." },
       name: { type: "string", description: "Optional display name (defaults to git config user.name)." },
-      email: { type: "string", description: "Optional email address." },
+      email: { type: "string", description: "Optional email address (defaults to git config user.email)." },
     },
     required: ["code"],
   },

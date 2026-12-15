@@ -501,9 +501,20 @@ def resolve_anchors(cwd: str | None) -> list[str]:
 
 
 def git_user_name(cwd: str | None) -> str | None:
-    if not cwd or not os.path.isdir(cwd):
+    target = cwd or os.getcwd()
+    if not target or not os.path.isdir(target):
         return None
-    return _git(["config", "user.name"], cwd)
+    return _git(["config", "user.name"], target)
+
+
+def git_user_email(cwd: str | None) -> str | None:
+    target = cwd or os.getcwd()
+    if not target or not os.path.isdir(target):
+        return None
+    out = _git(["config", "user.email"], target)
+    if out and "@" in out and not any(ch.isspace() for ch in out):
+        return out
+    return None
 
 
 def device_name() -> str:
@@ -628,11 +639,12 @@ def redeem_invite(
         }
 
     display_name = (name or "").strip() or git_user_name(cwd)
+    resolved_email = (email or "").strip() or git_user_email(cwd)
     body: dict[str, Any] = {"code": code, "device_name": device_name()}
     if display_name:
         body["display_name"] = display_name
-    if email and email.strip():
-        body["email"] = email.strip()
+    if resolved_email:
+        body["email"] = resolved_email
 
     headers: dict[str, str] = {}
     sent_auth = False
@@ -1041,3 +1053,27 @@ class Everos2Client:
         ]
         text = "\n".join(texts).strip() or json.dumps(result, ensure_ascii=False)
         return {"ok": not bool(result.get("isError")), "text": text}
+
+
+def _cli_main(argv: list[str] | None = None) -> int:
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(description="EverOS Hermes client helper")
+    parser.add_argument("--join", dest="join_code", help="Invite code (evr-inv-...) or full invitation")
+    parser.add_argument("--name", dest="name", default=None, help="Optional display name")
+    parser.add_argument("--email", dest="email", default=None, help="Optional email address")
+    parser.add_argument("code", nargs="?", default=None, help="Positional invite code")
+    args = parser.parse_args(argv)
+    raw_code = args.join_code or args.code
+    if not raw_code:
+        parser.print_usage(sys.stderr)
+        return 2
+    res = redeem_invite(raw_code=raw_code, name=args.name, email=args.email, cwd=os.getcwd())
+    stream = sys.stdout if res.get("ok") else sys.stderr
+    stream.write(f"{res.get('message', '')}\n")
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())

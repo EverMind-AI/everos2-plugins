@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { normalizeUrl } from "./config.js";
+import { fileURLToPath } from "node:url";
+import { loadConfig, normalizeUrl } from "./config.js";
 
 const INVITE_PREFIX = "evr-inv-";
 const CODE_LOWER_RE = /evr-inv-[a-z2-7]+/g;
@@ -76,6 +77,20 @@ export function gitUserName(cwd) {
       timeout: 2000,
     }).trim();
     return out || null;
+  } catch {
+    return null;
+  }
+}
+
+export function gitUserEmail(cwd) {
+  try {
+    const out = execFileSync("git", ["config", "user.email"], {
+      cwd: cwd || process.cwd(),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2000,
+    }).trim();
+    return out && out.includes("@") && !/\s/.test(out) ? out : null;
   } catch {
     return null;
   }
@@ -186,11 +201,12 @@ export async function redeemInvite({
     };
   }
   const displayName = (name && String(name).trim()) || gitUserName(cwd) || undefined;
+  const resolvedEmail = (email && String(email).trim()) || gitUserEmail(cwd) || undefined;
   const body = {
     code,
     device_name: deviceName(),
     ...(displayName ? { display_name: displayName } : {}),
-    ...(email && String(email).trim() ? { email: String(email).trim() } : {}),
+    ...(resolvedEmail ? { email: resolvedEmail } : {}),
   };
   const headers = { "content-type": "application/json" };
   let sentAuth = false;
@@ -292,4 +308,44 @@ export async function redeemInvite({
     data: { subject_id: data.subject_id, project_id: data.project_id, status: data.status, access: data.access, key_reused: Boolean(data.key_reused), kind: data.kind ?? (isDevice ? "device" : "named") },
     message: `${headline} ${savedNote}; memory is active from your next message.${envOverrideNote}`,
   };
+}
+
+function isDirectRun() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  }
+}
+
+async function runCli(argv) {
+  let rawCode = null;
+  let name = null;
+  let email = null;
+  let url = null;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if ((arg === "--code" || arg === "--join") && i + 1 < argv.length) rawCode = argv[++i];
+    else if (arg === "--name" && i + 1 < argv.length) name = argv[++i];
+    else if (arg === "--email" && i + 1 < argv.length) email = argv[++i];
+    else if (arg === "--url" && i + 1 < argv.length) url = argv[++i];
+    else if (!arg.startsWith("-") && rawCode === null) rawCode = arg;
+  }
+  if (!rawCode) {
+    process.stderr.write("Usage: node join.js <invite-code> [--name <name>] [--email <email>]\n");
+    process.exitCode = 2;
+    return;
+  }
+  const config = loadConfig();
+  const res = await redeemInvite({ rawCode, url, name, email, config });
+  (res.ok ? process.stdout : process.stderr).write(`${res.message}\n`);
+  process.exitCode = res.ok ? 0 : 1;
+}
+
+if (isDirectRun()) {
+  runCli(process.argv.slice(2)).catch((error) => {
+    process.stderr.write(`EverOS: ${error?.message ?? error}\n`);
+    process.exitCode = 1;
+  });
 }

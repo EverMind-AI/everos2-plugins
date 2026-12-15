@@ -578,7 +578,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 },
                 "email": {
                     "type": "string",
-                    "description": "Optional email address.",
+                    "description": "Optional email address (defaults to git config user.email).",
                 },
             },
             "required": ["code"],
