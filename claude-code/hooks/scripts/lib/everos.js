@@ -100,11 +100,24 @@ export function createClient({ url, key, fetchImpl = fetch }) {
       return call("GET", `/memories${suffix}`, undefined, signal);
     },
     async getProfile(signal) {
-      const data = await call("GET", "/memories?type=profile&scope_kind=subject&limit=1", undefined, signal);
-      const items = Array.isArray(data?.items) ? data.items : [];
-      return items.find(
-        (m) => (!m?.scope || m.scope.kind === "subject") && (!m?.data?.profile_kind || m.data.profile_kind === "user"),
-      ) ?? null;
+      const lines = [];
+      let cursor = null;
+      for (let page = 0; page < 20; page += 1) {
+        const qs = new URLSearchParams({ type: "profile_item", scope_kind: "subject", limit: "200" });
+        if (cursor) qs.set("cursor", cursor);
+        const data = await call("GET", `/memories?${qs}`, undefined, signal);
+        const items = Array.isArray(data?.items) ? data.items : [];
+        for (const m of items) {
+          if (m?.scope && m.scope.kind !== "subject") continue;
+          if (m?.data?.profile_kind && m.data.profile_kind !== "user") continue;
+          const text = typeof m?.content === "string" ? m.content.trim() : "";
+          if (text) lines.push(text);
+        }
+        const next = typeof data?.next_cursor === "string" && data.next_cursor ? data.next_cursor : null;
+        if (!next || next === cursor) break;
+        cursor = next;
+      }
+      return lines.length ? { content: lines.join("\n") } : null;
     },
     /**
      * `POST /knowledge/documents` as a form: `fields` (title, source_type,

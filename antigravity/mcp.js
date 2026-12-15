@@ -35,7 +35,7 @@ import { AGENT_NAME } from "./hooks/scripts/lib/constants.js";
 import { redeemInvite } from "./hooks/scripts/lib/join.js";
 
 const CALL_TIMEOUT_MS = 300_000;
-const HANDSHAKE_TIMEOUT_MS = 10_000;
+const HANDSHAKE_TIMEOUT_MS = 3_000;
 const HANDSHAKE_METHODS = new Set(["initialize", "ping", "tools/list"]);
 const WATCH_INTERVAL_MS = 500;
 const HIDDEN_TOOLS = new Set(["session_open", "session_append"]);
@@ -92,6 +92,7 @@ function configSignature(cfg = loadConfig()) {
 }
 
 let stdinClosed = false;
+let initialized = false;
 let degradedByFailure = false;
 let connectWatcher = null;
 let watchBaseline = null;
@@ -139,6 +140,7 @@ function joinToolFor(reason = null) {
 
 function answerLocally(message, reason = null, baseline = configSignature()) {
   if (message?.method === "initialize" && "id" in message) {
+    initialized = true;
     watchForConnect(baseline);
     return {
       jsonrpc: "2.0",
@@ -304,6 +306,17 @@ input.on("close", () => {
 input.on("line", (line) => {
   if (!line.trim()) return;
   const message = messageOf(line);
+  if (message?.method === "notifications/initialized") {
+    initialized = true;
+  }
+  if (message?.method === "server/discover" && "id" in message) {
+    // EverOS answers the MCP 2026-07-28 server/discover probe with -32601; handle
+    // locally so pre-initialize probes never stall on a dead engine or emit
+    // notifications before initialize completes.
+    const answer = { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found" } };
+    process.stdout.write(`${JSON.stringify(answer)}\n`);
+    return;
+  }
   if (message?.method === "tools/call" && HIDDEN_TOOLS.has(message.params?.name)) {
     if (!("id" in message)) return; // drop notification calls to hidden tools too
     // a failed tool result, as the engine answers a failed op, so the model reads why
@@ -352,12 +365,13 @@ input.on("line", (line) => {
       if (degradedByFailure) {
         degradedByFailure = false;
         stopWatchingConnect();
-        if (message?.method !== "tools/list" && !stdinClosed) {
+        if (initialized && message?.method !== "tools/list" && !stdinClosed) {
           process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);
         }
       }
       if (answer === null) return;
       if (message?.method === "initialize" && answer?.result && typeof answer.result === "object") {
+        initialized = true;
         // The bridge emits notifications/tools/list_changed on join or outage recovery
         // even when the upstream engine does not advertise listChanged itself.
         answer.result.capabilities = {
@@ -392,7 +406,7 @@ input.on("line", (line) => {
         degradedByFailure = true;
         const wasWatching = connectWatcher !== null && watchBaseline === baseline;
         watchForConnect(baseline);
-        if (!wasWatching && !stdinClosed) {
+        if (initialized && !wasWatching && !stdinClosed) {
           process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);
         }
       }

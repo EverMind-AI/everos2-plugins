@@ -619,9 +619,11 @@ def redeem_invite(
         return {
             "ok": False,
             "message": (
-                f'EverOS: profile "{cfg.profile}" in {cfg.client_config} is already connected to {saved_url}. '
-                "To switch to a different engine, update/remove that profile locally (or use the EverOS desktop app) "
-                "or set EVEROS_PROFILE=<name> to keep both engines."
+                f'EverOS: profile "{cfg.profile}" in {cfg.client_config} is already connected to {saved_url}, '
+                f"while this invite is for {target_url}. Refusing to overwrite silently. "
+                f"Ask the user to confirm switching from {saved_url} to {target_url}; once they confirm, "
+                f'back up {cfg.client_config} (for example: mv "{cfg.client_config}" "{cfg.client_config}.bak") '
+                "and retry everos_join, or set EVEROS_PROFILE=<name> to keep both engines."
             ),
         }
 
@@ -883,12 +885,43 @@ class Everos2Client:
         return res if isinstance(res, dict) else {}
 
     def get_profile(self, *, timeout: float = SHORT_TIMEOUT_S) -> Any:
-        data = self._api(
-            "GET", "/memories?type=profile&scope_kind=subject&limit=1", timeout=timeout
-        )
-        if isinstance(data, dict) and isinstance(data.get("items"), list):
-            return data["items"]
-        return data
+        lines: list[str] = []
+        cursor: str | None = None
+        for _ in range(20):
+            params: dict[str, str] = {
+                "type": "profile_item",
+                "scope_kind": "subject",
+                "limit": "200",
+            }
+            if cursor:
+                params["cursor"] = cursor
+            qs = urllib.parse.urlencode(params)
+            data = self._api("GET", f"/memories?{qs}", timeout=timeout)
+            if not isinstance(data, dict):
+                break
+            items = data.get("items")
+            if isinstance(items, list):
+                for m in items:
+                    if not isinstance(m, dict):
+                        continue
+                    scope = m.get("scope")
+                    if isinstance(scope, dict) and scope.get("kind") != "subject":
+                        continue
+                    mdata = m.get("data")
+                    if (
+                        isinstance(mdata, dict)
+                        and mdata.get("profile_kind")
+                        and mdata.get("profile_kind") != "user"
+                    ):
+                        continue
+                    text = m.get("content")
+                    if isinstance(text, str) and text.strip():
+                        lines.append(text.strip())
+            nxt = data.get("next_cursor")
+            if not isinstance(nxt, str) or not nxt or nxt == cursor:
+                break
+            cursor = nxt
+        return {"content": "\n".join(lines)} if lines else None
 
     def list_memories(
         self,

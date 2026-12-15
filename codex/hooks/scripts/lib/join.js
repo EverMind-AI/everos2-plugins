@@ -182,7 +182,7 @@ export async function redeemInvite({
   if (savedUrl && savedProfile?.key && savedProfile?.subject !== "default" && savedUrl !== targetUrl && !force) {
     return {
       ok: false,
-      message: `EverOS: profile "${config.profile}" in ${config.clientConfig} is already connected to ${savedUrl}. To switch to a different engine, update/remove that profile locally (or use the EverOS desktop app) or set EVEROS_PROFILE=<name>.`,
+      message: `EverOS: profile "${config.profile}" in ${config.clientConfig} is already connected to ${savedUrl}, while this invite is for ${targetUrl}. Refusing to overwrite silently. Ask the user to confirm switching from ${savedUrl} to ${targetUrl}; once they confirm, back up ${config.clientConfig} (for example: mv "${config.clientConfig}" "${config.clientConfig}.bak") and retry everos_join, or set EVEROS_PROFILE=<name> to keep both engines.`,
     };
   }
   const displayName = (name && String(name).trim()) || gitUserName(cwd) || undefined;
