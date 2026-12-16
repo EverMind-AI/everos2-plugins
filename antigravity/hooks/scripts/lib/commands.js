@@ -1,4 +1,5 @@
 import { isConnected } from "./config.js";
+import { onboarding } from "./connection.js";
 import { syncHistory } from "./sync-history.js";
 import { capabilityLine, probeEngineStatus } from "./engine-status.js";
 import { createClient, deadline, describeError } from "./everos.js";
@@ -229,7 +230,7 @@ async function sync(hostSessionId, command, input, { config, debug }) {
   if (projectArg !== undefined && readState(config.dataDir, hostSessionId).destination === "personal") {
     return "EverOS: this session is locked to personal space and cannot switch to a project. Start a new session to sync to a project.";
   }
-  if (!isConnected(config)) return "EverOS: not connected. Paste your invite code so the agent calls everos_join, or connect from the EverOS desktop app first.";
+  if (!isConnected(config)) return `EverOS: not connected. ${onboarding(config)}`;
   const preDetail = readStateDetail(config.dataDir, hostSessionId);
   if (!preDetail.ok) {
     return `EverOS: session state is unreadable; could not persist this session's settings. The requested settings were not saved. Run ${typed("on")} or ${typed("off")} first to reset this session's state.`;

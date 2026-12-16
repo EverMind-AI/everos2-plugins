@@ -32,6 +32,8 @@ import { fileURLToPath } from "node:url";
 import { resolveAnchors } from "./hooks/scripts/lib/anchors.js";
 import { loadConfig } from "./hooks/scripts/lib/config.js";
 import { AGENT_NAME } from "./hooks/scripts/lib/constants.js";
+import { onboarding } from "./hooks/scripts/lib/connection.js";
+import { includesCredential } from "./hooks/scripts/lib/credentials.js";
 import { existingAbsDir, isInsideDir, redeemInvite } from "./hooks/scripts/lib/join.js";
 
 const CALL_TIMEOUT_MS = 300_000;
@@ -241,7 +243,7 @@ function watchForConnect(baseline = configSignature(), reason = null) {
 }
 
 function joinToolFor(reason = null) {
-  if (!reason) return JOIN_TOOL;
+  if (!reason) return { ...JOIN_TOOL, description: `${JOIN_TOOL.description} ${onboarding(loadConfig())}` };
   const pendingApproval = /pending_approval|waiting for an admin to approve/i.test(reason);
   const authRejected = !pendingApproval && /\bHTTP (?:401|403)\b/i.test(reason);
   const hint = pendingApproval
@@ -486,6 +488,13 @@ input.on("line", (line) => {
         };
         process.stdout.write(`${JSON.stringify(answer)}\n`);
       });
+    return;
+  }
+  if (includesCredential(message ?? line)) {
+    if (message && "id" in message) {
+      const error = { code: -32602, message: "EverOS: remove credentials from the tool input." };
+      process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, error })}\n`);
+    }
     return;
   }
   const cfg = loadConfig();

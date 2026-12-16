@@ -17,11 +17,12 @@ function upsertMessage(map, sessionId, msg, maxLen) {
   if (stamped.id) {
     const idx = list.findIndex((item) => item.id === stamped.id);
     if (idx !== -1) {
-      list[idx] = { ...stamped, ts: list[idx].ts ?? stamped.ts };
+      list[idx] = { ...list[idx], ...stamped, entryIndex: list[idx].entryIndex, ts: list[idx].ts ?? stamped.ts };
       map.set(sessionId, list);
       return;
     }
   }
+  stamped.entryIndex ??= (list.at(-1)?.entryIndex ?? -1) + 1;
   list.push(stamped);
   if (list.length > maxLen) list.splice(0, list.length - maxLen);
   map.set(sessionId, list);
@@ -40,10 +41,16 @@ export function recordHistoryMessages(sessionId, msgs) {
   }
 }
 
+/** A host history response is complete; the live buffer's cap must not truncate it. */
+export function replaceHistoryMessages(sessionId, msgs) {
+  if (!sessionId || !Array.isArray(msgs)) throw new Error("OpenCode history must be an array");
+  sessionHistory.set(sessionId, msgs.map((msg, entryIndex) => ({ ...msg, entryIndex })));
+}
+
 export function recordCompaction(sessionId, { id, ts, summary = "" } = {}) {
   if (!sessionId) return null;
   const list = sessionHistory.get(sessionId) ?? [];
-  const entryIndex = list.length;
+  const entryIndex = (list.at(-1)?.entryIndex ?? -1) + 1;
   const stamp = parseTimestampMs(ts) ?? Date.now();
   const cmpId = stableMessageId("cmp", id ?? `opencode:${sessionId}:cmp:${entryIndex}:${stamp}`);
   const record = { role: "compaction", id: cmpId, ts: stamp, summary: String(summary ?? "") };

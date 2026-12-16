@@ -4,6 +4,7 @@ and workspace git anchor resolver for the Hermes Agent memory provider."""
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import json
@@ -33,6 +34,11 @@ CONSOLIDATE_IDLE_LEAF_COUNT = 30
 CONSOLIDATE_IDLE_MS = 4 * 60 * 60 * 1000
 CONSOLIDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000
 
+_PRODUCTION_GATEWAY = "https://evermemos-gateway-v2.aws.evermind.ai"
+_PRODUCTION_WEB = "https://everos.evermind.ai/everos2"
+_CREDENTIAL = re.compile(
+    r"evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}", re.I
+)
 _INVITE_PREFIX = "evr-inv-"
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _CODE_LOWER_RE = re.compile(r"evr-inv-[a-z2-7]+")
@@ -126,18 +132,38 @@ def normalize_url(raw: str | None) -> str | None:
 def _expand_home(raw_path: str, home: str) -> Path:
     if raw_path == "~":
         return Path(home)
-    if raw_path.startswith("~/") or (os.sep != "/" and raw_path.startswith(f"~{os.sep}")):
+    if raw_path.startswith("~/") or (
+        os.sep != "/" and raw_path.startswith(f"~{os.sep}")
+    ):
         return Path(home) / raw_path[2:]
     return Path(os.path.expanduser(raw_path))
 
 
-def default_client_config_path(env: dict[str, str] | None = None) -> Path:
+def default_client_config_path(
+    env: dict[str, str] | None = None, *, independent: bool = False
+) -> Path:
     e = env if env is not None else os.environ
     home = e.get("HOME") or str(Path.home())
     override = (e.get("EVEROS_AUTH__CLIENT_CONFIG") or "").strip()
-    if override:
-        return _expand_home(override, home)
-    return Path(home) / ".config" / "everos2" / "client.json"
+    root = Path(home) / ".config" / "everos2"
+    legacy = root / "client.json"
+    if override or any(
+        (e.get(k) or "").strip() for k in ("EVEROS_URL", "EVEROS_KEY", "EVEROS_PROFILE")
+    ):
+        if independent:
+            raise ValueError(
+                "Unset the explicit EverOS profile, config, URL and key before connecting independently."
+            )
+        return _expand_home(override, home) if override else legacy
+    local = root / "assistants" / AGENT_NAME / "client.json"
+    if independent or local.exists():
+        return local
+    saved = _read_json_dict(legacy)
+    return (
+        legacy
+        if saved.get("key") or saved.get("url") or saved.get("profiles")
+        else local
+    )
 
 
 def _read_json_dict(path: Path) -> dict[str, Any]:
@@ -188,6 +214,48 @@ def default_plugin_config_path(env: dict[str, str] | None = None) -> Path:
     return Path(home) / ".config" / "everos2" / "plugin.json"
 
 
+def _cloud_endpoint(value: str | None) -> str | None:
+    if not isinstance(value, str) or re.search(r"[?#@\s]", value):
+        return None
+    url = normalize_url(value)
+    if url and (
+        url.startswith("https://")
+        or urllib.parse.urlsplit(url).hostname in ("localhost", "127.0.0.1", "::1")
+    ):
+        return url
+    return None
+
+
+def _cloud_settings(env: dict[str, str]) -> tuple[str | None, str | None]:
+    prefs = _read_json_dict(default_plugin_config_path(env))
+    gateway = _cloud_endpoint(
+        (env.get("EVEROS_CLOUD_URL") or "").strip()
+        or prefs.get("cloud_url")
+        or _PRODUCTION_GATEWAY
+    )
+    web = _cloud_endpoint(
+        (env.get("EVEROS_CLOUD_WEB_URL") or "").strip()
+        or prefs.get("cloud_web_url")
+        or (_PRODUCTION_WEB if gateway == _PRODUCTION_GATEWAY else None)
+    )
+    return gateway, web
+
+
+def onboarding() -> str:
+    _, web = _cloud_settings(os.environ)
+    return (
+        f"Cloud: sign in at {web or 'your configured Cloud console'}, select a Memory Space "
+        "and generate a connection code for Hermes. Already have a code? Use everos_join or "
+        "run python client.py --stdin locally in the plugin directory. Self-hosted OSS: "
+        "use the desktop app or your server's invite. Never ask for an API key."
+    )
+
+
+def includes_credential(value: Any) -> bool:
+    text = value if isinstance(value, str) else json.dumps(value, default=str)
+    return bool(_CREDENTIAL.search(text))
+
+
 def _pick_choice(raw: Any, allowed: tuple[str, ...], fallback: str) -> str:
     if isinstance(raw, str):
         val = raw.strip().lower()
@@ -234,9 +302,11 @@ def _bounded_int(raw: Any, fallback: int, low: int, high: int) -> int:
     return max(low, min(high, val))
 
 
-def load_client_config(env: dict[str, str] | None = None) -> ClientConfig:
+def load_client_config(
+    env: dict[str, str] | None = None, *, independent: bool = False
+) -> ClientConfig:
     e = env if env is not None else os.environ
-    cfg_path = default_client_config_path(e)
+    cfg_path = default_client_config_path(e, independent=independent)
     plugin_cfg_path = default_plugin_config_path(e)
     current, profiles = read_profiles(cfg_path)
     env_profile = (e.get("EVEROS_PROFILE") or "").strip() or None
@@ -275,19 +345,22 @@ def load_client_config(env: dict[str, str] | None = None) -> ClientConfig:
         e.get("EVEROS_PLUGIN_CONSOLIDATE_AUTO"), prefs.get("consolidate_auto"), True
     )
     consolidate_count = _bounded_int(
-        (e.get("EVEROS_PLUGIN_CONSOLIDATE_COUNT") or "").strip() or prefs.get("consolidate_count"),
+        (e.get("EVEROS_PLUGIN_CONSOLIDATE_COUNT") or "").strip()
+        or prefs.get("consolidate_count"),
         CONSOLIDATE_LEAF_COUNT,
         1,
         10_000,
     )
     consolidate_idle_count = _bounded_int(
-        (e.get("EVEROS_PLUGIN_CONSOLIDATE_IDLE_COUNT") or "").strip() or prefs.get("consolidate_idle_count"),
+        (e.get("EVEROS_PLUGIN_CONSOLIDATE_IDLE_COUNT") or "").strip()
+        or prefs.get("consolidate_idle_count"),
         CONSOLIDATE_IDLE_LEAF_COUNT,
         1,
         10_000,
     )
     consolidate_idle_ms = _bounded_int(
-        (e.get("EVEROS_PLUGIN_CONSOLIDATE_IDLE_MS") or "").strip() or prefs.get("consolidate_idle_ms"),
+        (e.get("EVEROS_PLUGIN_CONSOLIDATE_IDLE_MS") or "").strip()
+        or prefs.get("consolidate_idle_ms"),
         CONSOLIDATE_IDLE_MS,
         1000,
         7 * 24 * 60 * 60 * 1000,
@@ -352,26 +425,20 @@ def write_client_config(
         + "\n"
     )
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    try:
+    with contextlib.suppress(OSError):
         os.chmod(path.parent, 0o700)
-    except OSError:
-        pass
     tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
             handle.flush()
-        try:
+        with contextlib.suppress(OSError):
             os.chmod(tmp, 0o600)
-        except OSError:
-            pass
         os.replace(tmp, path)
     except Exception:
-        try:
+        with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
         raise
 
 
@@ -537,7 +604,7 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         method = req.get_method().upper()
-        if method not in ("GET", "HEAD"):
+        if getattr(req, "no_redirect", False) or method not in ("GET", "HEAD"):
             raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_req is None:
@@ -562,6 +629,7 @@ def _http_json(
     headers: dict[str, str] | None = None,
     body: Any = None,
     timeout: float = DEFAULT_TIMEOUT_S,
+    identity_headers: dict[str, str] | None = None,
 ) -> tuple[int, Any]:
     req_headers = {"accept": "application/json", **(headers or {})}
     data = None
@@ -569,8 +637,12 @@ def _http_json(
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         req_headers.setdefault("content-type", "application/json")
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    if identity_headers is not None:
+        req.no_redirect = True
     try:
         with _HTTP_OPENER.open(req, timeout=timeout) as resp:
+            if identity_headers is not None:
+                identity_headers["space"] = resp.headers.get("X-EverOS-Space-Id", "")
             status = resp.status
             raw = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
@@ -579,7 +651,12 @@ def _http_json(
             raw = exc.read().decode("utf-8", errors="replace")
         except Exception:
             raw = ""
-    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        TimeoutError,
+        OSError,
+    ) as exc:
         reason = getattr(exc, "reason", exc)
         raise EverosError(
             f"cannot reach {url}: {reason}", status=0, code="NETWORK_ERROR"
@@ -592,9 +669,59 @@ def _http_json(
         return status, {"error": {"message": raw[:200]}}
 
 
+def _verify_connection(
+    target: str,
+    data: dict[str, Any],
+    key: str | None,
+    *,
+    device: bool,
+    cloud: bool,
+    timeout: float,
+) -> bool:
+    if not key or not data.get("subject_id") or (cloud and not data.get("space_id")):
+        return False
+    if device and (
+        data.get("kind") != "device"
+        or data.get("status") != "joined"
+        or data.get("project_id")
+    ):
+        return False
+    if (
+        cloud
+        and not device
+        and (
+            not data.get("project_id")
+            or not data.get("key_reused")
+            or data.get("key")
+            or data.get("kind") == "device"
+        )
+    ):
+        return False
+    response_headers: dict[str, str] = {}
+    try:
+        status, result = _http_json(
+            "GET",
+            f"{target}/api/v3/me",
+            headers={"authorization": f"Bearer {key}"},
+            timeout=timeout,
+            identity_headers=response_headers,
+        )
+    except EverosError:
+        return False
+    identity = result.get("data") if isinstance(result, dict) else None
+    subject = identity.get("subject") if isinstance(identity, dict) else None
+    return (
+        status == 200
+        and isinstance(subject, dict)
+        and subject.get("id") == data["subject_id"]
+        and (not cloud or response_headers.get("space") == data["space_id"])
+    )
+
+
 def redeem_invite(
     *,
     raw_code: str,
+    url: str | None = None,
     name: str | None = None,
     email: str | None = None,
     force: bool = False,
@@ -611,7 +738,24 @@ def redeem_invite(
             "ok": False,
             "message": "EverOS: no invite code (evr-inv-...) found. Paste the invite code or the full invitation message.",
         }
-    target_url = decode_invite_engine(code) or cfg.url
+    source = _decode_invite_payload(code) or {}
+    embedded = decode_invite_engine(code)
+    explicit = normalize_url(url)
+    target_url = explicit or embedded or cfg.url
+    if (
+        (url and not explicit)
+        or (source.get("u") and not embedded)
+        or (embedded and explicit and embedded != explicit)
+        or (
+            (e.get("EVEROS_URL") or "").strip()
+            and normalize_url(e["EVEROS_URL"]) != target_url
+        )
+        or ((e.get("EVEROS_KEY") or "").strip() and cfg.url != target_url)
+    ):
+        return {
+            "ok": False,
+            "message": "EverOS: service addresses do not match. Existing credentials were kept.",
+        }
     if not target_url:
         return {
             "ok": False,
@@ -620,13 +764,7 @@ def redeem_invite(
     _, profiles = read_profiles(cfg.client_config)
     saved_profile = profiles.get(cfg.profile) or {}
     saved_url = normalize_url(saved_profile.get("url"))
-    if (
-        saved_url
-        and saved_profile.get("key")
-        and saved_profile.get("subject") != "default"
-        and saved_url != target_url
-        and not force
-    ):
+    if saved_url and saved_profile.get("key") and saved_url != target_url and not force:
         return {
             "ok": False,
             "message": (
@@ -638,31 +776,51 @@ def redeem_invite(
             ),
         }
 
-    display_name = (name or "").strip() or git_user_name(cwd)
-    resolved_email = (email or "").strip() or git_user_email(cwd)
-    body: dict[str, Any] = {"code": code, "device_name": device_name()}
-    if display_name:
-        body["display_name"] = display_name
-    if resolved_email:
-        body["email"] = resolved_email
+    gateway, _ = _cloud_settings(e)
+    if not gateway or (target_url == _PRODUCTION_GATEWAY and gateway != target_url):
+        return {
+            "ok": False,
+            "message": "EverOS: check your local Cloud settings before connecting.",
+        }
+    cloud = gateway == target_url
+    device = source.get("k") == "device"
+    body: dict[str, Any] = {"code": code}
+    if not cloud or device:
+        body["device_name"] = device_name()
+    if not cloud and not device:
+        display_name = (name or "").strip() or git_user_name(cwd)
+        resolved_email = (email or "").strip() or git_user_email(cwd)
+        if display_name:
+            body["display_name"] = display_name
+        if resolved_email:
+            body["email"] = resolved_email
 
     headers: dict[str, str] = {}
     sent_auth = False
     if (
         cfg.url
         and cfg.key
-        and cfg.subject != "default"
+        and (device or cfg.subject != "default")
         and normalize_url(cfg.url) == target_url
     ):
         headers["authorization"] = f"Bearer {cfg.key}"
         sent_auth = True
 
-    endpoint = f"{target_url}/api/v3/collab/invites/redeem"
+    if cloud and not device and not sent_auth:
+        return {
+            "ok": False,
+            "message": "EverOS: connect to the target space first, or open the project invitation in your browser.",
+        }
+    route = "collab/invites/redeem"
+    if cloud:
+        route = "connect/redeem" if device else "invites/redeem"
+    endpoint = f"{target_url}/api/v3/{route}"
     try:
         status, payload = _http_json(
             "POST", endpoint, headers=headers, body=body, timeout=timeout
         )
-        if status == 401 and sent_auth:
+        if not cloud and status == 401 and sent_auth:
+            sent_auth = False
             # Saved key on the same engine was rejected/revoked; retry the explicit
             # admin-issued invite code anonymously once to recover automatically.
             status, payload = _http_json(
@@ -678,6 +836,13 @@ def redeem_invite(
             if isinstance(err_obj, dict) and err_obj.get("message")
             else f"HTTP {status}"
         )
+        if (
+            not isinstance(msg, str)
+            or includes_credential(msg)
+            or code in msg
+            or (cfg.key and cfg.key in msg)
+        ):
+            msg = f"HTTP {status}"
         return {
             "ok": False,
             "message": f"EverOS: invite refused by {target_url}: {msg}.",
@@ -695,6 +860,25 @@ def redeem_invite(
         return {
             "ok": False,
             "message": f"EverOS: unexpected redeem response from {target_url}; credentials were not saved. Generate a fresh code and retry.",
+        }
+    # Pending OSS invitations have a disabled key until administrator approval.
+    if (key_reused and not sent_auth) or (cloud and sent_auth and not key_reused):
+        return {
+            "ok": False,
+            "message": "EverOS: unexpected credential change. Existing credentials were kept.",
+        }
+    verify = cloud or device or data.get("kind") == "device" or data.get("space_id")
+    if verify and not _verify_connection(
+        target_url,
+        data,
+        cfg.key if key_reused else secret_key,
+        cloud=cloud or bool(data.get("space_id")),
+        device=device or (not cloud and data.get("kind") == "device"),
+        timeout=timeout,
+    ):
+        return {
+            "ok": False,
+            "message": "EverOS: could not verify the subject or space. Credentials were not saved.",
         }
     if not key_reused and isinstance(secret_key, str) and secret_key:
         try:
@@ -763,9 +947,7 @@ def redeem_invite(
             else f"EverOS: connected to {target_url} as {who}."
         )
     elif has_project:
-        headline = (
-            f"EverOS: joined project {project} as {data.get('access') or 'member'} ({who}) on {target_url}."
-        )
+        headline = f"EverOS: joined project {project} as {data.get('access') or 'member'} ({who}) on {target_url}."
     else:
         headline = f"EverOS: joined workspace on {target_url} as {who}."
     return {
@@ -804,10 +986,18 @@ class Everos2Client:
         body: Any = None,
         timeout: float = DEFAULT_TIMEOUT_S,
     ) -> Any:
+        if body and includes_credential(body):
+            raise EverosError(
+                "Remove credentials from the input.",
+                status=400,
+                code="CREDENTIAL_IN_INPUT",
+            )
         status, payload = _http_json(
             method,
             f"{self.url}/api/v3{path}",
-            headers=self._headers(),
+            headers=self._headers(
+                {"X-Source": "hook"} if path == "/memories/search" else None
+            ),
             body=body,
             timeout=timeout,
         )
@@ -846,6 +1036,21 @@ class Everos2Client:
             timeout=timeout,
         )
         return res if isinstance(res, dict) else {}
+
+    def get_session_messages(
+        self, session_id: str, *, from_seq: int = 1, timeout: float = SHORT_TIMEOUT_S
+    ) -> dict[str, Any]:
+        sid = session_id_for(session_id)
+        res = self._api(
+            "GET",
+            f"/sessions/{urllib.parse.quote(sid, safe='')}/messages?from={from_seq}&limit=1000",
+            timeout=timeout,
+        )
+        if not isinstance(res, dict) or not isinstance(res.get("turns"), list):
+            raise EverosError(
+                "The engine did not return this session's original messages."
+            )
+        return res
 
     def open_session(
         self,
@@ -1005,6 +1210,11 @@ class Everos2Client:
         cwd: str | None = None,
         timeout: float = DEFAULT_TIMEOUT_S,
     ) -> dict[str, Any]:
+        if args and includes_credential(args):
+            return {
+                "ok": False,
+                "text": "EverOS: remove credentials from the tool input.",
+            }
         extra: dict[str, str] = {}
         if cwd:
             anchors = ",".join(
@@ -1044,7 +1254,9 @@ class Everos2Client:
         result = payload.get("result") if isinstance(payload, dict) else {}
         if not isinstance(result, dict):
             return {"ok": True, "text": json.dumps(result, ensure_ascii=False)}
-        blocks = result.get("content") if isinstance(result.get("content"), list) else []
+        blocks = (
+            result.get("content") if isinstance(result.get("content"), list) else []
+        )
         texts = [
             b["text"]
             if isinstance(b, dict) and isinstance(b.get("text"), str)
@@ -1060,16 +1272,56 @@ def _cli_main(argv: list[str] | None = None) -> int:
     import sys
 
     parser = argparse.ArgumentParser(description="EverOS Hermes client helper")
-    parser.add_argument("--join", dest="join_code", help="Invite code (evr-inv-...) or full invitation")
-    parser.add_argument("--name", dest="name", default=None, help="Optional display name")
-    parser.add_argument("--email", dest="email", default=None, help="Optional email address")
+    parser.add_argument(
+        "--stdin", action="store_true", help="Read a code privately from standard input"
+    )
+    parser.add_argument(
+        "--independent",
+        action="store_true",
+        help="Connect Hermes separately from a legacy shared profile",
+    )
+    parser.add_argument("--url", help="Expected engine address")
+    parser.add_argument(
+        "--join",
+        "--code",
+        dest="join_code",
+        help="Invite code (evr-inv-...) or full invitation",
+    )
+    parser.add_argument(
+        "--name", dest="name", default=None, help="Optional display name"
+    )
+    parser.add_argument(
+        "--email", dest="email", default=None, help="Optional email address"
+    )
     parser.add_argument("code", nargs="?", default=None, help="Positional invite code")
     args = parser.parse_args(argv)
     raw_code = args.join_code or args.code
+    if args.stdin:
+        import getpass
+
+        if raw_code:
+            parser.error("Supply one connection code only.")
+        raw_code = (
+            getpass.getpass("Paste a single code (hidden): ")
+            if sys.stdin.isatty()
+            else sys.stdin.read().strip()
+        )
     if not raw_code:
         parser.print_usage(sys.stderr)
+        print(onboarding(), file=sys.stderr)
         return 2
-    res = redeem_invite(raw_code=raw_code, name=args.name, email=args.email, cwd=os.getcwd())
+    try:
+        config = load_client_config(independent=args.independent)
+    except ValueError as exc:
+        parser.error(str(exc))
+    res = redeem_invite(
+        raw_code=raw_code,
+        url=args.url,
+        name=args.name,
+        email=args.email,
+        cwd=os.getcwd(),
+        config=config,
+    )
     stream = sys.stdout if res.get("ok") else sys.stderr
     stream.write(f"{res.get('message', '')}\n")
     return 0 if res.get("ok") else 1

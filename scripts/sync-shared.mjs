@@ -9,10 +9,10 @@ const generic = ["cursor", "antigravity", "opencode", "pi", "dsh"];
 const hosts = ["claude-code", "codex", ...generic];
 const external = hosts.filter((host) => host !== "pi"); // Pi embeds its tools.
 const lib = "hooks/scripts/lib";
-const local = new Set(["hook-io.js", "transcript.js", "native-memory.js"]);
+const local = new Set(["hook-io.js", "transcript.js", "native-memory.js", "history-ids.js"]);
 const common = [
   "activity.js", "agent-memory.js", "agent-query.js", "anchors.js", "command-input.js",
-  "commands.js", "compaction.js", "config.js", "consolidate.js", "constants.js",
+  "commands.js", "compaction.js", "config.js", "consolidate.js", "credentials.js", "connection.js", "constants.js",
   "engine-status.js", "everos.js", "join.js", "notice.js", "progress.js", "query.js",
   "recall.js", "render.js", "session.js", "state-data.js", "state.js", "sync-history.js",
   "tokens.js",
@@ -32,7 +32,7 @@ const groups = new Map([
 
 function forHost(name, text, host) {
   if (name !== "constants.js") return text;
-  const prefix = host === "codex" ? "$everos:" : host === "pi" ? "/everos " : "/everos:";
+  const prefix = host === "codex" ? "$everos:" : host === "pi" ? "/everos " : (host === "dsh" || host === "antigravity") ? "/everos-" : "/everos:";
   return text
     .replace(/^export const AGENT_NAME = .*$/m, () => `export const AGENT_NAME = "${host}";`)
     .replace(/^export const COMMAND_PREFIX = .*$/m, () => `export const COMMAND_PREFIX = "${prefix}";`);

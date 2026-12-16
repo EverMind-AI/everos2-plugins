@@ -1,9 +1,12 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { createInterface } from "node:readline/promises";
+import { cloudSettings, onboarding, redemptionRoute, verifyConnection } from "./connection.js";
+import { includesCredential } from "./credentials.js";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig, normalizeUrl } from "./config.js";
+import { loadConfig, normalizeUrl, readJsonObject } from "./config.js";
 
 const INVITE_PREFIX = "evr-inv-";
 const CODE_LOWER_RE = /evr-inv-[a-z2-7]+/g;
@@ -104,6 +107,9 @@ export function isInsideDir(parentDir, childDir) {
 export function joinUpdatedInput(toolName, rawArgs, rawCwd, pluginRoot = null) {
   if (toolName !== "everos_join") return null;
   const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs : {};
+  // These codes never require a Git identity. Avoid copying them into hook output.
+  const kind = decodeInvitePayload(extractInviteCode(args.code))?.k;
+  if (kind === "device" || kind === "project") return null;
   if (typeof args.cwd === "string" && args.cwd.trim()) return null;
   const hasName = typeof args.name === "string" && args.name.trim() !== "";
   const hasEmail = typeof args.email === "string" && args.email.trim() !== "";
@@ -150,15 +156,6 @@ export function gitUserName(cwd, env = process.env) {
 export function gitUserEmail(cwd, env = process.env) {
   const out = readGitConfig("user.email", cwd, env);
   return out && out.includes("@") && !/\s/.test(out) ? out : null;
-}
-
-function readJsonObject(file) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
 }
 
 export function readProfiles(file) {
@@ -240,7 +237,15 @@ export async function redeemInvite({
       message: "EverOS: no invite code (evr-inv-...) found. Paste the invite code or the full invitation message.",
     };
   }
-  const targetUrl = normalizeUrl(url) ?? decodeInviteEngine(code) ?? config.url;
+  const source = decodeInvitePayload(code);
+  const embedded = decodeInviteEngine(code);
+  const explicit = normalizeUrl(url);
+  const targetUrl = explicit ?? embedded ?? normalizeUrl(config.url);
+  if ((url && !explicit) || (source?.u && !embedded) || (embedded && explicit && embedded !== explicit) ||
+      (env.EVEROS_URL?.trim() && normalizeUrl(env.EVEROS_URL) !== targetUrl) ||
+      (env.EVEROS_KEY?.trim() && normalizeUrl(config.url) !== targetUrl)) {
+    return { ok: false, message: "EverOS: service addresses do not match. Existing credentials were kept." };
+  }
   if (!targetUrl) {
     return {
       ok: false,
@@ -250,47 +255,56 @@ export async function redeemInvite({
   const { profiles } = readProfiles(config.clientConfig);
   const savedProfile = profiles[config.profile];
   const savedUrl = savedProfile?.url ? normalizeUrl(savedProfile.url) : null;
-  if (savedUrl && savedProfile?.key && savedProfile?.subject !== "default" && savedUrl !== targetUrl && !force) {
+  if (savedUrl && savedProfile?.key && savedUrl !== targetUrl && !force) {
     return {
       ok: false,
       message: `EverOS: profile "${config.profile}" in ${config.clientConfig} is already connected to ${savedUrl}, while this invite is for ${targetUrl}. Refusing to overwrite silently. Ask the user to confirm switching from ${savedUrl} to ${targetUrl}; once they confirm, back up ${config.clientConfig} (for example: mv "${config.clientConfig}" "${config.clientConfig}.bak") and retry everos_join, or set EVEROS_PROFILE=<name> to keep both engines.`,
     };
   }
-  const displayName = (name && String(name).trim()) || gitUserName(cwd, env) || undefined;
-  const resolvedEmail = (email && String(email).trim()) || gitUserEmail(cwd, env) || undefined;
-  const body = {
-    code,
-    device_name: deviceName(),
-    ...(displayName ? { display_name: displayName } : {}),
-    ...(resolvedEmail ? { email: resolvedEmail } : {}),
-  };
+  const device = source?.k === "device";
+  const { gateway } = cloudSettings(config, env);
+  const route = redemptionRoute(targetUrl, gateway, device);
+  if (!route) return { ok: false, message: "EverOS: check your local Cloud settings before connecting." };
+  const cloud = targetUrl === gateway;
+  const body = { code };
+  if (!cloud || device) body.device_name = deviceName();
+  if (!cloud && !device) {
+    const displayName = (name && String(name).trim()) || gitUserName(cwd, env);
+    const resolvedEmail = (email && String(email).trim()) || gitUserEmail(cwd, env);
+    if (displayName) body.display_name = displayName;
+    if (resolvedEmail) body.email = resolvedEmail;
+  }
   const headers = { "content-type": "application/json" };
   let sentAuth = false;
   if (
     config.url &&
     config.key &&
-    config.subject !== "default" &&
+    // A device code reconnects even the OSS "default" subject. Its bootstrap
+    // key must still be omitted for invitations that create a different person.
+    (device || config.subject !== "default") &&
     normalizeUrl(config.url) === targetUrl
   ) {
-    // Always try the saved key on the same engine first so a valid key reuses
-    // identity without splitting; only if the saved key is rejected (401) AND
-    // force: true was explicitly passed do we retry anonymously to recover.
     headers.authorization = `Bearer ${config.key}`;
     sentAuth = true;
   }
+  if (cloud && !device && !sentAuth) {
+    return { ok: false, message: "EverOS: connect to the target space first, or open the project invitation in your browser." };
+  }
+  const endpoint = `${targetUrl}/api/v3/${route}`;
   let res;
   try {
-    res = await fetchImpl(`${targetUrl}/api/v3/collab/invites/redeem`, {
+    res = await fetchImpl(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
       redirect: "manual",
       signal,
     });
-    if (res.status === 401 && sentAuth) {
+    if (!cloud && res.status === 401 && sentAuth) {
+      sentAuth = false;
       // Saved key on the same engine was rejected/revoked; retry the explicit
       // invite/connect code anonymously once to recover automatically.
-      res = await fetchImpl(`${targetUrl}/api/v3/collab/invites/redeem`, {
+      res = await fetchImpl(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
@@ -299,7 +313,7 @@ export async function redeemInvite({
       });
     }
   } catch (error) {
-    const reason = error?.cause?.code ?? error?.cause?.message ?? error?.message ?? String(error);
+    const reason = error?.cause?.code ?? error?.name ?? "network error";
     return { ok: false, message: `EverOS: cannot reach ${targetUrl} (${reason}).` };
   }
   if (res.status >= 300 && res.status < 400) {
@@ -307,12 +321,26 @@ export async function redeemInvite({
   }
   const payload = await res.json().catch(() => null);
   if (!res.ok) {
-    const msg = payload?.error?.message ?? `HTTP ${res.status}`;
+    const reason = payload?.error?.message;
+    const msg = typeof reason === "string" && !includesCredential(reason) && !reason.includes(code) &&
+      !(config.key && reason.includes(config.key)) ? reason : `HTTP ${res.status}`;
     return { ok: false, message: `EverOS: invite refused by ${targetUrl}: ${msg}.` };
   }
   const data = payload?.data && typeof payload.data === "object" ? payload.data : null;
-  if (!data || (!data.key_reused && !data.key)) {
+  if (!data || (data.key_reused ? !sentAuth : !data.key) || (cloud && sentAuth && !data.key_reused)) {
     return { ok: false, message: `EverOS: unexpected redeem response from ${targetUrl}; credentials were not saved. Generate a fresh code and retry.` };
+  }
+  // Validate personal connections before touching the existing profile.
+  // Legacy OSS invitations (including pending_approval) keep their original flow.
+  if (cloud || device || data.kind === "device" || data.space_id) {
+    const key = data.key_reused ? config.key : data.key;
+    const valid = await verifyConnection({
+      target: targetUrl, data, device: device || (!cloud && data.kind === "device"),
+      cloud: cloud || Boolean(data.space_id), key, fetchImpl, signal,
+    });
+    if (!valid) {
+      return { ok: false, message: "EverOS: could not verify the subject or space. Credentials were not saved." };
+    }
   }
   if (!data.key_reused && data.key) {
     try {
@@ -376,6 +404,8 @@ function isDirectRun() {
 }
 
 async function runCli(argv) {
+  let stdin = false;
+  let independent = false;
   let rawCode = null;
   let name = null;
   let email = null;
@@ -383,17 +413,36 @@ async function runCli(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if ((arg === "--code" || arg === "--join") && i + 1 < argv.length) rawCode = argv[++i];
+    else if (arg === "--stdin") stdin = true;
+    else if (arg === "--independent") independent = true;
     else if (arg === "--name" && i + 1 < argv.length) name = argv[++i];
     else if (arg === "--email" && i + 1 < argv.length) email = argv[++i];
     else if (arg === "--url" && i + 1 < argv.length) url = argv[++i];
     else if (!arg.startsWith("-") && rawCode === null) rawCode = arg;
   }
-  if (!rawCode) {
-    process.stderr.write("Usage: node join.js <invite-code> [--name <name>] [--email <email>]\n");
-    process.exitCode = 2;
+  const config = loadConfig(process.env, { independent });
+  if (stdin) {
+    if (rawCode) throw new Error("Supply one connection code only.");
+    if (process.stdin.isTTY) {
+      process.stderr.write("Paste a single code (hidden), then press Enter: ");
+      const input = createInterface({ input: process.stdin, terminal: true });
+      try {
+        rawCode = await input.question("");
+      } finally {
+        input.close();
+        process.stderr.write("\n");
+      }
+    } else {
+      rawCode = fs.readFileSync(0, "utf8").trim();
+    }
+  }
+  if (!rawCode || argv.includes("--help")) {
+    process.stderr.write("Usage: node join.js <invite-code> | --stdin [--independent] [--name <name>] [--email <email>] [--url <service>]\n");
+    process.stderr.write(`${onboarding(config)}\n`);
+    process.stderr.write("Use --independent only to start a separate connection for this assistant while keeping an older shared configuration.\n");
+    process.exitCode = argv.includes("--help") ? 0 : 2;
     return;
   }
-  const config = loadConfig();
   const res = await redeemInvite({ rawCode, url, name, email, config });
   (res.ok ? process.stdout : process.stderr).write(`${res.message}\n`);
   process.exitCode = res.ok ? 0 : 1;

@@ -76,7 +76,7 @@ function boolSetting(envVal, prefVal, fallback) {
   return fallback;
 }
 
-function readJsonObject(file) {
+export function readJsonObject(file) {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
@@ -106,10 +106,25 @@ function pickProfile(saved, wanted) {
   return { name, entry: name === "default" ? saved : {} };
 }
 
+// An existing shared installation stays shared until a person explicitly opts
+// in. Never shadow an explicit profile, key or location with an assistant file.
+function resolveClientFile(env, home, independent) {
+  const pinned = nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG);
+  const legacy = expandHome(pinned ?? DEFAULT_CLIENT_CONFIG, home);
+  if (pinned || nonBlank(env.EVEROS_PROFILE) || nonBlank(env.EVEROS_KEY) || nonBlank(env.EVEROS_URL)) {
+    if (independent) throw new Error("Unset the explicit EverOS profile, config, URL and key before connecting independently.");
+    return legacy;
+  }
+  const local = path.join(path.dirname(legacy), "assistants", AGENT_NAME, "client.json");
+  if (independent || fs.existsSync(local)) return local;
+  const shared = readJsonObject(legacy);
+  return shared.key || shared.url || Object.keys(shared.profiles ?? {}).length ? legacy : local;
+}
+
 /**
  * Where the engine is, which key to show, and user plugin preferences:
  *
- * - Connection: `EVEROS_URL` / `EVEROS_KEY`, else `~/.config/everos2/client.json`
+ * - Connection: explicit overrides, else assistant config or existing shared `~/.config/everos2/client.json`
  *   (or `EVEROS_AUTH__CLIENT_CONFIG`). Read on every hook so connecting takes
  *   effect without restarting the host.
  * - Plugin preferences: `EVEROS_PLUGIN_MEMORY` / `EVEROS_PLUGIN_LANG`, else
@@ -117,9 +132,9 @@ function pickProfile(saved, wanted) {
  *   (`memory: "all"`, `lang: "auto"`). Kept separate from `client.json` so keys
  *   and user preferences never share one file.
  */
-export function loadConfig(env = process.env) {
+export function loadConfig(env = process.env, { independent = false } = {}) {
   const home = nonBlank(env.HOME) ?? os.homedir();
-  const clientConfig = expandHome(nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG) ?? DEFAULT_CLIENT_CONFIG, home);
+  const clientConfig = resolveClientFile(env, home, independent);
   const pluginConfig = expandHome(nonBlank(env.EVEROS_PLUGIN_CONFIG) ?? DEFAULT_PLUGIN_CONFIG, home);
   const { name: profile, entry: saved } = pickProfile(readJsonObject(clientConfig), nonBlank(env.EVEROS_PROFILE));
   const prefs = readJsonObject(pluginConfig);

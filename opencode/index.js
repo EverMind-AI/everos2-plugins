@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
 import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
@@ -10,7 +10,7 @@ import {
   observeHostCompaction,
   prepareCaptureGuard,
 } from "./hooks/scripts/lib/generic-transcript.js";
-import { extractText, parseTimestampMs, redactInviteCodes, toEverosTurnMessages } from "./hooks/scripts/lib/generic-turn.js";
+import { extractText, parseTimestampMs, redactInviteCodes } from "./hooks/scripts/lib/generic-turn.js";
 import { sessionNotice } from "./hooks/scripts/lib/notice.js";
 import { recall } from "./hooks/scripts/lib/recall.js";
 import { writeCapturedTurn } from "./hooks/scripts/lib/generic-capture.js";
@@ -21,18 +21,38 @@ import { executeNativeTool, NATIVE_TOOLS } from "./hooks/scripts/lib/native-tool
 import {
   clearSessionBuffer,
   clearTurnBuffer,
-  drainTurnMessages,
   recordCompaction,
-  recordHistoryMessages,
+  replaceHistoryMessages,
   recordSessionMessage,
   scanCompactions,
+  turnToTaggedMessages,
 } from "./hooks/scripts/lib/transcript.js";
 import {
   ACTIVITY_DEADLINE_MS,
   AGENT_NAME,
   CAPTURE_DEADLINE_MS,
+  COMMAND_DEADLINE_MS,
   FLUSH_DISPATCH_MS,
 } from "./hooks/scripts/lib/constants.js";
+
+const CONTROL_DESCRIPTIONS = {
+  off: "Stop EverOS recall, saving, and memory tools for this session",
+  on: "Resume EverOS from the next message, without uploading the off period",
+  personal: "Keep this session in personal memory, without moving an existing team session",
+  status: "Show this session's EverOS connection, destination, and upload state",
+  sync: "Explicitly upload this session's full local history: [project] or --personal",
+};
+
+// OpenCode v1 has no consumed/stop result for a command hook. Rejecting the
+// hook stops before prompting. v1.19.5 hides arbitrary error text, so the
+// explicit TUI toast below carries the result; the HTTP command response is
+// still a generic error. There is no success-shaped cancellation in this SDK.
+class EverosCommandResult extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "EverosCommandResult";
+  }
+}
 
 /**
  * Resolve the host OpenCode runtime's Zod instance (`@opencode-ai/plugin` `tool.schema`
@@ -102,7 +122,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
       sessionState.set(id, entry);
       return entry;
     }
-    entry = { noticed: false, lastPrompt: "", lastPromptSig: "", lastRecalledSig: "", pendingContext: [], turnSeq: 0, msgSeq: 0 };
+    entry = { noticed: false, lastPrompt: "", lastPromptSig: "", lastTurnId: null, lastRecalledSig: "", pendingContext: [], turnSeq: 0, msgSeq: 0 };
     sessionState.set(id, entry);
     if (sessionState.size > MAX_SESSION_STATE) {
       const oldest = sessionState.keys().next().value;
@@ -115,31 +135,53 @@ export const EverosPlugin = async (pluginCtx = {}) => {
     if (loadConfig().debug) process.stderr.write(`[everos:opencode] ${msg}\n`);
   };
 
-  async function extractMessagesFromClient(sessionId, config, turnKey) {
-    if (!clientApi?.session?.messages) return [];
-    try {
-      const res = await clientApi.session.messages({ path: { id: sessionId } });
-      const items = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
-      if (!items.length) return [];
-      const normalized = items.map((m) => ({
-        role: m.info?.role ?? m.role ?? "user",
-        content: m.parts ?? m.content ?? "",
-        id: m.info?.id ?? m.id,
-        ts: parseTimestampMs(m.info?.time?.created ?? m.ts),
-      }));
-      recordHistoryMessages(sessionId, normalized);
-      let start = normalized.length - 1;
-      while (start > 0 && normalized[start].role !== "user") start--;
-      return toEverosTurnMessages(normalized.slice(start), {
-        userId: config.subject ?? "user",
-        agentId: AGENT_NAME,
-        turnKey,
-      });
-    } catch (error) {
-      debug(`client.session.messages failed: ${error.message}`);
-      return [];
-    }
+  async function loadHostHistory(sessionId) {
+    if (!clientApi?.session?.messages) throw new Error("OpenCode's complete session history is unavailable; nothing was synced or enabled");
+    const res = await clientApi.session.messages({ path: { id: sessionId }, signal: deadline(CAPTURE_DEADLINE_MS) });
+    const items = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : null);
+    if (res?.error || !items) throw new Error("OpenCode could not read complete session history; nothing was synced or enabled");
+    const normalized = items.map((m) => {
+      const id = m.info?.id ?? m.id;
+      const ts = parseTimestampMs(m.info?.time?.created ?? m.ts);
+      if (!id || ts === undefined) throw new Error("OpenCode history is missing stable message identities or timestamps");
+      if (m.info?.role === "assistant" && m.info.summary) {
+        return { role: m.info.finish && !m.info.error ? "compaction" : "pending-compaction", id, ts, summary: extractText(m.parts ?? m.content ?? "") };
+      }
+      return { role: m.info?.role ?? m.role, content: m.parts ?? m.content ?? "", id, turnId: (m.info?.role ?? m.role) === "user" ? id : undefined, ts };
+    });
+    replaceHistoryMessages(sessionId, normalized);
+    return normalized;
   }
+
+  async function finishControl(message) {
+    try {
+      await clientApi?.tui?.showToast?.({
+        body: { title: "EverOS", message, variant: "info", duration: 15000 },
+        signal: deadline(COMMAND_DEADLINE_MS),
+      });
+    } catch (error) { debug(`command receipt unavailable: ${error.message}`); }
+    throw new EverosCommandResult(message);
+  }
+
+  async function executeControl(command, sessionId, text) {
+    if (!sessionId || typeof sessionId !== "string") return { stop: "EverOS: the host did not identify this session; no setting was changed." };
+    const config = loadConfig();
+    const before = readStateDetail(config.dataDir, sessionId);
+    if (command.name === "sync" || (command.name === "on" && (!before.ok || !before.state.upload))) {
+      try {
+        await loadHostHistory(sessionId);
+      } catch (error) {
+        return { stop: `EverOS: ${error.message}.` };
+      }
+      const after = readStateDetail(config.dataDir, sessionId);
+      if (before.ok !== after.ok || (before.state?.privacyGen ?? 0) !== (after.state?.privacyGen ?? 0)
+          || connectionKey(config) !== connectionKey(loadConfig())) {
+        return { stop: "EverOS: command cancelled because the session or connection changed while reading history." };
+      }
+    }
+    return runCommand(command, { session_id: sessionId, cwd: baseCwd, prompt: text, transcript_path: sessionId }, { config, debug });
+  }
+
 
   const hostZod = await resolveHostZod(pluginCtx);
   let tools;
@@ -164,6 +206,26 @@ export const EverosPlugin = async (pluginCtx = {}) => {
   return {
     ...(tools ? { tool: tools } : {}),
 
+    config: async (config) => {
+      config.command ??= {};
+      for (const [name, description] of Object.entries(CONTROL_DESCRIPTIONS)) {
+        config.command[`everos:${name}`] = { description, template: `everos ${name} $ARGUMENTS`, subtask: false };
+      }
+      config.skills ??= {};
+      const skillsPath = fileURLToPath(new URL("./skills/", import.meta.url));
+      config.skills.paths = [...new Set([...(config.skills.paths ?? []), skillsPath])];
+    },
+
+    "command.execute.before": async (input = {}) => {
+      const name = String(input.command ?? "").replace(/^everos:/, "");
+      if (input.command !== `everos:${name}` || !Object.hasOwn(CONTROL_DESCRIPTIONS, name)) return;
+      const args = String(input.arguments ?? "").trim();
+      if (name !== "sync" && args) return finishControl(`EverOS: Usage: /everos:${name}`);
+      const text = `everos ${name}${args ? ` ${args}` : ""}`;
+      const result = await executeControl(parseCommand(text), input.sessionID, text);
+      return finishControl(result.stop);
+    },
+
     "chat.message": async (input = {}, output = {}) => {
       try {
         const config = loadConfig();
@@ -173,18 +235,13 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         const mem = getCtx(sessionId);
         const cmd = parseCommand(text);
         if (cmd) {
-          const res = await runCommand(
-            cmd,
-            { session_id: sessionId, cwd: baseCwd, prompt: text, transcript_path: sessionId },
-            { config, debug },
-          );
-          if (res?.stop) mem.pendingContext.push(`[EverOS command result — tell the user verbatim and stop]\n${res.stop}`);
-          if (res?.additionalContext) mem.pendingContext.push(res.additionalContext);
-          return;
+          const res = await executeControl(cmd, input.sessionID ?? input.sessionId, text);
+          return await finishControl(res.stop);
         }
         mem.msgSeq += 1;
         const msgNonce = input.messageID ?? output?.message?.id ?? `m${mem.msgSeq}`;
         mem.lastPrompt = text;
+        mem.lastTurnId = msgNonce;
         mem.lastPromptSig = crypto.createHash("sha256").update(`${msgNonce}:${text}`).digest("hex").slice(0, 16);
         const detail = readStateDetail(config.dataDir, sessionId);
         if (detail.ok && detail.state.upload) {
@@ -192,11 +249,12 @@ export const EverosPlugin = async (pluginCtx = {}) => {
             role: "user",
             content: text,
             id: input.messageID ?? output?.message?.id,
-            turnId: mem.lastPromptSig,
+            turnId: mem.lastTurnId,
             ts: parseTimestampMs(output?.message?.time?.created) ?? Date.now(),
           });
         }
       } catch (error) {
+        if (error instanceof EverosCommandResult) throw error;
         debug(`chat.message failed: ${error.message}`);
       }
     },
@@ -226,7 +284,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
               session_id: sessionId,
               cwd: baseCwd,
               prompt: mem.lastPrompt,
-              prompt_id: mem.lastPromptSig,
+              prompt_id: mem.lastTurnId,
               transcript_path: sessionId,
             },
             { config, debug },
@@ -272,33 +330,29 @@ export const EverosPlugin = async (pluginCtx = {}) => {
 
         if (event.type === "session.idle") {
           if (!isConnected(config)) return;
+          const detail = readStateDetail(config.dataDir, sessionId);
+          if (!detail.ok || !detail.state.upload) return;
           const mem = getCtx(sessionId);
+          if (clientApi?.session?.messages) {
+            try { await loadHostHistory(sessionId); }
+            catch (error) { debug(`capture history unavailable: ${error.message}`); return; }
+          }
           const scan = await scanCompactions(sessionId);
-          const turnId = mem.lastPromptSig || scan.turnOrder.at(-1) || null;
+          const turnId = scan.turnOrder.at(-1) ?? mem.lastTurnId;
           const guard = prepareCaptureGuard(config.dataDir, sessionId, config, {
             turnId,
             scan,
             transcriptPath: sessionId,
           });
           if (!guard.ok) return;
-          mem.turnSeq += 1;
-          const turnKey = `${sessionId}:t${mem.turnSeq}`;
-          let messages = await extractMessagesFromClient(sessionId, config, turnKey);
-          if (!messages.length) {
-            messages = drainTurnMessages(sessionId, {
-              userId: config.subject ?? "user",
-              agentId: AGENT_NAME,
-              turnKey,
-            });
-          } else {
-            clearTurnBuffer(sessionId);
-          }
+          const tagged = turnToTaggedMessages(scan, turnId, { userId: config.subject ?? "user", agentId: AGENT_NAME });
+          const messages = tagged.map((row) => row.message);
+          clearTurnBuffer(sessionId);
           if (!messages.length) return;
           const engine = createClient(config);
-          const captured = await scanCompactions(sessionId);
           const committed = await writeCapturedTurn(engine, {
-            guard, scan: captured, transcriptPath: sessionId,
-            turnId: captured.turnOrder.at(-1) ?? turnId,
+            guard, scan, transcriptPath: sessionId,
+            turnId, tagged,
             hostSessionId: sessionId,
             dataDir: config.dataDir,
             cwd: baseCwd,
@@ -327,11 +381,20 @@ export const EverosPlugin = async (pluginCtx = {}) => {
           const detail = readStateDetail(config.dataDir, sessionId);
           const connKey = connectionKey(config);
           if (event.type === "session.compacted") {
-            const cmp = recordCompaction(sessionId, {
-              id: props.id ?? props.compactionID,
-              ts: parseTimestampMs(props.time ?? props.timestamp),
-              summary: detail.ok && detail.state.hadOffGap ? "" : (props.summary ?? ""),
-            });
+            let cmp;
+            if (clientApi?.session?.messages) {
+              // The real event only carries sessionID. Resolve its persisted
+              // summary row so event capture, sync, and restart use one ID/index.
+              await loadHostHistory(sessionId);
+              cmp = (await scanCompactions(sessionId)).compactions.at(-1);
+              if (cmp && detail.ok && detail.state.hadOffGap) cmp = { ...cmp, summary: "" };
+            } else {
+              cmp = recordCompaction(sessionId, {
+                id: props.id ?? props.compactionID,
+                ts: parseTimestampMs(props.time ?? props.timestamp),
+                summary: detail.ok && detail.state.hadOffGap ? "" : (props.summary ?? ""),
+              });
+            }
             if (cmp) {
               observeHostCompaction(config.dataDir, sessionId, cmp, { fileId: `mem:opencode:${sessionId}`, connKey });
               if (isConnected(config) && detail.ok && detail.state.upload) {

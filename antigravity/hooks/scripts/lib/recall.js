@@ -1,3 +1,4 @@
+import { includesCredential } from "./credentials.js";
 import { buildAgentQuery, engineHostName } from "./agent-query.js";
 import { isAgentMemoryItem } from "./agent-memory.js";
 import { parseCommand, runCommand } from "./commands.js";
@@ -327,8 +328,8 @@ export async function recall(input, { config, debug }) {
     if (!authRes.ok) debug(`could not persist turnAuth for ${turnId} (lock contention)`);
   }
 
-  if (/evr-inv-[a-z2-7]+/i.test(prompt)) {
-    debug("skipped: prompt contains an invite code");
+  if (includesCredential(prompt) || /evr-inv-[a-z2-7]+/i.test(prompt)) {
+    debug("skipped: prompt contains a credential");
     return undefined;
   }
 

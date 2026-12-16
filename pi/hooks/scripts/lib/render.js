@@ -46,13 +46,17 @@ export function neutralizeFenceTokens(s) {
     .replace(/<\s*(\/?)\s*([A-Za-z][\w:.-]*)\s*>/g, "[$1$2]");
 }
 
+function flatLine(s) {
+  return neutralizeFenceTokens(String(s ?? "").replace(/\s+/g, " ").trim());
+}
+
 /**
  * Flatten a piece of text to one safe line. When `maxChars` is provided (for
  * short metadata labels like speaker or entity names), clips by characters;
  * otherwise caps by `ITEM_MAX_TOKENS` (token-based budget).
  */
 function oneLine(s, maxChars = null, maxTokens = ITEM_MAX_TOKENS) {
-  const flat = neutralizeFenceTokens(String(s ?? "").replace(/\s+/g, " ").trim());
+  const flat = flatLine(s);
   if (!flat) return "";
   if (typeof maxChars === "number") {
     return flat.length > maxChars ? `${flat.slice(0, maxChars - 1).trimEnd()}\u2026` : flat;
@@ -184,7 +188,32 @@ function collabHitFromItem(item) {
     id: item.id,
     project_id: d.project_id ?? item?.scope?.id ?? "",
     evidence: item.evidence ?? null,
+    content: item.content,
   };
+}
+
+// Allow the engine's 900-character change budget even in CJK. A malformed
+// response must not use the whole block or silently drop a qualification.
+const EVIDENCE_MAX_TOKENS = 900 * 2;
+
+// The engine appends authorized change, contributor and navigation notes to
+// the exact source text in content. Split before clipping the source and keep
+// the notes together with their source under the block budget.
+function appendedEvidence(hit, source) {
+  if (!source || typeof hit.content !== "string" || !hit.content.startsWith(`${source}\n`)) return "";
+  const note = flatLine(hit.content.slice(source.length));
+  return clipToTokens(note, EVIDENCE_MAX_TOKENS, "… [incomplete evidence, verify the full source]");
+}
+
+// Search has already selected the passage around the match. Its 220 Unicode
+// characters plus two "..." markers may put the answer beyond the item limit.
+const WIKI_SNIPPET_CHARS = 226;
+
+function wikiText(wiki) {
+  const snippet = flatLine(wiki.snippet);
+  if (!snippet) return oneLine(wiki.description);
+  const chars = Array.from(snippet);
+  return chars.length <= WIKI_SNIPPET_CHARS ? snippet : chars.slice(0, WIKI_SNIPPET_CHARS - 1).join("") + "…";
 }
 
 /** Whether an item is a message of the session the answer is handed to: it is in the agent's context already. */
@@ -249,7 +278,7 @@ function collabLine(hit, self, documentTokens) {
   if (hit?.type === "wiki" && hit.wiki) {
     const w = hit.wiki;
     const label = [w.path, w.title && w.title !== w.path ? w.title : ""].filter(Boolean).map((s) => oneLine(s, 80)).join(" — ");
-    const text = oneLine(w.snippet || w.description || "");
+    const text = wikiText(w);
     if (!label && !text) return null;
     const badge = hit.badge ? `${oneLine(hit.badge, 30)} ` : "";
     return { kind: "Project wiki", text: `${badge}${label}${text ? `: ${text}` : ""}` };
@@ -275,12 +304,17 @@ function collabLine(hit, self, documentTokens) {
   if (hit?.type === "item" && hit.item) {
     const it = hit.item;
     const about = [it.entity, it.attr].filter(Boolean).map((s) => oneLine(s, 60)).join(" \u00b7 ");
-    const value = oneLine(it.value);
+    const source = it.value || it.evidence?.quote || hit.evidence?.quote || it.rationale;
+    const value = oneLine(source);
     if (!value) return null;
     const badge = hit.badge ? `${oneLine(hit.badge, 30)} ` : "";
     const what = [oneLine(it.kind, 20), hit.current ? "current" : ""].filter(Boolean).join(", ");
-    const grounds = provenance({ evidence: hit.evidence, content: it.value }, self);
-    return { kind: "Team knowledge", text: `${badge}${about ? `${about}: ` : ""}${value}${what ? ` [${what}]` : ""}${grounds}` };
+    const grounds = provenance({ evidence: hit.evidence, content: source }, self);
+    return {
+      kind: "Team knowledge",
+      text: `${badge}${about ? `${about}: ` : ""}${value}${what ? ` [${what}]` : ""}${grounds}`,
+      note: appendedEvidence(hit, source),
+    };
   }
   if (hit?.type === "page_note" && hit.page_note) {
     const n = hit.page_note;
@@ -295,7 +329,7 @@ function collabLine(hit, self, documentTokens) {
     const where = [c.title, c.heading, pages(c)].filter(Boolean).map((s) => oneLine(s, 80)).join(" \u203a ");
     const text = oneLine(c.text, null, documentTokens);
     if (!text) return null;
-    return { kind: "Documents", text: `${where ? `${where}: ` : ""}${text}` };
+    return { kind: "Documents", text: `${where ? `${where}: ` : ""}${text}`, note: appendedEvidence(hit, c.text) };
   }
   if (hit?.type === "memory" && hit.memory) {
     const text = oneLine(hit.memory.content);
@@ -375,14 +409,16 @@ export function render(
   const allCollab = [...teamHits, ...(Array.isArray(collab) ? collab : [])];
   for (const hit of allCollab) {
     const line = collabLine(hit, self, longDocuments ? 160 : ITEM_MAX_TOKENS);
-    if (!line || saysNothingNew(line.text, seen)) continue;
-    seen.push(meaningfulTokens(line.text));
+    if (!line) continue;
     const heading = `${line.kind} (project ${oneLine(hit.project_id, 60)}):`;
-    if (!groups.has(heading)) groups.set(heading, []);
     const suffix = hit?.this_session ? THIS_SESSION : "";
-    const entry = `- ${line.text}${suffix}`;
+    const entry = `- ${line.text}${suffix}${line.note ? ` ${line.note}` : ""}`;
+    // A single changed word or number in a qualification can reverse the claim.
+    if (line.note ? groups.get(heading)?.includes(entry) : saysNothingNew(line.text, seen)) continue;
+    seen.push(meaningfulTokens(line.text));
+    if (!groups.has(heading)) groups.set(heading, []);
     groups.get(heading).push(entry);
-    if (expansions && hit.type === "chunk" && line.text.endsWith("…")) {
+    if (expansions && !line.note && hit.type === "chunk" && line.text.endsWith("…")) {
       const full = collabLine(hit, self, 160);
       expansions.set(entry, expansions.has(entry) ? null : `- ${full.text}${suffix}`);
     }

@@ -1,3 +1,5 @@
+import { onboarding } from "./connection.js";
+import { includesCredential } from "./credentials.js";
 import { resolveAnchors } from "./anchors.js";
 import { isConnected, loadConfig } from "./config.js";
 import { statusLine } from "./commands.js";
@@ -8,13 +10,19 @@ import { checkToolAllowed } from "./tool-guard-core.js";
 
 const MCP_CALL_TIMEOUT_MS = 30_000;
 
+function setupHint() {
+  const config = loadConfig();
+  return isConnected(config) ? "" : ` ${onboarding(config)}`;
+}
+
 export const NATIVE_TOOLS = [
   {
     name: "everos_join",
     label: "EverOS Join",
     description:
       "Join an EverOS team engine or add another project with an invite code (evr-inv-...) or pasted invitation message, " +
-      "saving credentials locally so EverOS memory activates immediately. The secret key is never returned.",
+      "saving credentials locally so EverOS memory activates immediately. The secret key is never returned." +
+      setupHint(),
     parameters: {
       type: "object",
       properties: {
@@ -86,6 +94,7 @@ export const NATIVE_TOOLS = [
 let rpcSeq = 1;
 
 export async function callEngineMcp(config, cwd, toolName, args, signal) {
+  if (includesCredential(args)) return { ok: false, text: "EverOS: remove credentials from the tool input." };
   if (!isConnected(config)) {
     return { ok: false, text: "EverOS is not connected yet. Call everos_join with your invite code (evr-inv-...) first." };
   }

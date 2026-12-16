@@ -1,3 +1,4 @@
+import { isSetupMessage } from "./credentials.js";
 import fs from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -472,6 +473,7 @@ function toEverosMessagesIndexed(entries, entryIndices, { userId, agentId, userP
   const kept = [];
   for (const row of rows) {
     const message = row.message;
+    if (isSetupMessage(message)) continue;
     if (message.role === "assistant") for (const call of message.tool_calls ?? []) known.add(call.id);
     if (message.role === "tool" && !known.has(message.tool_call_id)) continue;
     kept.push({

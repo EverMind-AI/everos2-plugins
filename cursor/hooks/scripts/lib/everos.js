@@ -6,6 +6,8 @@
  * Error envelope:   { request_id, error: { code, message, retryable, details } }
  */
 
+import { includesCredential } from "./credentials.js";
+
 export class EverosError extends Error {
   constructor(status, code, message, details) {
     super(message);
@@ -34,16 +36,21 @@ export function createClient({ url, key, fetchImpl = fetch }) {
   async function call(method, path, body, signal) {
     let res;
     const form = body instanceof FormData;
+    const encoded = body === undefined || form ? body : JSON.stringify(body);
+    if (!form && encoded && includesCredential(encoded)) {
+      throw new EverosError(400, "CREDENTIAL_IN_INPUT", "EverOS: remove credentials from the input.");
+    }
     try {
       res = await fetchImpl(`${url}/api/v3${path}`, {
         method,
         signal,
         headers: {
           authorization: `Bearer ${key}`,
+          ...(path === "/memories/search" ? { "x-source": "hook" } : {}),
           // a form sets its own type, with the boundary
           ...(body === undefined || form ? {} : { "content-type": "application/json" }),
         },
-        body: body === undefined ? undefined : form ? body : JSON.stringify(body),
+        body: encoded,
       });
     } catch (cause) {
       // TIMEOUT and NETWORK_ERROR mean different things to a caller that only

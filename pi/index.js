@@ -2,6 +2,7 @@ import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
 import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
 import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
+import { readLegacyAliases } from "./hooks/scripts/lib/history-ids.js";
 import {
   observeHostCompaction,
   prepareCaptureGuard,
@@ -14,7 +15,7 @@ import { seal } from "./hooks/scripts/lib/session.js";
 import { connectionKey, pruneState, readStateDetail } from "./hooks/scripts/lib/state.js";
 import { checkToolAllowed, isEverosToolName } from "./hooks/scripts/lib/tool-guard-core.js";
 import { executeNativeTool, NATIVE_TOOLS } from "./hooks/scripts/lib/native-tools.js";
-import { clearSessionHistory, recordCompaction, rememberTurn, scanCompactions } from "./hooks/scripts/lib/transcript.js";
+import { clearSessionHistory, recordCompaction, rememberTurn, replaceHostBranch, scanCompactions, scanToTaggedMessages } from "./hooks/scripts/lib/transcript.js";
 import {
   ACTIVITY_DEADLINE_MS,
   AGENT_NAME,
@@ -29,7 +30,7 @@ import {
  * - `before_agent_start`: session notice + EverOS memory recall -> `{ systemPrompt }`
  * - `tool_call`: enforces `/everos off`, `/everos personal`, and fail-closed tool guard
  * - `agent_end`: writes completed turn from `event.messages` + updates privacy-safe `before`
- * - `session_before_compact`: records compaction, resets local ledger, and seals session
+ * - `session_compact`: records the persisted compaction, resets local ledger, and seals session
  * - `session_shutdown`: seals session + ends activity
  * - `registerCommand("everos", ...)`: `/everos status|off|on|personal|sync`
  * - `registerTool(...)`: `everos_join`, `everos_status`, `everos_memory_search`, `everos_project_context`
@@ -63,6 +64,13 @@ export default function everosPiExtension(pi) {
     if (loadConfig().debug) process.stderr.write(`[everos:pi] ${msg}\n`);
   };
 
+  const loadHostHistory = (ctx) => {
+    if (typeof ctx?.sessionManager?.getBranch !== "function") throw new Error("Pi complete session history is unavailable; nothing was synced or enabled");
+    const entries = ctx.sessionManager.getBranch();
+    replaceHostBranch(sessionIdOf(ctx), entries);
+    return entries;
+  };
+
   for (const def of NATIVE_TOOLS) {
     pi.registerTool({
       name: def.name,
@@ -93,6 +101,21 @@ export default function everosPiExtension(pi) {
         const sessionId = sessionIdOf(ctx);
         const text = `everos ${String(args ?? "").trim()}`.trim();
         const cmd = parseCommand(text) ?? { name: "status", arg: "" };
+        const before = readStateDetail(config.dataDir, sessionId);
+        if (cmd.name === "sync" || (cmd.name === "on" && (!before.ok || !before.state.upload))) {
+          try {
+            const entries = loadHostHistory(ctx);
+            if (cmd.name === "sync" && !cmd.error && isConnected(config)) {
+              const aliases = await readLegacyAliases(config, sessionId, entries);
+              replaceHostBranch(sessionId, entries, aliases);
+            }
+          }
+          catch (error) {
+            const message = `EverOS: ${error.message}.`;
+            ctx?.ui?.notify?.(message, "info");
+            return message;
+          }
+        }
         const res = await runCommand(
           cmd,
           { session_id: sessionId, cwd: cwdOf(ctx), prompt: text, transcript_path: sessionId },
@@ -112,6 +135,7 @@ export default function everosPiExtension(pi) {
       const cwd = cwdOf(ctx);
       const prompt = String(event.prompt ?? "").trim();
       const parts = [];
+      if (typeof ctx.sessionManager?.getBranch === "function") loadHostHistory(ctx);
 
       if (noticedSession !== sessionId) {
         noticedSession = sessionId;
@@ -165,6 +189,43 @@ export default function everosPiExtension(pi) {
           if (!isConnected(config)) return;
           const raw = Array.isArray(event.messages) ? event.messages : [];
           if (!raw.length) return;
+          if (typeof ctx.sessionManager?.getBranch === "function") {
+            // agent_end runs after Pi persists its messages. Match this run to
+            // those entries, and use the same conversion as explicit sync.
+            const entries = loadHostHistory(ctx);
+            const indices = new Set(entries.flatMap((entry, index) => entry.type === "message" && raw.some((message) =>
+              message === entry.message || (message.role === entry.message.role && message.timestamp === entry.message.timestamp
+                && JSON.stringify(message.content) === JSON.stringify(entry.message.content))
+            ) ? [index] : []));
+            const scan = await scanCompactions(sessionId);
+            const tagged = scanToTaggedMessages(scan, { userId: config.subject ?? "user", agentId: AGENT_NAME, includeCompactions: "none" })
+              .filter((row) => indices.has(row.entryIndex));
+            if (!tagged.length) return;
+            const turns = [...new Set(tagged.map((row) => row.turnId).filter(Boolean))];
+            const guard = prepareCaptureGuard(config.dataDir, sessionId, config, {
+              // Pi creates the new user entry after before_agent_start, so
+              // authorization uses the run ID until persisted entries exist.
+              turnId: activeTurnBySession.get(sessionId) ?? turns[0], scan, transcriptPath: sessionId,
+            });
+            if (!guard.ok) return;
+            const client = createClient(config);
+            let committed = 0;
+            for (const turnId of turns) {
+              const turn = tagged.filter((row) => row.turnId === turnId);
+              committed += await writeCapturedTurn(client, {
+                guard, scan, transcriptPath: sessionId, turnId, tagged: turn,
+                hostSessionId: sessionId, dataDir: config.dataDir, cwd, memory: config.memory,
+                messages: turn.map((row) => row.message), signal: deadline(CAPTURE_DEADLINE_MS),
+                debug, config, scheduleIdleTimer: true,
+              });
+            }
+            if (committed > 0 && config.memory !== "agent_memory") {
+              await reportActivity(client, { hostSessionId: sessionId, dataDir: config.dataDir, cwd,
+                prompt: tagged.find((row) => row.message.role === "user")?.message.content,
+                signal: deadline(ACTIVITY_DEADLINE_MS), debug });
+            }
+            return;
+          }
           const prevScan = await scanCompactions(sessionId);
           const turnId = activeTurnBySession.get(sessionId) ?? null;
           const guard = prepareCaptureGuard(config.dataDir, sessionId, config, {
@@ -227,11 +288,18 @@ export default function everosPiExtension(pi) {
       const detail = readStateDetail(config.dataDir, sessionId);
       const connKey = connectionKey(config);
       if (!ending) {
-        const cmp = recordCompaction(sessionId, {
-          id: event?.id ?? event?.compactionId,
-          ts: parseTimestampMs(event?.timestamp),
-          summary: detail.ok && detail.state.hadOffGap ? "" : (event?.summary ?? ""),
-        });
+        let cmp;
+        if (typeof ctx.sessionManager?.getBranch === "function") {
+          loadHostHistory(ctx);
+          cmp = (await scanCompactions(sessionId)).compactions.at(-1);
+          if (cmp && detail.ok && detail.state.hadOffGap) cmp = { ...cmp, summary: "" };
+        } else {
+          cmp = recordCompaction(sessionId, {
+            id: event?.id ?? event?.compactionId,
+            ts: parseTimestampMs(event?.timestamp),
+            summary: detail.ok && detail.state.hadOffGap ? "" : (event?.summary ?? ""),
+          });
+        }
         if (cmp) {
           observeHostCompaction(config.dataDir, sessionId, cmp, { fileId: `mem:pi:${sessionId}`, connKey });
           if (isConnected(config) && detail.ok && detail.state.upload) {
@@ -271,6 +339,11 @@ export default function everosPiExtension(pi) {
     }
   };
 
-  pi.on("session_before_compact", handleSeal(false));
+  pi.on("session_before_compact", (event, ctx) => {
+    if (typeof ctx?.sessionManager?.getBranch !== "function") return handleSeal(false)(event, ctx);
+  });
+  pi.on("session_compact", (event, ctx) => {
+    if (typeof ctx?.sessionManager?.getBranch === "function") return handleSeal(false)(event, ctx);
+  });
   pi.on("session_shutdown", handleSeal(true));
 }

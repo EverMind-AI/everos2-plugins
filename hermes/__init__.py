@@ -13,6 +13,7 @@ Connects Hermes Agent to an EverOS 2.0 team/personal engine using the shared
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -42,13 +43,23 @@ from .client import (
     ClientConfig,
     Everos2Client,
     EverosError,
+    includes_credential,
     load_client_config,
     next_engine_session_id,
+    onboarding,
     redeem_invite,
     resolve_anchors,
     session_id_for,
 )
 from .consolidate import maybe_consolidate
+from .controls import (
+    ControlBlockedError,
+    GuardedClient,
+    SessionControls,
+    connection_key,
+    read_host_compression_ancestors,
+    read_host_history,
+)
 
 try:  # real Hermes runtime
     from agent.memory_provider import (
@@ -58,6 +69,7 @@ try:  # real Hermes runtime
         spawn_context_thread,
     )
 except Exception:  # standalone unit tests outside Hermes
+
     class MemoryProvider:  # type: ignore[no-redef]
         pass
 
@@ -96,7 +108,7 @@ _EVEROS_MEMORY_BLOCK_RE = re.compile(
 )
 _XML_TAG_RE = re.compile(r"<(\s*/?\s*[A-Za-z][A-Za-z0-9_:-]*[^>]*)>")
 _INVITE_CODE_RE = re.compile(r"evr-inv-[a-z2-7]+", re.I)
-_API_KEY_RE = re.compile(r"evk_[A-Za-z0-9_-]{8,}")
+_API_KEY_RE = re.compile(r"evk_[A-Za-z0-9_-]{8,}|evr-key-[a-z0-9_-]{24,}", re.I)
 _YAML_FRONTMATTER_RE = re.compile(r"\A---\s*\n.*?\n---\s*(?:\n|\Z)", re.S)
 _PROFILE_EVERY_RECALLS = 10
 _TOOL_RESULT_MAX_CHARS = 8000
@@ -104,6 +116,16 @@ _ITEM_MAX_CHARS = 300
 _PROFILE_MAX_LINES = 8
 _BLOCK_MAX_CHARS = 8000
 _MAX_CONTENT_CHARS = 250_000  # safely below 1 MiB UTF-8 even for 4-byte chars
+_CONTROL_RE = re.compile(
+    r"^(?:[/$]everos:|/?everos\s+)(off|on|personal|status|sync)(?:\s|$)", re.I
+)
+
+
+def _message_time_ms(message: dict[str, Any]) -> float | None:
+    value = message.get("timestamp")
+    if isinstance(value, (float, int)) and not isinstance(value, bool) and value > 0:
+        return value if value > 100_000_000_000 else value * 1000
+    return None
 
 
 def _now_ms() -> int:
@@ -186,7 +208,7 @@ def _extract_text(content: Any) -> str:
 
 
 def _stable_id(prefix: str, seed: str) -> str:
-    digest = hashlib.sha256(f"{prefix}:{seed}".encode("utf-8")).hexdigest()[:32]
+    digest = hashlib.sha256(f"{prefix}:{seed}".encode()).hexdigest()[:32]
     return f"{prefix}_{digest}"
 
 
@@ -242,11 +264,17 @@ def _render_recall(
             pdata = profile.get("profile_data") or profile.get("content")
             if pdata:
                 profile_texts.append(
-                    pdata if isinstance(pdata, str) else json.dumps(pdata, ensure_ascii=False)
+                    pdata
+                    if isinstance(pdata, str)
+                    else json.dumps(pdata, ensure_ascii=False)
                 )
         elif isinstance(profile, list):
             for p in profile[:3]:
-                if isinstance(p, dict) and isinstance(p.get("content"), str) and p["content"].strip():
+                if (
+                    isinstance(p, dict)
+                    and isinstance(p.get("content"), str)
+                    and p["content"].strip()
+                ):
                     profile_texts.append(p["content"])
 
         prof_lines: list[str] = []
@@ -256,7 +284,9 @@ def _render_recall(
                 s = pline.strip()
                 if not s or len(prof_lines) >= _PROFILE_MAX_LINES:
                     continue
-                candidate = f"Profile: {_clamp_item(_neutralize_tags(s), _ITEM_MAX_CHARS)}"
+                candidate = (
+                    f"Profile: {_clamp_item(_neutralize_tags(s), _ITEM_MAX_CHARS)}"
+                )
                 cost = estimate_tokens(candidate) + 1
                 if used_tokens + cost > min(total_budget, 600):
                     break
@@ -267,7 +297,9 @@ def _render_recall(
 
         agent_budget = max(0, total_budget - used_tokens)
         rendered_agent = (
-            render_agent_memory(agent_items, ledger=ledger, lang=lang, max_tokens=agent_budget)
+            render_agent_memory(
+                agent_items, ledger=ledger, lang=lang, max_tokens=agent_budget
+            )
             if agent_budget > 0
             else None
         )
@@ -294,7 +326,10 @@ def _render_recall(
                 own_session_id
                 and item.get("type") == "message"
                 and (
-                    (scope.get("kind") == "session" and scope.get("id") == own_session_id)
+                    (
+                        scope.get("kind") == "session"
+                        and scope.get("id") == own_session_id
+                    )
                     or source.get("session") == own_session_id
                     or item.get("session_id") == own_session_id
                 )
@@ -303,7 +338,9 @@ def _render_recall(
             content = _with_pictures(item)
             if not isinstance(content, str) or not content.strip():
                 continue
-            tag = _neutralize_tags(str(scope.get("kind") or item.get("type") or "memory"))
+            tag = _neutralize_tags(
+                str(scope.get("kind") or item.get("type") or "memory")
+            )
             line = f"- [{tag}] {_clamp_item(_neutralize_tags(content.strip()), _ITEM_MAX_CHARS)}"
             cost = estimate_tokens(line) + 1
             if used_tokens + cost > total_budget:
@@ -337,11 +374,17 @@ def _render_recall(
         pdata = profile.get("profile_data") or profile.get("content")
         if pdata:
             profile_texts.append(
-                pdata if isinstance(pdata, str) else json.dumps(pdata, ensure_ascii=False)
+                pdata
+                if isinstance(pdata, str)
+                else json.dumps(pdata, ensure_ascii=False)
             )
     elif isinstance(profile, list):
         for p in profile[:3]:
-            if isinstance(p, dict) and isinstance(p.get("content"), str) and p["content"].strip():
+            if (
+                isinstance(p, dict)
+                and isinstance(p.get("content"), str)
+                and p["content"].strip()
+            ):
                 profile_texts.append(p["content"])
 
     prof_lines_added = 0
@@ -363,13 +406,16 @@ def _render_recall(
             continue
         scope = item.get("scope") if isinstance(item.get("scope"), dict) else {}
         source = item.get("source") if isinstance(item.get("source"), dict) else {}
-        if own_session_id and item.get("type") == "message":
-            if (
+        if (
+            own_session_id
+            and item.get("type") == "message"
+            and (
                 (scope.get("kind") == "session" and scope.get("id") == own_session_id)
                 or source.get("session") == own_session_id
                 or item.get("session_id") == own_session_id
-            ):
-                continue
+            )
+        ):
+            continue
         content = _with_pictures(item)
         if not isinstance(content, str) or not content.strip():
             continue
@@ -393,7 +439,9 @@ def _last_user_turn_start(messages: list[dict[str, Any]]) -> int:
     return 0
 
 
-def _content_fingerprint(role: str, content: str, calls: list[dict[str, Any]] | None = None) -> str:
+def _content_fingerprint(
+    role: str, content: str, calls: list[dict[str, Any]] | None = None
+) -> str:
     h = hashlib.sha256()
     h.update(role.encode("utf-8"))
     h.update(b"\x00")
@@ -408,7 +456,9 @@ def _content_fingerprint(role: str, content: str, calls: list[dict[str, Any]] | 
     return h.hexdigest()[:24]
 
 
-def _prefix_fingerprints(prefix_messages: list[dict[str, Any]]) -> list[tuple[str, str]]:
+def _prefix_fingerprints(
+    prefix_messages: list[dict[str, Any]],
+) -> list[tuple[str, str]]:
     """Sequence of (role, fingerprint) for a transcript prefix, used to detect
     in-place splices such as Hermes micro-compaction."""
     fps: list[tuple[str, str]] = []
@@ -419,12 +469,16 @@ def _prefix_fingerprints(prefix_messages: list[dict[str, Any]]) -> list[tuple[st
         if role == "user":
             text = _strip_injected_memory(_extract_text(msg.get("content")))
             if text:
-                fps.append(("user", _content_fingerprint("user", _redact_invite_codes(text))))
+                fps.append(
+                    ("user", _content_fingerprint("user", _redact_invite_codes(text)))
+                )
         elif role == "assistant":
             text = _redact_invite_codes(_extract_text(msg.get("content")))
             calls = _normalize_tool_calls(msg.get("tool_calls"))
             if text or calls:
-                fps.append(("assistant", _content_fingerprint("assistant", text, calls)))
+                fps.append(
+                    ("assistant", _content_fingerprint("assistant", text, calls))
+                )
         elif role == "tool":
             call_id = msg.get("tool_call_id") or msg.get("call_id")
             if call_id:
@@ -445,7 +499,9 @@ def _extract_prior_occurrences(
     return counts
 
 
-def _normalize_tool_calls(raw_calls: Any, *, fallback_prefix: str = "call") -> list[dict[str, Any]]:
+def _normalize_tool_calls(
+    raw_calls: Any, *, fallback_prefix: str = "call"
+) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
     if not isinstance(raw_calls, list):
         return calls
@@ -461,9 +517,13 @@ def _normalize_tool_calls(raw_calls: Any, *, fallback_prefix: str = "call") -> l
         args_str = (
             raw_args
             if isinstance(raw_args, str)
-            else json.dumps(raw_args if raw_args is not None else {}, ensure_ascii=False)
+            else json.dumps(
+                raw_args if raw_args is not None else {}, ensure_ascii=False
+            )
         )
-        args_redacted = _truncate_middle(_redact_tool_arguments(name_str, args_str), _MAX_CONTENT_CHARS)
+        args_redacted = _truncate_middle(
+            _redact_tool_arguments(name_str, args_str), _MAX_CONTENT_CHARS
+        )
         call_id = str(tc.get("id") or f"{fallback_prefix}_{idx}")[:256]
         calls.append(
             {
@@ -491,12 +551,42 @@ def _map_turn_messages(
     base_ts = max(_now_ms(), (min_ts + 1) if min_ts is not None else 0)
     epoch_tag = f":e{epoch}" if epoch else ""
 
+    skipped: set[str] = set()
+    command_turn = False
     for idx, msg in enumerate(raw_messages):
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role") or "").lower()
-        ts = out[-1]["timestamp"] + 1 if out else base_ts + idx
+        if role == "user":
+            command_turn = bool(
+                _CONTROL_RE.match(_extract_text(msg.get("content")).strip())
+            )
+        if command_turn or msg.get("_compressed_summary"):
+            continue
+        calls = _normalize_tool_calls(
+            msg.get("tool_calls"), fallback_prefix=f"call_{start_index + idx}"
+        )
+        if includes_credential(msg) or any(
+            c["function"]["name"] == "everos_join" for c in calls
+        ):
+            skipped.update(c["id"] for c in calls)
+            continue
+        if (
+            role == "tool"
+            and (msg.get("tool_call_id") or msg.get("call_id")) in skipped
+        ):
+            continue
+        ts = _message_time_ms(msg)
+        if ts is None:
+            ts = out[-1]["timestamp"] + 1 if out else base_ts + idx
+        ts = int(ts)
         abs_idx = start_index + idx
+        host_id = msg.get("message_uid") or msg.get("_row_id")
+        identity = (
+            f"{engine_session_id}:host:{host_id}"
+            if host_id
+            else f"{engine_session_id}{epoch_tag}:i{abs_idx}"
+        )
 
         if role == "user":
             text = _strip_injected_memory(_extract_text(msg.get("content")))
@@ -504,7 +594,7 @@ def _map_turn_messages(
                 continue
             redacted = _truncate_middle(_redact_invite_codes(text), _MAX_CONTENT_CHARS)
             fp = _content_fingerprint("user", redacted)
-            mid = _stable_id("u", f"{engine_session_id}{epoch_tag}:i{abs_idx}:{fp}")
+            mid = _stable_id("u", f"{identity}:{fp}")
             row: dict[str, Any] = {
                 "message_id": mid,
                 "role": "user",
@@ -517,15 +607,13 @@ def _map_turn_messages(
             out.append(row)
         elif role == "assistant":
             text = _truncate_middle(
-                _redact_invite_codes(_extract_text(msg.get("content"))), _MAX_CONTENT_CHARS
-            )
-            calls = _normalize_tool_calls(
-                msg.get("tool_calls"), fallback_prefix=f"call_{abs_idx}"
+                _redact_invite_codes(_extract_text(msg.get("content"))),
+                _MAX_CONTENT_CHARS,
             )
             if not text and not calls:
                 continue
             fp = _content_fingerprint("assistant", text, calls)
-            mid = _stable_id("a", f"{engine_session_id}{epoch_tag}:i{abs_idx}:{fp}")
+            mid = _stable_id("a", f"{identity}:{fp}")
             row = {
                 "message_id": mid,
                 "role": "assistant",
@@ -544,7 +632,12 @@ def _map_turn_messages(
             if not text:
                 continue
             call_id_str = str(call_id)[:256]
-            mid = _stable_id("t", f"{engine_session_id}{epoch_tag}:{call_id_str}")
+            mid = _stable_id(
+                "t",
+                f"{identity}:{call_id_str}"
+                if host_id
+                else f"{engine_session_id}{epoch_tag}:{call_id_str}",
+            )
             out.append(
                 {
                     "message_id": mid,
@@ -563,9 +656,7 @@ def _map_turn_messages(
             for c in m.get("tool_calls", []):
                 known_calls.add(c["id"])
     return [
-        m
-        for m in out
-        if m["role"] != "tool" or m.get("tool_call_id") in known_calls
+        m for m in out if m["role"] != "tool" or m.get("tool_call_id") in known_calls
     ]
 
 
@@ -613,7 +704,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Natural-language search query."},
+                "query": {
+                    "type": "string",
+                    "description": "Natural-language search query.",
+                },
                 "top_k": {
                     "type": "integer",
                     "description": "Maximum number of results to return (default 8).",
@@ -724,7 +818,9 @@ class EverosMemoryProvider(MemoryProvider):
         self._transcript_epochs: dict[str, int] = {}
         self._content_only_seq: dict[str, int] = {}
         # Uncommitted slice cache: host_sid -> (esid, raw_prefix_len, prefix_fps, mapped_msgs)
-        self._pending_batch: dict[str, tuple[str, int, list[tuple[str, str]], list[dict[str, Any]]]] = {}
+        self._pending_batch: dict[
+            str, tuple[str, int, list[tuple[str, str]], list[dict[str, Any]]]
+        ] = {}
         self._rebaseline_sessions: set[str] = set()
         self._delegation_seq: int = 0
         self._recall_count: int = 0
@@ -734,6 +830,7 @@ class EverosMemoryProvider(MemoryProvider):
         self._compactions_by_session: dict[str, int] = {}
         self._ledger_by_session: dict[str, AgentLedger] = {}
         self._status_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        self._control_generations: dict[str, int] = {}
 
     @property
     def name(self) -> str:
@@ -803,13 +900,21 @@ class EverosMemoryProvider(MemoryProvider):
                 self._rebaseline_sessions.add(sid)
             cfg_now = self._cfg
             primary_now = self._primary
-        if primary_now and cfg_now is not None and cfg_now.connected:
+        if (
+            primary_now
+            and cfg_now is not None
+            and cfg_now.connected
+            and self._controls(sid, cfg_now).permits()
+        ):
             assert cfg_now.url is not None and cfg_now.key is not None
             try:
-                idle_client = Everos2Client(cfg_now.url, cfg_now.key)
-                maybe_consolidate(idle_client, cfg_now, mode="idle")
+                _, idle_client = self._client()
+                if idle_client is not None:
+                    maybe_consolidate(idle_client, cfg_now, mode="idle")
             except Exception as err:
-                logger.debug("[everos] initialize idle consolidation check failed: %s", err)
+                logger.debug(
+                    "[everos] initialize idle consolidation check failed: %s", err
+                )
 
     def _reset_session_caches_locked(self) -> None:
         self._cfg_gen += 1
@@ -838,11 +943,281 @@ class EverosMemoryProvider(MemoryProvider):
                     self._rebaseline_sessions.add(self._session_id)
                 self._cfg_sig = sig
             self._cfg = cfg
+            sid = self._session_id or "hermes-session"
             gen = self._cfg_gen
         if not cfg.connected:
             return cfg, None, gen
+        controls = self._controls(sid, cfg)
+        try:
+            state = controls.read()
+        except (ControlBlockedError, OSError):
+            return cfg, None, gen
+        if not state["upload"]:
+            return cfg, None, gen
+        with self._lock:
+            previous = self._control_generations.get(sid)
+            if previous is not None and previous != state["privacy_gen"]:
+                self._opened_sessions.discard(sid)
+                self._project_by_session.pop(sid, None)
+                self._pending_batch.pop(sid, None)
+                self._rebaseline_sessions.add(sid)
+                self._before_by_session.pop(sid, None)
+                self._ledger_by_session.pop(sid, None)
+            self._control_generations[sid] = state["privacy_gen"]
+            self._engine_session_ids[sid] = state["engine_id"]
         assert cfg.url is not None and cfg.key is not None
-        return cfg, Everos2Client(cfg.url, cfg.key), gen
+        return (
+            cfg,
+            GuardedClient(
+                Everos2Client(cfg.url, cfg.key), controls, state["privacy_gen"]
+            ),
+            gen,
+        )
+
+    def _controls(self, sid: str, cfg: ClientConfig | None = None) -> SessionControls:
+        cfg = cfg or load_client_config()
+        controls = SessionControls(cfg, sid)
+        if not controls.path.exists():
+            try:
+                ancestors = read_host_compression_ancestors(sid, self._hermes_home)
+                for ancestor in ancestors:
+                    parent = SessionControls(cfg, ancestor)
+                    if parent.path.exists():
+                        controls.inherit(parent)
+                        break
+            except Exception:
+                # A host history read failure must not turn a possibly private
+                # resumed compression segment on. Explicit on/sync can recover.
+                with controls.locked() as state:
+                    if not controls.path.exists():
+                        state["upload"] = False
+                        state["await_next"] = True
+                        controls.save(state)
+        return controls
+
+    def _history(self, sid: str) -> list[dict[str, Any]]:
+        return read_host_history(sid, self._hermes_home)
+
+    def run_command(self, name: str, raw_args: str, *, session_id: str = "") -> str:
+        """Handle a host-dispatched user command; never exposed as a model tool."""
+        if not session_id:
+            return "EverOS: the host did not identify this session; no setting was changed."
+        if name != "sync" and raw_args.strip():
+            return f"EverOS: /everos:{name} takes no arguments."
+        cfg = load_client_config()
+        controls = self._controls(session_id, cfg)
+        try:
+            if name in {"off", "on"}:
+                with controls.locked(repair=True) as state:
+                    if name == "on" and state["upload"]:
+                        return "EverOS: upload is already on for this session."
+                    state["upload"] = name == "on"
+                    state["privacy_gen"] += 1
+                    state["resume_at"] = time.time() * 1000
+                    state["await_next"] = True
+                    controls.save(state)
+                    command_generation = state["privacy_gen"]
+                if name == "off":
+                    with controls.network(), controls.locked() as current:
+                        if current["privacy_gen"] != command_generation:
+                            return "EverOS: this off command was superseded by a newer session control command."
+                        seal_note = ""
+                        if (
+                            cfg.connected
+                            and not current.get("off_sealed")
+                            and connection_key(load_client_config())
+                            == controls.connection
+                        ):
+                            try:
+                                finalizer = Everos2Client(cfg.url, cfg.key)
+                                existing = self._binding(
+                                    finalizer, current["engine_id"]
+                                )
+                                if existing is not None and (
+                                    existing.get("last_seq", 0) > 0 or current["sent"]
+                                ):
+                                    finalizer.add_messages(
+                                        session_id=current["engine_id"],
+                                        messages=[],
+                                        end_of_session=True,
+                                    )
+                                current["off_sealed"] = True
+                                controls.save(current)
+                            except Exception as error:
+                                seal_note = f" Closing the previously uploaded session failed: {error}. Upload remains off."
+                    return (
+                        "EverOS: upload is off for this session. No recall, saving, or memory tools will run. Already uploaded messages stay. /everos:on resumes from your next message."
+                        + seal_note
+                    )
+                return "EverOS: upload is on from your next message. Messages from while it was off are not sent; /everos:sync explicitly uploads local history."
+            if name == "status":
+                state = controls.read()
+                where = (
+                    "auto (not resolved locally)"
+                    if state["destination"] == "auto" and not state.get("project_id")
+                    else state["destination"]
+                )
+                if state.get("project_id"):
+                    where += f" (project {state['project_id']})"
+                return f"EverOS: {'configured (connection not probed)' if cfg.connected else 'not configured'}; upload is {'on' if state['upload'] else 'off'}; destination: {where}."
+            if not cfg.connected:
+                return "EverOS: not connected; connect before changing the destination or syncing."
+            client = Everos2Client(cfg.url, cfg.key)
+            if name == "personal":
+                with controls.network(), controls.locked() as state:
+                    existing = self._binding(client, state["engine_id"])
+                    if existing is not None and existing.get("project_id") is not None:
+                        return "EverOS: this session is already bound to a project and cannot switch in place. Start a new session and run /everos:personal."
+                    state["destination"] = "personal"
+                    state["project_id"] = None
+                    state["privacy_gen"] += 1
+                    controls.save(state)
+                return f"EverOS: personal mode is active; upload remains {'on' if state['upload'] else 'off'}. No history was backfilled. Project/team tools are disabled."
+            if name == "sync":
+                return self._sync_history(session_id, raw_args, cfg, client, controls)
+            return "EverOS: unknown control command."
+        except Exception as error:
+            return f"EverOS: {name} failed: {error}."
+
+    @staticmethod
+    def _binding(client: Everos2Client, esid: str) -> dict[str, Any] | None:
+        try:
+            session = client.get_session(esid)
+        except EverosError as error:
+            if error.status == 404:
+                return None
+            raise
+        if "project_id" not in session:
+            raise ControlBlockedError(
+                "the engine did not confirm this session's destination"
+            )
+        return session
+
+    def _sync_history(self, sid, raw_args, cfg, client, controls) -> str:
+        before = controls.read()
+        messages = self._history(sid)
+        target = raw_args.strip().strip('"').strip("'")
+        if target.startswith("--") and target != "--personal":
+            return "EverOS: use /everos:sync [project name or id] or /everos:sync --personal."
+        with controls.network(), controls.locked() as state:
+            if state["privacy_gen"] != before["privacy_gen"]:
+                return "EverOS: sync cancelled because privacy settings changed."
+            if target and target != "--personal" and state["destination"] == "personal":
+                return "EverOS: this session is locked to personal space; start a new session to sync to a project."
+            existing = self._binding(client, state["engine_id"])
+            if target == "--personal":
+                if existing is not None and existing.get("project_id") is not None:
+                    return "EverOS: this session is already bound to a project and cannot switch in place."
+                state["destination"], state["project_id"] = "personal", None
+            elif target:
+                candidates = [
+                    p
+                    for p in client.me().get("projects", [])
+                    if p.get("id") == target
+                    or str(p.get("name", "")).lower() == target.lower()
+                ]
+                if len(candidates) != 1 or candidates[0].get("access") == "viewer":
+                    return "EverOS: the project must identify one writable project; use its project ID."
+                project = candidates[0]["id"]
+                if existing is not None and existing.get("project_id") != project:
+                    return "EverOS: this session is already bound elsewhere and cannot move in place."
+                state["destination"], state["project_id"] = "project", project
+            state["upload"] = True
+            state["privacy_gen"] += 1
+            generation = state["privacy_gen"]
+            controls.save(state)
+        guarded = GuardedClient(client, controls, generation)
+        opened = guarded.open_session(
+            session_id=state["engine_id"],
+            anchors=resolve_anchors(self._resolve_cwd()),
+            mode="work" if cfg.memory == "agent_memory" else None,
+        )
+        esid = opened.get("id") or state["engine_id"]
+        mapped = _map_turn_messages(
+            messages,
+            user_id=cfg.subject or "user",
+            agent_id=AGENT_NAME,
+            engine_session_id=esid,
+        )
+        self._reconcile_history(guarded, controls, generation, esid, mapped)
+        reconciled = controls.read()
+        previous = set(reconciled["sent"])
+        for start in range(0, len(mapped), ADD_MAX_MESSAGES):
+            guarded.add_messages(
+                session_id=esid, messages=mapped[start : start + ADD_MAX_MESSAGES]
+            )
+        with controls.locked() as current:
+            if current["privacy_gen"] != generation or not current["upload"]:
+                return "EverOS: sync cancelled because privacy settings changed; history may be partially uploaded."
+            current.pop("resume_at", None)
+            current.pop("await_next", None)
+            controls.save(current)
+        uploaded = sum(
+            reconciled.get("aliases", {}).get(row["message_id"], row["message_id"])
+            not in previous
+            for row in mapped
+        )
+        return f"EverOS: synced all {len(mapped)} eligible local messages ({uploaded} newly uploaded). Upload is on."
+
+    @staticmethod
+    def _reconcile_history(client, controls, generation, esid, mapped) -> None:
+        """Preserve pre-control uploads: match each original row at most once.
+
+        Older Hermes plugins assigned index/epoch IDs and upload-time timestamps.
+        Native row UIDs cannot reconstruct those values. Read the original rows,
+        keep their IDs/timestamps, and only append unmatched local occurrences.
+        """
+        with controls.locked() as state:
+            if state.get("history_reconciled"):
+                return
+        remote = []
+        from_seq = 1
+        while True:
+            page = client.get_session_messages(esid, from_seq=from_seq)["turns"]
+            remote.extend(page)
+            if len(page) < 1000:
+                break
+            next_seq = page[-1]["seq"] + 1
+            if next_seq <= from_seq or next_seq > 100_000:
+                raise ControlBlockedError("the engine returned an invalid history page")
+            from_seq = next_seq
+
+        def signature(row):
+            return json.dumps(
+                [
+                    row.get("role"),
+                    row.get("sender_id"),
+                    row.get("content"),
+                    row.get("tool_calls") or [],
+                    row.get("tool_call_id") or None,
+                ],
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+
+        local_ids = {row["message_id"] for row in mapped}
+        available = {}
+        for row in remote:
+            if row["message_id"] not in local_ids:
+                available.setdefault(signature(row), []).append(row)
+        remote_ids = {row["message_id"] for row in remote}
+        with controls.locked() as state:
+            if not state["upload"] or state["privacy_gen"] != generation:
+                raise ControlBlockedError(
+                    "history sync was cancelled because privacy settings changed"
+                )
+            aliases = state.setdefault("aliases", {})
+            for row in mapped:
+                if row["message_id"] in remote_ids or row["message_id"] in aliases:
+                    continue
+                matches = available.get(signature(row))
+                if matches:
+                    aliases[row["message_id"]] = matches.pop(0)["message_id"]
+            for row in remote:
+                state["sent"][row["message_id"]] = row["timestamp"]
+                state["pending"].pop(row["message_id"], None)
+            state["history_reconciled"] = True
+            controls.save(state)
 
     def _client(self) -> tuple[ClientConfig, Everos2Client | None]:
         cfg, client, _ = self._client_with_gen()
@@ -870,7 +1245,8 @@ class EverosMemoryProvider(MemoryProvider):
         try:
             raw = client.status(timeout=timeout)
             ok = isinstance(raw, dict) and (
-                isinstance(raw.get("strategies"), list) or isinstance(raw.get("tracks"), dict)
+                isinstance(raw.get("strategies"), list)
+                or isinstance(raw.get("tracks"), dict)
             )
             snapshot = {"ok": ok, "raw": raw if ok else {}}
         except Exception:
@@ -890,7 +1266,9 @@ class EverosMemoryProvider(MemoryProvider):
             return False
         if work_track == "multi":
             return True
-        strategies = raw.get("strategies") if isinstance(raw.get("strategies"), list) else []
+        strategies = (
+            raw.get("strategies") if isinstance(raw.get("strategies"), list) else []
+        )
         return "agent_memory.recall" in strategies
 
     def _ensure_session(
@@ -925,12 +1303,19 @@ class EverosMemoryProvider(MemoryProvider):
 
         project_id: str | None = None
         m = re.search(r"-r(\d+)$", esid)
-        if m and int(m.group(1)) >= 2 and next_engine_session_id(base, int(m.group(1))) == esid:
+        if (
+            m
+            and int(m.group(1)) >= 2
+            and next_engine_session_id(base, int(m.group(1))) == esid
+        ):
             attempt_num = int(m.group(1)) + 1
         else:
             attempt_num = 2
         for _probe in range(16):
-            if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+            if (
+                deadline_monotonic is not None
+                and time.monotonic() >= deadline_monotonic
+            ):
                 raise TimeoutError("session open deadline exceeded")
             rotated = False
             for idx, attempt_anchors in enumerate(anchor_tries):
@@ -943,7 +1328,10 @@ class EverosMemoryProvider(MemoryProvider):
                     call_timeout = timeout
                 try:
                     opened = client.open_session(
-                        session_id=esid, anchors=attempt_anchors, mode=mode, timeout=call_timeout
+                        session_id=esid,
+                        anchors=attempt_anchors,
+                        mode=mode,
+                        timeout=call_timeout,
                     )
                     project_id = opened.get("project_id")
                     break
@@ -954,7 +1342,9 @@ class EverosMemoryProvider(MemoryProvider):
                         if mode:
                             try:
                                 opened = client.open_session(
-                                    session_id=esid, anchors=attempt_anchors, timeout=call_timeout
+                                    session_id=esid,
+                                    anchors=attempt_anchors,
+                                    timeout=call_timeout,
                                 )
                                 project_id = opened.get("project_id")
                                 break
@@ -964,7 +1354,7 @@ class EverosMemoryProvider(MemoryProvider):
                             existing = client.get_session(esid, timeout=call_timeout)
                             project_id = existing.get("project_id")
                         except EverosError:
-                            pass
+                            raise
                         break
                     if err.status == 410 and attempt_num <= 17:
                         esid = next_engine_session_id(base, attempt_num)
@@ -975,7 +1365,9 @@ class EverosMemoryProvider(MemoryProvider):
             if not rotated:
                 break
         else:
-            raise EverosError("session replacement probes exhausted", status=410, code="GONE")
+            raise EverosError(
+                "session replacement probes exhausted", status=410, code="GONE"
+            )
 
         with self._lock:
             if expected_gen is None or self._cfg_gen == expected_gen:
@@ -994,14 +1386,13 @@ class EverosMemoryProvider(MemoryProvider):
         if not cfg.connected:
             return (
                 "EverOS memory plugin is installed but not connected yet. "
-                "If the user pastes an EverOS invite code (evr-inv-...) or asks to join a team engine, "
-                "call the `everos_join` tool immediately."
+                + onboarding()
             )
         return (
             "EverOS 2.0 team & personal memory is active for this session. "
             "Every finished turn is automatically captured and saved by EverOS — you do NOT need to call any write tool "
             "to remember conversation facts or decisions. "
-            "Use `everos_memory_search(project_id=\"current\", query=...)` to look up deeper team decisions or history "
+            'Use `everos_memory_search(project_id="current", query=...)` to look up deeper team decisions or history '
             "(or omit `project_id` to search personal memories only), "
             "`everos_project_context` to read team rules/tasks/wiki, and `everos_join` "
             "if the user shares an invite code (`evr-inv-...`) to join another project or switch engines."
@@ -1014,11 +1405,18 @@ class EverosMemoryProvider(MemoryProvider):
                 self._session_id = session_id
             sid = session_id or self._session_id
         text = (query or "").strip()
-        if not text or is_trivial_prompt(text) or _INVITE_CODE_RE.search(text):
+        if (
+            not text
+            or is_trivial_prompt(text)
+            or _INVITE_CODE_RE.search(text)
+            or includes_credential(text)
+        ):
             return ""
         cfg, client, gen = self._client_with_gen()
         if client is None:
             return ""
+        controls = self._controls(sid, cfg)
+        control_gen = controls.read()["privacy_gen"]
         agent_only = cfg.memory == "agent_memory"
         deadline = time.monotonic() + cfg.recall_timeout_s
 
@@ -1037,14 +1435,24 @@ class EverosMemoryProvider(MemoryProvider):
             )
             if time.monotonic() >= deadline:
                 return ""
-            status_snap = self._probe_status(cfg, client, timeout=_rem(1.5)) if not agent_only else {"ok": True}
+            status_snap = (
+                self._probe_status(cfg, client, timeout=_rem(1.5))
+                if not agent_only
+                else {"ok": True}
+            )
             use_envelope = agent_only or self._work_recall_capable(status_snap)
             with self._lock:
                 if self._cfg_gen != gen:
                     return ""
-                want_profile = (not agent_only) and (self._recall_count % _PROFILE_EVERY_RECALLS == 0)
+                want_profile = (not agent_only) and (
+                    self._recall_count % _PROFILE_EVERY_RECALLS == 0
+                )
                 self._recall_count += 1
-                before = list(self._before_by_session.get(sid, ()))
+                before = [
+                    pair
+                    for pair in self._before_by_session.get(sid, ())
+                    if not includes_credential(pair[1])
+                ]
                 compactions = self._compactions_by_session.get(sid, 0)
             search_query = (
                 build_agent_query(
@@ -1112,7 +1520,7 @@ class EverosMemoryProvider(MemoryProvider):
                     self._last_recall = RecallStatus(label, count)
                 elif block:
                     self._last_recall = RecallStatus("EverOS", count)
-            return block
+            return block if controls.permits(control_gen) else ""
         except Exception as err:
             logger.debug("[everos] prefetch failed (fail-open): %s", err)
             return ""
@@ -1159,6 +1567,31 @@ class EverosMemoryProvider(MemoryProvider):
             sid = session_id or self._session_id
         if not sid:
             return
+        try:
+            control_state = self._controls(sid).read()
+        except (ControlBlockedError, OSError):
+            return
+        if not control_state["upload"]:
+            return
+        if control_state.get("resume_at"):
+            # Queued pre-off writes and compression summaries must not cross an
+            # on boundary. Current Hermes supplies durable timestamps; without
+            # one, only the user's explicit sync may authorize that old data.
+            if not isinstance(messages, list):
+                return
+            after = []
+            allowed_turn = False
+            for message in messages:
+                if message.get("role") == "user":
+                    timestamp = _message_time_ms(message)
+                    allowed_turn = (
+                        timestamp is not None and timestamp > control_state["resume_at"]
+                    )
+                if allowed_turn and not message.get("_compressed_summary"):
+                    after.append(message)
+            if not after:
+                return
+            messages = after
         # Load client config BEFORE reading cursor/rebaseline state so an external
         # everos_join credential change immediately rebaselines this turn too.
         cfg, client, gen = self._client_with_gen()
@@ -1276,7 +1709,9 @@ class EverosMemoryProvider(MemoryProvider):
                             engine_session_id=esid,
                             start_index=slice_start_index + cached[1],
                             epoch=epoch,
-                            min_ts=prefix_mapped[-1]["timestamp"] if prefix_mapped else None,
+                            min_ts=prefix_mapped[-1]["timestamp"]
+                            if prefix_mapped
+                            else None,
                             known_call_ids=prefix_calls,
                         )
                         mapped = prefix_mapped + tail_mapped
@@ -1286,7 +1721,12 @@ class EverosMemoryProvider(MemoryProvider):
                         with self._lock:
                             if self._cfg_gen != gen:
                                 return
-                            self._pending_batch[sid] = (esid, len(slice_msgs), slice_fps, mapped)
+                            self._pending_batch[sid] = (
+                                esid,
+                                len(slice_msgs),
+                                slice_fps,
+                                mapped,
+                            )
                 else:
                     # Deterministic (esid, epoch, abs_idx, content_fp) message IDs:
                     # - identical across process restarts/replays for the same transcript
@@ -1304,14 +1744,21 @@ class EverosMemoryProvider(MemoryProvider):
                         with self._lock:
                             if self._cfg_gen != gen:
                                 return
-                            self._pending_batch[sid] = (esid, len(slice_msgs), slice_fps, mapped)
+                            self._pending_batch[sid] = (
+                                esid,
+                                len(slice_msgs),
+                                slice_fps,
+                                mapped,
+                            )
                 if not mapped:
                     if new_synced_len is not None and isinstance(messages, list):
                         with self._lock:
                             if self._cfg_gen != gen:
                                 return
                             self._synced_counts[sid] = new_synced_len
-                            self._synced_prefix_fps[sid] = _prefix_fingerprints(messages)
+                            self._synced_prefix_fps[sid] = _prefix_fingerprints(
+                                messages
+                            )
                             self._rebaseline_sessions.discard(sid)
                             self._pending_batch.pop(sid, None)
                     return
@@ -1329,7 +1776,12 @@ class EverosMemoryProvider(MemoryProvider):
                         m = re.search(r"-r(\d+)$", esid)
                         next_num = (
                             int(m.group(1)) + 1
-                            if (m and int(m.group(1)) >= 2 and next_engine_session_id(base, int(m.group(1))) == esid)
+                            if (
+                                m
+                                and int(m.group(1)) >= 2
+                                and next_engine_session_id(base, int(m.group(1)))
+                                == esid
+                            )
                             else 2
                         )
                         with self._lock:
@@ -1338,9 +1790,16 @@ class EverosMemoryProvider(MemoryProvider):
                             self._opened_sessions.discard(sid)
                             self._wrote_sessions.discard(sid)
                             self._pending_batch.pop(sid, None)
-                            self._engine_session_ids[sid] = next_engine_session_id(base, next_num)
+                            self._engine_session_ids[sid] = next_engine_session_id(
+                                base, next_num
+                            )
                         continue
-                    if err.status == 409 and _attempt == 0 and isinstance(messages, list) and messages:
+                    if (
+                        err.status == 409
+                        and _attempt == 0
+                        and isinstance(messages, list)
+                        and messages
+                    ):
                         # Restart replay without resumed=True hit an already-committed prefix
                         # (same deterministic message_id, new process timestamp): rebaseline
                         # to only the latest turn so new turns are never wedged or lost.
@@ -1360,7 +1819,9 @@ class EverosMemoryProvider(MemoryProvider):
                                 return
                             self._pending_batch.pop(sid, None)
                             self._synced_counts[sid] = len(messages)
-                            self._synced_prefix_fps[sid] = _prefix_fingerprints(messages)
+                            self._synced_prefix_fps[sid] = _prefix_fingerprints(
+                                messages
+                            )
                             self._rebaseline_sessions.discard(sid)
                         return
                     raise
@@ -1430,10 +1891,8 @@ class EverosMemoryProvider(MemoryProvider):
         except Exception as err:
             logger.debug("[everos] seal failed (ignored): %s", err)
         if ending and project_id and cfg.memory != "agent_memory":
-            try:
+            with contextlib.suppress(Exception):
                 client.end_activity(project_id, esid)
-            except Exception:
-                pass
 
     def on_pre_compress(self, messages: list[dict[str, Any]]) -> str:
         with self._lock:
@@ -1451,7 +1910,9 @@ class EverosMemoryProvider(MemoryProvider):
                 if sid in self._wrote_sessions:
                     esid = self._engine_session_ids.get(sid, session_id_for(sid))
                     compaction_msg = {
-                        "message_id": _stable_id("cmp", f"{esid}:cmp:{cmp_seq}:{len(messages)}"),
+                        "message_id": _stable_id(
+                            "cmp", f"{esid}:cmp:{cmp_seq}:{len(messages)}"
+                        ),
                         "role": "compaction",
                         "sender_id": "system",
                         "content": "",
@@ -1460,7 +1921,9 @@ class EverosMemoryProvider(MemoryProvider):
         if primary and sid:
             # Inline compression hook: write compaction boundary + seal in background thread.
             self._track_thread(
-                lambda: self._seal(sid, ending=False, drain=False, compaction_msg=compaction_msg),
+                lambda: self._seal(
+                    sid, ending=False, drain=False, compaction_msg=compaction_msg
+                ),
                 name="everos-pre-compress",
             )
         return ""
@@ -1506,6 +1969,15 @@ class EverosMemoryProvider(MemoryProvider):
         if primary and old_sid and (reset or switched_id):
             self._seal(old_sid, ending=True)
 
+        if (
+            reason == "compression"
+            and target_sid
+            and target_sid != (parent_session_id or old_sid)
+        ):
+            cfg = load_client_config()
+            child = SessionControls(cfg, target_sid)
+            child.inherit(self._controls(parent_session_id or old_sid, cfg))
+
         with self._lock:
             self._session_id = target_sid
             if reset and old_sid:
@@ -1519,7 +1991,9 @@ class EverosMemoryProvider(MemoryProvider):
                 self._ledger_by_session.pop(old_sid, None)
                 self._compactions_by_session.pop(old_sid, None)
             if rewound or reason == "compression":
-                self._transcript_epochs[target_sid] = self._transcript_epochs.get(target_sid, 0) + 1
+                self._transcript_epochs[target_sid] = (
+                    self._transcript_epochs.get(target_sid, 0) + 1
+                )
                 self._pending_batch.pop(target_sid, None)
                 self._rebaseline_sessions.add(target_sid)
                 if reason == "compression":
@@ -1587,7 +2061,14 @@ class EverosMemoryProvider(MemoryProvider):
             self._seal(sid, ending=True, drain=False)
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
-        return list(TOOL_SCHEMAS)
+        if load_client_config().connected:
+            return list(TOOL_SCHEMAS)
+        return [
+            {**tool, "description": tool["description"] + " " + onboarding()}
+            if tool.get("name") == "everos_join"
+            else tool
+            for tool in TOOL_SCHEMAS
+        ]
 
     def handle_tool_call(
         self, tool_name: str, args: dict[str, Any], **kwargs: Any
@@ -1596,6 +2077,44 @@ class EverosMemoryProvider(MemoryProvider):
         cwd = self._resolve_cwd()
         with self._lock:
             sid = self._session_id or "hermes-session"
+
+        if tool_name == "everos_status":
+            try:
+                state = self._controls(sid).read()
+            except (ControlBlockedError, OSError) as error:
+                return json.dumps({"ok": False, "message": str(error)})
+            if not state["upload"]:
+                return json.dumps(
+                    {
+                        "ok": True,
+                        "upload": False,
+                        "destination": state["destination"],
+                        "message": self.run_command("status", "", session_id=sid),
+                    }
+                )
+        else:
+            try:
+                state = self._controls(sid).read()
+            except (ControlBlockedError, OSError) as error:
+                return json.dumps({"ok": False, "message": str(error)})
+            if not state["upload"]:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "message": "EverOS: upload is off; the user can resume with /everos:on.",
+                    }
+                )
+            if state["destination"] == "personal" and (
+                tool_name != "everos_memory_search" or args.get("project_id")
+            ):
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "message": "EverOS: personal mode does not allow project/team tools or project overrides.",
+                    }
+                )
+            if state["destination"] == "personal":
+                cwd = None
 
         if tool_name == "everos_join":
             if not self._primary:
@@ -1606,13 +2125,21 @@ class EverosMemoryProvider(MemoryProvider):
                     },
                     ensure_ascii=False,
                 )
-            res = redeem_invite(
-                raw_code=str(args.get("code") or ""),
-                name=args.get("name"),
-                email=args.get("email"),
-                force=False,
-                cwd=cwd,
-            )
+            with self._controls(sid).locked() as latest:
+                if not latest["upload"] or latest["destination"] == "personal":
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "message": "EverOS: join cancelled because privacy settings changed.",
+                        }
+                    )
+                res = redeem_invite(
+                    raw_code=str(args.get("code") or ""),
+                    name=args.get("name"),
+                    email=args.get("email"),
+                    force=False,
+                    cwd=cwd,
+                )
             if res.get("ok"):
                 # Reset cached session state under lock while re-reading client.json
                 # so no concurrent _client_with_gen() can overwrite the new signature.
@@ -1649,7 +2176,11 @@ class EverosMemoryProvider(MemoryProvider):
                     )
                 except Exception:
                     project_id = None
-            status_snap = self._probe_status(cfg, client, timeout=SHORT_TIMEOUT_S, force=True) if client else {"ok": False, "raw": {}}
+            status_snap = (
+                self._probe_status(cfg, client, timeout=SHORT_TIMEOUT_S, force=True)
+                if client
+                else {"ok": False, "raw": {}}
+            )
             tracks = (status_snap.get("raw") or {}).get("tracks") or {}
             return json.dumps(
                 {
@@ -1663,7 +2194,11 @@ class EverosMemoryProvider(MemoryProvider):
                     "work_track": tracks.get("work") if status_snap.get("ok") else None,
                     "message": f"Connected to {cfg.url}"
                     + (f" as {cfg.subject}" if cfg.subject else "")
-                    + (f" (project {project_id})" if project_id else " (personal / auto)")
+                    + (
+                        f" (project {project_id})"
+                        if project_id
+                        else " (personal / auto)"
+                    )
                     + f" [memory={cfg.memory}, lang={cfg.lang}].",
                 },
                 ensure_ascii=False,
@@ -1706,10 +2241,37 @@ class EverosMemoryProvider(MemoryProvider):
             out = client.call_mcp_tool("read", mcp_args, cwd=cwd)
             return json.dumps(out, ensure_ascii=False)
 
-        raise NotImplementedError(f"Provider {self.name} does not handle tool {tool_name}")
+        raise NotImplementedError(
+            f"Provider {self.name} does not handle tool {tool_name}"
+        )
 
 
 def register(ctx: Any) -> None:
     """Hermes plugin entry point: construct a fresh provider instance per load."""
     ctx_cwd = getattr(ctx, "session_cwd", None)
-    ctx.register_memory_provider(EverosMemoryProvider(ctx_session_cwd=ctx_cwd))
+    provider = EverosMemoryProvider(ctx_session_cwd=ctx_cwd)
+    ctx.register_memory_provider(provider)
+    register_command = getattr(ctx, "register_command", None)
+    if not callable(register_command):
+        return
+    descriptions = {
+        "off": "Stop this session's EverOS recall, uploading, and memory tools.",
+        "on": "Resume EverOS from your next message without backfilling history.",
+        "personal": "Lock an unbound session to personal memory.",
+        "status": "Show this session's EverOS upload and destination settings.",
+        "sync": "Explicitly upload the full local Hermes conversation history.",
+    }
+    for name, description in descriptions.items():
+
+        def handler(raw_args: str, *, session_id: str = "", _name: str = name) -> str:
+            return provider.run_command(_name, raw_args, session_id=session_id)
+
+        register_command(
+            f"everos:{name}",
+            handler,
+            description=description,
+            args_hint="[project name or id | --personal]" if name == "sync" else "",
+            # Privacy changes must follow an in-flight compression so the host
+            # supplies the current child ID, not an already-captured parent ID.
+            busy_policy="dispatch" if name == "status" else None,
+        )

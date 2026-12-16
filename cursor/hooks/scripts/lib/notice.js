@@ -1,3 +1,4 @@
+import { onboarding } from "./connection.js";
 import { statusLine } from "./commands.js";
 import { isConnected, isLoopback } from "./config.js";
 import { maybeConsolidate } from "./consolidate.js";
@@ -22,12 +23,22 @@ export function teamRules(project, sessionId, dataDir, { nativeOnly = false } = 
     String(project?.name ?? project?.id ?? "").replace(/[\r\n\t]+/g, " ").replace(/[<>"]/g, "").trim(),
   );
   const sid = engineSessionIdFor(dataDir, sessionId);
+  const id = project?.id;
+  const search = nativeOnly ? "everos_memory_search" : "memory_search";
+  const scope = typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id)
+    ? `Use project_id="${id}" for this session's team tools that accept it, including reads and writes. A manual binding takes precedence over the directory.`
+    : "Confirm the actual project ID before using team tools.";
+  const guidance = [
+    `- Skip memory for self-contained questions, translation of supplied text or general knowledge. For personal history or preferences use ${search}(query=...) only, even in a repository.`,
+    `- For team decisions, rules, incidents, handoffs or project documents, use the topic routing in <everos_project_overview> first. ${scope} If unavailable or ambiguous, do not switch teams.`,
+  ];
   if (nativeOnly) {
     return [
       "<everos_team_rules>",
       `This session works in the EverOS project "${name}", which teammates and their agents share. Its EverOS session id is ${sid}.`,
       "- Before starting on something, read what recall brings under \"Team tasks\" and <everos_live_work>: if a teammate is working on the same thing now, tell the user who and ask before going on.",
-      "- When <everos_project_overview> is injected below, use its topic-page routing table first; open pages with everos_read(ref=\"wiki:<path>\") (e.g. wiki:index.md, wiki:decisions.md, wiki:rules.md, wiki:pitfalls.md, wiki:architecture.md), inspect an entity bundle with everos_read(ref=\"entity:<name>\") or source passages with everos_read(ref=\"source:<id>\") / everos_read(ref=\"chunk:<id>\"), search team & personal memory with everos_memory_search(project_id=\"current\", query=...), or refresh the project overview with everos_project_context(). Verify claims in live code.",
+      ...guidance,
+      '- Use everos_read for wiki:<path>, entity:<name>, source:<id> or chunk:<id>, everos_memory_search for team evidence, or everos_project_context for the overview. Verify claims in live code.',
       "</everos_team_rules>",
     ].join("\n");
   }
@@ -37,7 +48,8 @@ export function teamRules(project, sessionId, dataDir, { nativeOnly = false } = 
     "- Before starting on something, read what recall brings under \"Team tasks\" and <everos_live_work>: if a teammate is working on the same thing now, tell the user who and ask before going on.",
     `- Work the user asks for that changes something (code, configuration, a document kept in the repository, data) is a task, and goes on the board before you start it; a question, an explanation, research or a review that changes nothing is not, and gets no task. If a task under "Team tasks" is it, take it: the task_update tool with {id, status: "in_progress", session: "${sid}"}. If none is, create it with the task_create tool (titled by the matter, in the user's language) and take the task it returns the same way. The team sees this session on it; nothing is locked.`,
     "- Stopping half-way: task_handoff with where it stands. Done: task_deliver; a person closes the task.",
-    "- When <everos_project_overview> is injected below, use its topic-page routing table first; open pages with read(ref=\"wiki:<path>\") (e.g. wiki:index.md, wiki:decisions.md, wiki:rules.md, wiki:pitfalls.md, wiki:architecture.md), inspect an entity bundle with read(ref=\"entity:<name>\"), search team & personal memory with memory_search(project_id=\"current\", query=...), check a settled value with current(entity, attr), or inspect tasks/disputes/inbox with board(). Verify claims in live code.",
+    ...guidance,
+    '- For team search use memory_search with track="work", top_k=5 and add types=["chunk"] when asked for original text or quotes. Otherwise omit types. Use read for wiki:<path>, entity:<name> or chunk:<id>, current(entity, attr) for settled values and board only for tasks, disputes or inbox work. Check task IDs against the intended board before changes. Verify claims in live code.',
     "</everos_team_rules>",
   ].join("\n");
 }
@@ -66,7 +78,7 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
   if (!isConnected(config)) {
     return warnOnce(
       `EverOS: not connected — no engine address and key in ${config.clientConfig}. ` +
-        `Paste your invite code (evr-inv-...) so the agent calls everos_join, or connect from the EverOS desktop app. Memory is off.`,
+        `${onboarding(config)} Memory is off.`,
     );
   }
   ensureConnectionScope(config.dataDir, sessionId, config);

@@ -1,3 +1,4 @@
+import { isSetupMessage } from "./credentials.js";
 import crypto from "node:crypto";
 import { parseCommand } from "./commands.js";
 import { MESSAGE_ID_MAX_LEN, TOOL_RESULT_MAX_CHARS } from "./constants.js";
@@ -103,8 +104,16 @@ export function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "
   if (anchorTs === undefined) anchorTs = Date.now();
 
   let seq = 0;
+  const skipped = new Set();
   for (const m of items) {
     if (!m || typeof m !== "object") continue;
+    if (isSetupMessage(m)) {
+      for (const list of [m.content, m.tool_calls, m.toolCalls]) {
+        if (Array.isArray(list)) for (const call of list) if (call?.id) skipped.add(call.id);
+      }
+      continue;
+    }
+    if (skipped.has(m.toolCallId ?? m.tool_call_id)) continue;
     const role = String(m.role ?? "").toLowerCase();
     const parsedTs = parseTimestampMs(m.ts);
     const rawTs = parsedTs !== undefined ? parsedTs : anchorTs + seq;

@@ -13,6 +13,26 @@ const historyBySession = new Map();
 const lastTurnSigBySession = new Map();
 const turnSeqBySession = new Map();
 
+/** Replace the live cache with Pi's complete current branch, including off periods. */
+export function replaceHostBranch(sessionId, entries, aliases = new Map()) {
+  if (!Array.isArray(entries)) throw new Error("Pi session history is unavailable");
+  const rows = entries.map((entry, entryIndex) => {
+    const ts = parseTimestampMs(entry.message?.timestamp ?? entry.timestamp);
+    if (!entry.id || ts === undefined) throw new Error("Pi history has no stable entry identity or timestamp");
+    if (entry.type === "message") {
+      const message = entry.message;
+      const original = aliases.get(entry.id);
+      return { ...message, id: original?.message_id ?? entry.id, ts, entryIndex,
+        ...(original ? { uploadTimestamp: original.timestamp } : {}),
+        turnId: message.role === "user" ? entry.id : undefined };
+    }
+    if (entry.type === "compaction") return { role: "compaction", id: entry.id, ts, entryIndex, summary: entry.summary ?? "" };
+    return { role: "ignored", id: entry.id, ts, entryIndex };
+  });
+  historyBySession.set(sessionId, rows);
+  return rows;
+}
+
 function canonicalize(value) {
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(canonicalize);
@@ -105,11 +125,13 @@ export function clearSessionHistory(sessionId) {
 export async function scanCompactions(sessionKey) {
   if (!sessionKey) return emptyScan();
   const list = historyBySession.get(sessionKey) ?? [];
-  return buildScanFromRaw(list, {
+  const scan = buildScanFromRaw(list, {
     fileId: `mem:pi:${sessionKey}`,
     turnKey: "pi-sync",
     agentId: "pi",
   });
+  scan.uploadTimestamps = new Map(list.filter((row) => row.uploadTimestamp !== undefined).map((row) => [row.entryIndex, row.uploadTimestamp]));
+  return scan;
 }
 
 export async function scanCompactionsIncremental(sessionKey) {
@@ -118,11 +140,16 @@ export async function scanCompactionsIncremental(sessionKey) {
 }
 
 export function scanToTaggedMessages(scan, opts = {}) {
-  return genericScanToTagged(scan, { agentId: "pi", ...opts });
+  return preserveUploadTimestamps(scan, genericScanToTagged(scan, { agentId: "pi", ...opts }));
 }
 
 export function turnToTaggedMessages(scan, turnId, opts = {}) {
-  return genericTurnToTagged(scan, turnId, { agentId: "pi", ...opts });
+  return preserveUploadTimestamps(scan, genericTurnToTagged(scan, turnId, { agentId: "pi", ...opts }));
+}
+
+function preserveUploadTimestamps(scan, tagged) {
+  return tagged.map((row) => scan.uploadTimestamps?.has(row.entryIndex)
+    ? { ...row, message: { ...row.message, timestamp: scan.uploadTimestamps.get(row.entryIndex) } } : row);
 }
 
 export async function transcriptFloor(sessionKey) {
