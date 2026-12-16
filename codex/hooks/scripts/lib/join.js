@@ -68,10 +68,71 @@ export function deviceName() {
   return os.hostname().split(".")[0] || "this-machine";
 }
 
-export function gitUserName(cwd) {
+export function existingAbsDir(candidate) {
+  if (typeof candidate !== "string") return null;
+  const trimmed = candidate.trim();
+  if (!trimmed || !path.isAbsolute(trimmed)) return null;
   try {
-    const out = execFileSync("git", ["config", "user.name"], {
-      cwd: cwd || process.cwd(),
+    return fs.statSync(trimmed).isDirectory() ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isInsideDir(parentDir, childDir) {
+  const parent = existingAbsDir(parentDir);
+  const child = existingAbsDir(childDir);
+  if (!parent || !child) return false;
+  let realParent = parent;
+  let realChild = child;
+  try {
+    realParent = fs.realpathSync(parent);
+    realChild = fs.realpathSync(child);
+  } catch {
+    // Fall back to lexical comparison if realpath fails.
+  }
+  const rel = path.relative(realParent, realChild);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * For an allowed `everos_join` PreToolUse call, return a shallow copy of the
+ * tool arguments with `cwd` populated from the session's workspace directory
+ * when `cwd` is absent and at least one of `name` / `email` still needs git
+ * lookup. Returns null when no rewrite is needed or `rawCwd` is unusable.
+ */
+export function joinUpdatedInput(toolName, rawArgs, rawCwd, pluginRoot = null) {
+  if (toolName !== "everos_join") return null;
+  const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs : {};
+  if (typeof args.cwd === "string" && args.cwd.trim()) return null;
+  const hasName = typeof args.name === "string" && args.name.trim() !== "";
+  const hasEmail = typeof args.email === "string" && args.email.trim() !== "";
+  if (hasName && hasEmail) return null;
+  const validCwd = existingAbsDir(rawCwd);
+  if (!validCwd) return null;
+  if (pluginRoot && isInsideDir(pluginRoot, validCwd)) return null;
+  return { ...args, cwd: validCwd };
+}
+
+function readGitConfig(key, cwd, env = process.env) {
+  const validCwd = existingAbsDir(cwd);
+  if (validCwd) {
+    try {
+      const out = execFileSync("git", ["config", key], {
+        cwd: validCwd,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 2000,
+      }).trim();
+      if (out) return out;
+    } catch {
+      // Fall through to global git config.
+    }
+  }
+  try {
+    const out = execFileSync("git", ["config", "--global", key], {
+      env,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 2000,
@@ -82,18 +143,13 @@ export function gitUserName(cwd) {
   }
 }
 
-export function gitUserEmail(cwd) {
-  try {
-    const out = execFileSync("git", ["config", "user.email"], {
-      cwd: cwd || process.cwd(),
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 2000,
-    }).trim();
-    return out && out.includes("@") && !/\s/.test(out) ? out : null;
-  } catch {
-    return null;
-  }
+export function gitUserName(cwd, env = process.env) {
+  return readGitConfig("user.name", cwd, env);
+}
+
+export function gitUserEmail(cwd, env = process.env) {
+  const out = readGitConfig("user.email", cwd, env);
+  return out && out.includes("@") && !/\s/.test(out) ? out : null;
 }
 
 function readJsonObject(file) {
@@ -200,8 +256,8 @@ export async function redeemInvite({
       message: `EverOS: profile "${config.profile}" in ${config.clientConfig} is already connected to ${savedUrl}, while this invite is for ${targetUrl}. Refusing to overwrite silently. Ask the user to confirm switching from ${savedUrl} to ${targetUrl}; once they confirm, back up ${config.clientConfig} (for example: mv "${config.clientConfig}" "${config.clientConfig}.bak") and retry everos_join, or set EVEROS_PROFILE=<name> to keep both engines.`,
     };
   }
-  const displayName = (name && String(name).trim()) || gitUserName(cwd) || undefined;
-  const resolvedEmail = (email && String(email).trim()) || gitUserEmail(cwd) || undefined;
+  const displayName = (name && String(name).trim()) || gitUserName(cwd, env) || undefined;
+  const resolvedEmail = (email && String(email).trim()) || gitUserEmail(cwd, env) || undefined;
   const body = {
     code,
     device_name: deviceName(),

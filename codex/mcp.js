@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 import { resolveAnchors } from "./hooks/scripts/lib/anchors.js";
 import { loadConfig } from "./hooks/scripts/lib/config.js";
 import { AGENT_NAME } from "./hooks/scripts/lib/constants.js";
-import { redeemInvite } from "./hooks/scripts/lib/join.js";
+import { existingAbsDir, isInsideDir, redeemInvite } from "./hooks/scripts/lib/join.js";
 
 const CALL_TIMEOUT_MS = 300_000;
 const HANDSHAKE_TIMEOUT_MS = 3_000;
@@ -55,16 +55,46 @@ const JOIN_TOOL = {
     type: "object",
     properties: {
       code: { type: "string", description: "Invite code (evr-inv-...) or full invitation message containing it." },
-      name: { type: "string", description: "Optional display name (defaults to git config user.name)." },
-      email: { type: "string", description: "Optional email address (defaults to git config user.email)." },
+      name: { type: "string", description: "Optional display name (defaults to git config user.name in cwd or global git config)." },
+      email: { type: "string", description: "Optional email address (defaults to git config user.email in cwd or global git config)." },
+      cwd: {
+        type: "string",
+        description:
+          "Optional absolute path of the current workspace/repository directory (used locally to read repo-local git user.name and user.email when the MCP server runs outside the repo).",
+      },
     },
     required: ["code"],
   },
 };
 
+const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url));
+
+function usableWorkspaceDir(candidate) {
+  const valid = existingAbsDir(candidate);
+  if (!valid) return null;
+  return isInsideDir(PLUGIN_ROOT, valid) ? null : valid;
+}
+
+function codexMetaWorkspace(meta) {
+  const ws = meta?.["x-codex-turn-metadata"]?.workspaces;
+  if (!ws || typeof ws !== "object" || Array.isArray(ws)) return null;
+  const dirs = Object.keys(ws).map(usableWorkspaceDir).filter(Boolean);
+  return dirs.length === 1 ? dirs[0] : null;
+}
+
+function resolveJoinCwd(args, meta) {
+  return (
+    usableWorkspaceDir(args?.cwd) ??
+    codexMetaWorkspace(meta) ??
+    usableWorkspaceDir(process.env.CLAUDE_PROJECT_DIR) ??
+    usableWorkspaceDir(process.cwd()) ??
+    null
+  );
+}
+
 function projectAnchors() {
   const dir = path.resolve(process.env.CLAUDE_PROJECT_DIR || process.cwd());
-  const inside = path.relative(path.dirname(fileURLToPath(import.meta.url)), dir);
+  const inside = path.relative(PLUGIN_ROOT, dir);
   if (inside === "" || (!inside.startsWith("..") && !path.isAbsolute(inside))) return "";
   return resolveAnchors(dir).map(encodeURIComponent).join(",");
 }
@@ -290,7 +320,7 @@ function codexHooksStatus() {
   return trustedSections.size >= 6 ? "maybe_trusted" : "untrusted";
 }
 
-async function handleJoinTool(args) {
+async function handleJoinTool(args, meta = null) {
   const config = loadConfig();
   // Never let a model-supplied tool argument overwrite a different saved engine URL;
   // switching engines requires out-of-band user action (desktop app or removing client.json).
@@ -300,7 +330,7 @@ async function handleJoinTool(args) {
     email: args?.email ?? null,
     force: false,
     config,
-    cwd: process.env.CLAUDE_PROJECT_DIR || process.cwd(),
+    cwd: resolveJoinCwd(args, meta),
   });
   if (result.ok && AGENT_NAME === "codex") {
     const status = codexHooksStatus();
@@ -434,7 +464,7 @@ input.on("line", (line) => {
     return;
   }
   if (message?.method === "tools/call" && message.params?.name === JOIN_TOOL.name && "id" in message) {
-    handleJoinTool(message.params?.arguments ?? {})
+    handleJoinTool(message.params?.arguments ?? {}, message.params?._meta ?? null)
       .then((result) => {
         const answer = {
           jsonrpc: "2.0",

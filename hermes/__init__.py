@@ -201,6 +201,18 @@ def _search_timed_out(found: dict[str, Any]) -> bool:
     )
 
 
+def _with_pictures(item):
+    content = item.get("content")
+    if not isinstance(content, str):
+        return content
+    captions = [
+        "[Picture] " + p["content"]
+        for p in item.get("related_pictures") or []
+        if not p.get("reference_only") and p.get("content")
+    ]
+    return " ".join([content, *captions])
+
+
 def _render_recall(
     items: list[dict[str, Any]],
     profile: Any = None,
@@ -288,7 +300,7 @@ def _render_recall(
                 )
             ):
                 continue
-            content = item.get("content")
+            content = _with_pictures(item)
             if not isinstance(content, str) or not content.strip():
                 continue
             tag = _neutralize_tags(str(scope.get("kind") or item.get("type") or "memory"))
@@ -358,7 +370,7 @@ def _render_recall(
                 or item.get("session_id") == own_session_id
             ):
                 continue
-        content = item.get("content")
+        content = _with_pictures(item)
         if not isinstance(content, str) or not content.strip():
             continue
         tag = _neutralize_tags(str(scope.get("kind") or item.get("type") or "memory"))

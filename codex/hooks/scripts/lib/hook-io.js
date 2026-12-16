@@ -80,6 +80,7 @@ export async function runHook(eventName, handler) {
   //          reply (`continue: false` and `stopReason`; both hosts show it
   //          without the "blocked" wording that `decision: "block"` gets)
   //   deny - PreToolUse: the tool call is refused, with this reason
+  //   updatedInput - PreToolUse: rewritten tool_input (only when not denied)
   const payload = {};
   if (result?.stop) {
     payload.continue = false;
@@ -87,9 +88,19 @@ export async function runHook(eventName, handler) {
   }
   if (result?.deny) {
     payload.hookSpecificOutput = { hookEventName: eventName, permissionDecision: "deny", permissionDecisionReason: result.deny };
+  } else if (result?.updatedInput && typeof result.updatedInput === "object" && !Array.isArray(result.updatedInput)) {
+    payload.hookSpecificOutput = {
+      hookEventName: eventName,
+      ...(result.permissionDecision ? { permissionDecision: result.permissionDecision } : {}),
+      updatedInput: result.updatedInput,
+    };
   }
   if (result?.additionalContext) {
-    payload.hookSpecificOutput = { hookEventName: eventName, additionalContext: result.additionalContext };
+    payload.hookSpecificOutput = {
+      ...(payload.hookSpecificOutput ?? {}),
+      hookEventName: eventName,
+      additionalContext: result.additionalContext,
+    };
   }
   if (result?.systemMessage) payload.systemMessage = result.systemMessage;
   if (Object.keys(payload).length) process.stdout.write(JSON.stringify(payload));

@@ -174,6 +174,7 @@ export function loadConfig(env = process.env) {
     profile,
     memory,
     lang,
+    longDocuments: boolSetting(env.EVEROS_PLUGIN_LONG_DOCUMENTS, undefined, true),
     consolidateAuto,
     consolidateCount,
     consolidateIdleCount,

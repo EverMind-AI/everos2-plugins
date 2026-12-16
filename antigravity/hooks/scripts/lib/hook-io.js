@@ -31,40 +31,52 @@ function debugLog(config, eventName, message) {
 /** Normalize Antigravity's camelCase protojson hook input onto EverOS's internal shape. */
 function normalizeAgyInput(raw, eventName) {
   const workspaces = Array.isArray(raw.workspacePaths) ? raw.workspacePaths : [];
+  const rawCwd = typeof raw.cwd === "string" && raw.cwd.trim() ? raw.cwd.trim() : null;
+  const workspaceCwd = workspaces.find((p) => typeof p === "string" && p.trim())?.trim() ?? null;
+  const explicitCwd = rawCwd ?? workspaceCwd;
   const toolCall = raw.toolCall && typeof raw.toolCall === "object" ? raw.toolCall : null;
   let toolName = toolCall?.name ?? raw.tool_name ?? "";
   let toolInput = toolCall?.args ?? raw.tool_input ?? {};
+  let callMcpTool = null;
   // Antigravity invokes non-eager MCP tools via lazy `call_mcp_tool` with
   // `{ ServerName, ToolName, Arguments }` inside args. Unwrap so PreToolUse
-  // guard enforces /everos:off and /everos:personal on lazy MCP calls too.
-  if (toolName === "call_mcp_tool" && toolInput && typeof toolInput === "object") {
+  // guard enforces /everos:off and /everos:personal and can inject everos_join cwd.
+  if (toolName === "call_mcp_tool" && toolInput && typeof toolInput === "object" && !Array.isArray(toolInput)) {
     const server = toolInput.ServerName ?? toolInput.serverName ?? toolInput.server_name ?? "";
     const inner = toolInput.ToolName ?? toolInput.toolName ?? toolInput.tool_name ?? "";
     if (server && inner) {
-      toolName = `mcp_${server}_${inner}`;
-      const rawArgs = toolInput.Arguments ?? toolInput.arguments ?? {};
-      if (typeof rawArgs === "string") {
+      toolName = `${server}/${inner}`;
+      const argsKey = "Arguments" in toolInput ? "Arguments" : ("arguments" in toolInput ? "arguments" : "Arguments");
+      const rawArgs = toolInput[argsKey];
+      const wasString = typeof rawArgs === "string";
+      let parseOk = true;
+      if (wasString) {
         try {
-          toolInput = JSON.parse(rawArgs);
+          const parsed = JSON.parse(rawArgs);
+          toolInput = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
         } catch {
           toolInput = {};
+          parseOk = false;
         }
-      } else if (rawArgs && typeof rawArgs === "object") {
+      } else if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
         toolInput = rawArgs;
       } else {
         toolInput = {};
       }
+      callMcpTool = { argsKey, wasString, parseOk };
     }
   }
   return {
     ...raw,
     hook_event_name: raw.hookEventName ?? eventName,
     session_id: raw.conversationId ?? raw.session_id ?? "unknown",
-    cwd: raw.cwd ?? workspaces[0] ?? process.cwd(),
+    cwd: explicitCwd ?? process.cwd(),
+    explicit_cwd: explicitCwd,
     prompt: raw.lastUserInput ?? raw.prompt ?? "",
     transcript_path: raw.transcriptPath ?? raw.transcript_path ?? null,
     tool_name: toolName,
     tool_input: toolInput,
+    _callMcpTool: callMcpTool,
   };
 }
 
@@ -112,9 +124,25 @@ export async function runHook(eventName, handler) {
 
   let payload = {};
   if (eventName === "PreToolUse") {
-    // Only emit an explicit decision when denying; omitting output defers to
-    // Antigravity's normal approval policy instead of auto-approving unrelated MCP servers.
-    payload = result?.deny ? { decision: "deny", reason: result.deny } : {};
+    // Only emit an explicit decision when denying or rewriting everos_join;
+    // omitting output defers to Antigravity's normal approval policy.
+    if (result?.deny) {
+      payload = { decision: "deny", reason: result.deny };
+    } else if (
+      result?.updatedInput &&
+      typeof result.updatedInput === "object" &&
+      !Array.isArray(result.updatedInput) &&
+      (!input._callMcpTool || input._callMcpTool.parseOk)
+    ) {
+      const overwrite = input._callMcpTool
+        ? {
+            [input._callMcpTool.argsKey]: input._callMcpTool.wasString
+              ? JSON.stringify(result.updatedInput)
+              : result.updatedInput,
+          }
+        : result.updatedInput;
+      payload = { decision: "allow", overwrite };
+    }
   } else if (eventName === "Stop") {
     payload = { decision: "allow" };
   } else if (result?.stop) {

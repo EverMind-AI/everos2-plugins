@@ -31,26 +31,44 @@ function debugLog(config, eventName, message) {
 /** Normalize Cursor's snake_case hook stdin payload onto EverOS's internal hook input shape. */
 function normalizeCursorInput(raw, eventName) {
   const roots = Array.isArray(raw.workspace_roots) ? raw.workspace_roots : [];
-  const rawCwd = typeof raw.cwd === "string" && raw.cwd.trim() ? raw.cwd : null;
+  const rawCwd = typeof raw.cwd === "string" && raw.cwd.trim() ? raw.cwd.trim() : null;
+  const rootCwd = roots.find((p) => typeof p === "string" && p.trim())?.trim() ?? null;
+  const explicitCwd = rawCwd ?? rootCwd;
   const serverName = raw.mcp_server_name ?? raw.server_name ?? raw.mcp_server ?? "";
   const rawTool = String(raw.tool_name ?? raw.tool ?? "");
   const cleanTool = rawTool.replace(/^MCP:/i, "");
-  const toolName = serverName && cleanTool && /everos/i.test(serverName) && !/^mcp[_:]/i.test(cleanTool) && !/^everos_/i.test(cleanTool)
-    ? `mcp_everos_${cleanTool}`
-    : rawTool;
+  let toolName = rawTool;
+  if (serverName && cleanTool && /everos/i.test(serverName)) {
+    toolName = /^mcp[_:]/i.test(cleanTool) || /^everos_/i.test(cleanTool)
+      ? cleanTool
+      : `mcp_everos_${cleanTool}`;
+  } else if (!serverName && /^MCP:everos_/i.test(rawTool)) {
+    toolName = cleanTool;
+  }
   let toolInput = raw.tool_input ?? raw.arguments ?? {};
+  let toolInputParseOk = true;
   if (typeof toolInput === "string") {
-    try { toolInput = JSON.parse(toolInput); } catch { toolInput = {}; }
+    try {
+      const parsed = JSON.parse(toolInput);
+      toolInput = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      toolInput = {};
+      toolInputParseOk = false;
+    }
+  } else if (!toolInput || typeof toolInput !== "object" || Array.isArray(toolInput)) {
+    toolInput = {};
   }
   return {
     ...raw,
     hook_event_name: raw.hook_event_name ?? eventName,
     session_id: raw.conversation_id ?? raw.session_id ?? raw.generation_id ?? "unknown",
-    cwd: rawCwd ?? roots[0] ?? process.cwd(),
+    cwd: explicitCwd ?? process.cwd(),
+    explicit_cwd: explicitCwd,
     prompt: raw.prompt ?? raw.text ?? "",
     transcript_path: raw.transcript_path ?? null,
     tool_name: toolName,
     tool_input: toolInput,
+    _toolInputParseOk: toolInputParseOk,
   };
 }
 
@@ -97,14 +115,24 @@ export async function runHook(eventName, handler) {
     process.exit(0);
   }
 
+  const actualEvent = input.hook_event_name || eventName;
   const payload = {};
-  if (eventName === "preToolUse" || eventName === "beforeMCPExecution") {
-    // Only emit an explicit decision when denying; omitting output defers to
-    // Cursor's native permission prompt instead of auto-approving shell/MCP calls.
+  if (actualEvent === "preToolUse" || actualEvent === "beforeMCPExecution") {
+    // Only emit an explicit decision when denying or rewriting everos_join on preToolUse;
+    // omitting output defers to Cursor's native permission prompt instead of auto-approving.
     if (result?.deny) {
       payload.permission = "deny";
       payload.user_message = result.deny;
       payload.agent_message = result.deny;
+    } else if (
+      actualEvent === "preToolUse" &&
+      input._toolInputParseOk &&
+      result?.updatedInput &&
+      typeof result.updatedInput === "object" &&
+      !Array.isArray(result.updatedInput)
+    ) {
+      payload.permission = "allow";
+      payload.updated_input = result.updatedInput;
     }
   } else if (result?.stop) {
     payload.continue = false;

@@ -204,6 +204,7 @@ function renderAndCommit({ config, debug, sessionId, snapshot, found, profile, p
     profile,
     {
       self: config.subject,
+      longDocuments: config.longDocuments === true,
       ownSession,
       ledger,
       lang,
@@ -271,7 +272,7 @@ function takeLiveWork({ config, sessionId, connKey }) {
 /**
  * UserPromptSubmit: observe compactions, build privacy-safe conversation
  * context, search memories within the remaining hook budget, render a
- * <=4,000-token `<everos_memory>` block, and arbitrate & commit ONLY emitted
+ * <=6,000-token `<everos_memory>` block, and arbitrate & commit ONLY emitted
  * AgentMemory version keys inside the state lock after verifying upload,
  * privacy, compaction, and connection generations did not change.
  */

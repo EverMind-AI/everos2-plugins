@@ -1,7 +1,12 @@
 #!/usr/bin/env node
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { runHook } from "./lib/hook-io.js";
+import { joinUpdatedInput } from "./lib/join.js";
 import { engineSessionIdFor, readStateDetail } from "./lib/state.js";
-import { COMMAND_PREFIX } from "./lib/constants.js";
+import { AGENT_NAME, COMMAND_PREFIX } from "./lib/constants.js";
+
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 // PreToolUse on the plugin's own MCP tools (hooks.json names them): with upload
 // off for this session, the agent's call is refused here, before the bridge
@@ -31,7 +36,13 @@ runHook("PreToolUse", async (input, { config }) => {
   if (!state.upload) {
     return { deny: `EverOS: upload is off for this session, so its memory tools are not used. The user can turn it on with ${COMMAND_PREFIX}on.` };
   }
-  if (state.destination !== "personal") return undefined;
+  if (state.destination !== "personal") {
+    const updatedInput = joinUpdatedInput(tool, input.tool_input, input.cwd, PLUGIN_ROOT);
+    if (!updatedInput) return undefined;
+    // Codex PreToolUse applies updatedInput when paired with permissionDecision: "allow";
+    // Claude Code omits permissionDecision so its normal tool approval policy still applies.
+    return AGENT_NAME === "codex" ? { permissionDecision: "allow", updatedInput } : { updatedInput };
+  }
   if (tool === "everos_join") {
     return { deny: "EverOS: this session is in personal mode; everos_join is disabled. Start a normal session to join a project." };
   }

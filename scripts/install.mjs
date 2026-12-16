@@ -8,10 +8,10 @@
  *
  *   --hosts <list>   claude-code,codex (default: each of the two whose CLI is on PATH)
  *   --source <src>   the marketplace: a local directory holding the marketplace
- *                    manifests (the repository root), or the
+ *                    manifests (clients/plugins, or the repository root), or the
  *                    repository's git URL (https, ssh, git@host:path) or GitHub
  *                    owner/repo, read through the manifests at its root (default:
- *                    the repository root)
+ *                    the directory above this script, clients/plugins)
  *   --ref <ref>      branch or tag, git sources only (default: the remote's HEAD)
  *   --timeout <s>    limit for each host command, in seconds (default 120)
  *   --quiet          no progress on stderr
@@ -60,7 +60,7 @@ const PLUGIN = "everos@everos2";
 const HOSTS = ["claude-code", "codex"];
 const BINS = { "claude-code": "claude", codex: "codex" };
 const COMMANDS = ["install", "update", "uninstall", "check"];
-// repository root, or a copy of it (the desktop app ships one)
+// clients/plugins in a checkout, or a copy of it (the desktop app ships one)
 const pluginsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const env = {
@@ -308,7 +308,10 @@ async function claudeCode(host, command, source) {
   }
   if (!market) {
     const target = source.kind === "git" && source.ref ? `${source.value}#${source.ref}` : source.value;
-    const sparse = source.kind === "git" ? ["--sparse", ".claude-plugin", "claude-code"] : [];
+    const isPluginsRepo = /everos2-plugins(?:\.git)?\/?$/i.test(source.value);
+    const sparse = source.kind === "git"
+      ? ["--sparse", ".claude-plugin", isPluginsRepo ? "claude-code" : "clients/plugins/claude-code"]
+      : [];
     await claude("marketplace", "add", target, ...sparse, "--json");
   } else if (command === "update" && source.kind === "git") {
     await claude("marketplace", "update", MARKETPLACE, "--json");
@@ -370,7 +373,10 @@ async function codex(host, command, source) {
   }
   // `marketplace add` is a no-op for the same source and replaces another one.
   const ref = source.kind === "git" && source.ref ? ["--ref", source.ref] : [];
-  const sparse = source.kind === "git" ? ["--sparse", ".agents", "--sparse", "codex"] : [];
+  const isPluginsRepo = /everos2-plugins(?:\.git)?\/?$/i.test(source.value);
+  const sparse = source.kind === "git"
+    ? ["--sparse", ".agents", "--sparse", isPluginsRepo ? "codex" : "clients/plugins/codex"]
+    : [];
   const added = await cx(["marketplace", "add", source.value, ...ref, ...sparse, "--json"]);
   if (command === "update" && source.kind === "git" && added?.alreadyAdded) {
     await cx(["marketplace", "upgrade", MARKETPLACE]);

@@ -1,13 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { ACTIVITY_MAX_PATHS, AGENT_NAME, GIT_TIMEOUT_MS, INTENT_MAX_CHARS } from "./constants.js";
-import { shouldRecall, stripHostWrappers } from "./query.js";
+import { ACTIVITY_MAX_PATHS, AGENT_NAME, GIT_TIMEOUT_MS } from "./constants.js";
 import { readState, engineSessionIdFor, updateState } from "./state.js";
 
 /**
  * What a session is working on right now, told to its project's collab after
  * every turn (`POST /collab/projects/{id}/activity`): its agent, its branch and
- * the files it changed against where the branch started, and what it was asked
- * (its first request, kept for the session). The engine answers with the live
+ * the files it changed against where the branch started. Never send a prompt
+ * or a cached prompt excerpt as activity. The engine answers with the live
  * sessions that change the same files and, while the session holds no board
  * task, the tasks it looks like it works on; both are kept in the session's
  * state for the next recall to tell the agent (`render.js` `renderLive`).
@@ -59,22 +58,11 @@ export function gitWork(cwd, git = defaultGit) {
   return { branch: branch && branch !== "HEAD" ? branch : null, base_sha: base, paths };
 }
 
-/** What a session is about: its first request worth searching for, on one line. */
-export function intentOf(prompt) {
-  const text = stripHostWrappers(String(prompt ?? ""))
-    .replace(/evr-inv-[a-z2-7]+/gi, "[redacted-invite-code]")
-    .replace(/\bevk_[A-Za-z0-9_-]{8,}\b/g, "[redacted-api-key]")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!text || text === "[redacted-invite-code]" || text === "[redacted-api-key]" || !shouldRecall(text)) return null;
-  return text.slice(0, INTENT_MAX_CHARS);
-}
-
 /**
  * Report the session's activity, keep what the engine answers for the next
  * recall, and return it (null when nothing was reported).
  */
-export async function reportActivity(client, { hostSessionId, dataDir, cwd, prompt, signal, debug, git }) {
+export async function reportActivity(client, { hostSessionId, dataDir, cwd, signal, debug, git }) {
   const state = readState(dataDir, hostSessionId);
   if (state.destination === "personal") {
     if (state.live || state.liveShown) updateState(dataDir, hostSessionId, { live: undefined, liveShown: undefined });
@@ -82,17 +70,15 @@ export async function reportActivity(client, { hostSessionId, dataDir, cwd, prom
   }
   const projectId = state.project?.id;
   if (!projectId || !state.upload) return null;
-  const intent = state.intent ?? intentOf(prompt);
-  if (intent && !state.intent) updateState(dataDir, hostSessionId, { intent });
   const work = gitWork(cwd, git) ?? { branch: null, base_sha: null, paths: [] };
   // Re-check upload/destination right before sending so a concurrent /everos:off
-  // or /everos:personal during gitWork never leaks branch/paths/intent.
+  // or /everos:personal during gitWork never leaks branch/paths.
   const fresh = readState(dataDir, hostSessionId);
   if (!fresh.upload || fresh.destination === "personal" || !fresh.project?.id) return null;
   const session = engineSessionIdFor(dataDir, hostSessionId);
   let out;
   try {
-    out = await client.reportActivity(projectId, { session, agent: AGENT_NAME, intent, ...work }, signal);
+    out = await client.reportActivity(projectId, { session, agent: AGENT_NAME, ...work }, signal);
   } catch (error) {
     debug(`activity report failed: ${error.message}`);
     return null;

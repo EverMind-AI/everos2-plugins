@@ -51,13 +51,13 @@ export function neutralizeFenceTokens(s) {
  * short metadata labels like speaker or entity names), clips by characters;
  * otherwise caps by `ITEM_MAX_TOKENS` (token-based budget).
  */
-function oneLine(s, maxChars = null) {
+function oneLine(s, maxChars = null, maxTokens = ITEM_MAX_TOKENS) {
   const flat = neutralizeFenceTokens(String(s ?? "").replace(/\s+/g, " ").trim());
   if (!flat) return "";
   if (typeof maxChars === "number") {
     return flat.length > maxChars ? `${flat.slice(0, maxChars - 1).trimEnd()}\u2026` : flat;
   }
-  return clipToTokens(flat, ITEM_MAX_TOKENS, "\u2026");
+  return clipToTokens(flat, maxTokens, "\u2026");
 }
 
 /**
@@ -139,6 +139,33 @@ function trimLinesToTokens(lines, budgetTokens) {
   return kept;
 }
 
+// On overflow, try the leading result of each kind before filling in rank
+// order. Return whole lines in the original groups, charging each heading once.
+function balanceLines(groups, budget) {
+  const kept = new Map();
+  const kinds = new Set();
+  let remaining = budget;
+  function take(heading, line) {
+    const lines = kept.get(heading);
+    const cost = partsTokens(lines ? [line] : [heading, line]);
+    if (cost > remaining) return false;
+    if (lines) lines.push(line);
+    else kept.set(heading, [line]);
+    remaining -= cost;
+    return true;
+  }
+  for (const [heading, lines] of groups) {
+    const kind = heading.split(" (project ")[0];
+    if (!kinds.has(kind) && take(heading, lines[0])) kinds.add(kind);
+  }
+  for (const [heading, lines] of groups) {
+    for (let i = kept.get(heading)?.length ?? 0; i < lines.length; i++) {
+      if (!take(heading, lines[i])) break;
+    }
+  }
+  return [...groups.keys()].flatMap((heading) => kept.has(heading) ? [heading, ...kept.get(heading)] : []);
+}
+
 /**
  * Whether an item is a project's collab record (`collab.item`,
  * `collab.page_note`, `collab.chunk`, `collab.card`, `collab.task`): its typed
@@ -188,7 +215,7 @@ function pages(chunk) {
  * One collab hit as a line: item, page_note, chunk, memory, task, or open card
  * (dispute / drift waiting on a ruling).
  */
-function collabLine(hit, self) {
+function collabLine(hit, self, documentTokens) {
   if (hit?.type === "task" && hit.task) {
     const t = hit.task;
     const name = oneLine(t.name, 120);
@@ -266,7 +293,7 @@ function collabLine(hit, self) {
   if (hit?.type === "chunk" && hit.chunk) {
     const c = hit.chunk;
     const where = [c.title, c.heading, pages(c)].filter(Boolean).map((s) => oneLine(s, 80)).join(" \u203a ");
-    const text = oneLine(c.text);
+    const text = oneLine(c.text, null, documentTokens);
     if (!text) return null;
     return { kind: "Documents", text: `${where ? `${where}: ` : ""}${text}` };
   }
@@ -281,7 +308,7 @@ function collabLine(hit, self) {
 /**
  * The `<everos_memory>` block for a search answer (`items`), the caller's
  * profile, and collab hits, budgeted strictly in estimated tokens (at most
- * `BLOCK_MAX_TOKENS` = 4,000 tokens).
+ * `BLOCK_MAX_TOKENS` = 6,000 tokens).
  *
  * Personal side priority: Profile -> structured AgentMemory (leaf-first, then
  * `<said>` up to `SAID_MAX_TOKENS`) -> generic flat memories. Personal and team
@@ -294,7 +321,11 @@ function collabLine(hit, self) {
 export function render(
   items,
   profile = null,
-  { self = null, ownSession = null, collab = [], ledger = null, lang = "en", maxTokens = BLOCK_MAX_TOKENS } = {},
+  {
+    self = null, ownSession = null, collab = [], ledger = null, lang = "en",
+    maxTokens = BLOCK_MAX_TOKENS, longDocuments = false,
+    balanceProject = true, expandDocuments = false,
+  } = {},
 ) {
   const seen = [];
   const counts = { memories: 0, profile: false, byType: {}, top: null, team: 0, documents: 0 };
@@ -322,7 +353,10 @@ export function render(
 
   const byType = new Map();
   for (const item of genericItems) {
-    const text = oneLine(item?.content);
+    const captions = (item?.related_pictures ?? [])
+      .filter((p) => !p.reference_only && p.content)
+      .map((p) => "[Picture] " + p.content);
+    const text = oneLine([item?.content, ...captions].filter(Boolean).join(" "));
     if (!text || saysNothingNew(text, seen)) continue;
     seen.push(meaningfulTokens(text));
     const type = oneLine(item?.type ?? "memory", 40) || "memory";
@@ -335,16 +369,23 @@ export function render(
   const genericLines = [...byType].flatMap(([type, entries]) => [`Relevant memories (${type}):`, ...entries]);
 
   const groups = new Map();
+  const expansions = expandDocuments && !longDocuments ? new Map() : null;
   // the notice quotes team knowledge first: a document passage is raw text
   let teamTop = null;
   const allCollab = [...teamHits, ...(Array.isArray(collab) ? collab : [])];
   for (const hit of allCollab) {
-    const line = collabLine(hit, self);
+    const line = collabLine(hit, self, longDocuments ? 160 : ITEM_MAX_TOKENS);
     if (!line || saysNothingNew(line.text, seen)) continue;
     seen.push(meaningfulTokens(line.text));
     const heading = `${line.kind} (project ${oneLine(hit.project_id, 60)}):`;
     if (!groups.has(heading)) groups.set(heading, []);
-    groups.get(heading).push(`- ${line.text}${hit?.this_session ? THIS_SESSION : ""}`);
+    const suffix = hit?.this_session ? THIS_SESSION : "";
+    const entry = `- ${line.text}${suffix}`;
+    groups.get(heading).push(entry);
+    if (expansions && hit.type === "chunk" && line.text.endsWith("…")) {
+      const full = collabLine(hit, self, 160);
+      expansions.set(entry, expansions.has(entry) ? null : `- ${full.text}${suffix}`);
+    }
     if (line.kind !== "Documents") teamTop ??= line.text;
     if (line.kind === "Documents") counts.documents += 1;
     else counts.team += 1;
@@ -391,7 +432,23 @@ export function render(
   const teamBudget = personalOverflowed && teamFullTokens > halfTokens
     ? halfTokens
     : Math.max(0, roomTokens - personalUsed);
-  let keptTeam = trimLinesToTokens(teamLines, teamBudget);
+  let keptTeam = teamFullTokens <= teamBudget ? teamLines
+    : balanceProject ? balanceLines(groups, teamBudget) : trimLinesToTokens(teamLines, teamBudget);
+
+  // Anchor the first pass before extending any excerpt. Only spend slack,
+  // never drop a later hop or move the personal / project boundary.
+  if (expansions?.size) {
+    let spare = teamBudget - partsTokens(keptTeam);
+    keptTeam = keptTeam.map((line) => {
+      const longer = expansions.get(line);
+      if (!longer || spare <= 0) return line;
+      const cost = estimateTokens(line);
+      const fitted = clipToTokens(longer, cost + spare);
+      if (fitted.length <= line.length || !fitted.startsWith(line.slice(0, -1))) return line;
+      spare -= estimateTokens(fitted) - cost;
+      return fitted;
+    });
+  }
 
   const buildBlock = () => {
     const body = [

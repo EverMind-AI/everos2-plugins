@@ -97,7 +97,7 @@ export const AGENT_QUERY_MAX_CHARS = 4096;
 export const MIN_QUERY_TOKENS = 3;
 
 /** Token-based injection budgets for `<everos_memory>`. */
-export const BLOCK_MAX_TOKENS = 4000;
+export const BLOCK_MAX_TOKENS = 6000;
 export const SAID_MAX_TOKENS = 1000;
 export const ITEM_MAX_TOKENS = 80;
 

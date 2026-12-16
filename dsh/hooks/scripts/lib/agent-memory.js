@@ -297,6 +297,20 @@ function taskAllowance({ tasks, rules, lessons }, leafBudget) {
   return leafBudget - Math.min(demand, Math.floor(leafBudget * 0.4));
 }
 
+function sourceMicros(item) {
+  const at = item?.source?.at;
+  const ms = Date.parse(at ?? "");
+  if (!Number.isFinite(ms)) return -Infinity; // Undated entries first, in input order.
+  // Engine timestamps can differ within a millisecond, which Date.parse drops.
+  const fraction = /\.\d{3}(\d{1,3})/.exec(at)?.[1] ?? "";
+  return ms * 1000 + Number(fraction.padEnd(3, "0"));
+}
+
+function summariesFirst(a, b) {
+  if (a.kind === b.kind) return 0;
+  return a.kind === "summary" ? -1 : 1;
+}
+
 function fitTasks(tasks, taskBudget, w, cut) {
   const keptTasks = [];
   let taskRoom = taskBudget;
@@ -319,17 +333,11 @@ function fitTasks(tasks, taskBudget, w, cut) {
         continue;
       }
       room -= cost;
-      fitted.push({ ...leaf, bullet });
+      fitted.push({ ...leaf, bullet, at: sourceMicros(leaf.item) });
     }
     if (!t.isNew && fitted.length === 0) continue;
-    // Order each task's kept leaves chronologically: summary lines first, then states by time.
-    fitted.sort((a, b) => {
-      const ak = a.kind === "state" ? 1 : 0;
-      const bk = b.kind === "state" ? 1 : 0;
-      if (ak !== bk) return ak - bk;
-      if (a.at !== b.at) return a.at < b.at ? -1 : 1;
-      return a.seq - b.seq;
-    });
+    // Evidence allocation and bounded ledger eviction depend on source order.
+    fitted.sort((a, b) => summariesFirst(a, b) || a.seq - b.seq);
     taskRoom = room;
     keptTasks.push({
       id: t.id,
@@ -380,14 +388,17 @@ function fitLeaves(groups, leafBudget, w) {
   return { keptTasks, keptRules, keptLessons, held, cut };
 }
 
-function assemble({ keptTasks, keptRules, keptLessons }, w) {
+function assemble({ keptTasks, keptRules, keptLessons }, w, { chronological = false } = {}) {
   const blocks = [];
   for (const t of keptTasks) {
     const lines = [t.heading];
     for (const brief of t.attachedBriefs) {
       lines.push(`<original_message>\n${brief}\n</original_message>`);
     }
-    for (const leaf of t.leaves) {
+    const leaves = chronological
+      ? [...t.leaves].sort((a, b) => summariesFirst(a, b) || a.at - b.at || a.seq - b.seq)
+      : t.leaves;
+    for (const leaf of leaves) {
       lines.push(leaf.bullet);
       if (leaf.saidText) lines.push(`<said>\n${leaf.saidText}\n</said>`);
     }
@@ -548,5 +559,10 @@ export function renderAgentMemory(
   if (!text) return null;
   text = attachEvidence(selection, w, text, maxTokens, maxSaidTokens);
   text = trimOverflow(selection, w, text, maxTokens);
-  return text ? delivered(selection, text) : null;
+  if (!text) return null;
+  // Reorder whole, newline-delimited bullets with their evidence after budgeting.
+  if (selection.keptTasks.some((t) => t.leaves.length > 1)) {
+    text = assemble(selection, w, { chronological: true });
+  }
+  return delivered(selection, text);
 }
