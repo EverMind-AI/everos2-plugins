@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -34,6 +35,7 @@ from .agent_memory import (
     is_agent_memory_item,
     render_agent_memory,
     resolve_lang,
+    review_notice,
 )
 from .client import (
     ADD_MAX_MESSAGES,
@@ -343,7 +345,8 @@ def _render_recall(
             tag = _neutralize_tags(
                 str(scope.get("kind") or item.get("type") or "memory")
             )
-            line = f"- [{tag}] {_clamp_item(_neutralize_tags(content.strip()), _ITEM_MAX_CHARS)}"
+            notice = review_notice(item)
+            line = f"- [{tag}] {notice + ' ' if notice else ''}{_clamp_item(_neutralize_tags(content.strip()), _ITEM_MAX_CHARS)}"
             cost = estimate_tokens(line) + 1
             if used_tokens + cost > total_budget:
                 break
@@ -422,7 +425,8 @@ def _render_recall(
         if not isinstance(content, str) or not content.strip():
             continue
         tag = _neutralize_tags(str(scope.get("kind") or item.get("type") or "memory"))
-        line = f"- [{tag}] {_clamp_item(_neutralize_tags(content.strip()), _ITEM_MAX_CHARS)}"
+        notice = review_notice(item)
+        line = f"- [{tag}] {notice + ' ' if notice else ''}{_clamp_item(_neutralize_tags(content.strip()), _ITEM_MAX_CHARS)}"
         if not _add_line(line):
             break
         count += 1
@@ -1391,6 +1395,14 @@ class EverosMemoryProvider(MemoryProvider):
                 "EverOS memory plugin is installed but not connected yet. "
                 + onboarding()
             )
+        history_skill = Path(__file__).parent / "skills" / "import-history" / "SKILL.md"
+        history_hint = (
+            f" For optional recent-workspace history imports, progress or resume requests, "
+            f"read the import-history skill at {str(history_skill)!r}. "
+            "It uses the bundled script and existing terminal tool; preview and confirm first."
+            if shutil.which("node")
+            else " History import scripts require Node.js; it is not on PATH. Do not claim an import has started."
+        )
         return (
             "EverOS 2.0 team & personal memory is active for this session. "
             "Every finished turn is automatically captured and saved by EverOS — you do NOT need to call any write tool "
@@ -1399,6 +1411,7 @@ class EverosMemoryProvider(MemoryProvider):
             "(or omit `project_id` to search personal memories only), "
             "`everos_project_context` to read team rules/tasks/wiki, and `everos_join` "
             "if the user shares an invite code (`evr-inv-...`) to join another project or switch engines."
+            + history_hint
         )
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
@@ -2301,6 +2314,13 @@ def register(ctx: Any) -> None:
     ctx_cwd = getattr(ctx, "session_cwd", None)
     provider = EverosMemoryProvider(ctx_session_cwd=ctx_cwd)
     ctx.register_memory_provider(provider)
+    register_skill = getattr(ctx, "register_skill", None)
+    if callable(register_skill):
+        register_skill(
+            "import-history",
+            Path(__file__).parent / "skills" / "import-history" / "SKILL.md",
+            description="Import recent local workspace sessions, check progress, or resume an import.",
+        )
     register_command = getattr(ctx, "register_command", None)
     if not callable(register_command):
         return

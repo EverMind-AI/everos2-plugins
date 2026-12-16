@@ -21,6 +21,17 @@ const AGENT_ROUTE_TYPES = {
 
 const AGENT_TYPE_SET = new Set(AGENT_MEMORY_TYPES);
 
+/** Review causes travel beside content; they never turn it into an empty hit. */
+export function reviewNotice(item) {
+  const reasons = new Set((Array.isArray(item?.reviews) ? item.reviews : []).map((r) => r.reason));
+  const notes = [];
+  if (reasons.has("purge")) notes.push("source removed");
+  if (reasons.has("correct")) notes.push("source corrected");
+  if (item?.needs_review || item?.tags?.needs_review || item?.tags?.stale || item?.stale_reason) notes.push("source changed");
+  if (notes.length || reasons.size) return `[Needs review${notes.length ? `: ${notes.join("; ")}` : ""}]`;
+  return item?.stale ? "[Due for review]" : "";
+}
+
 const WORDS = {
   zh: {
     intro: "\u8bb0\u5fc6\u4e0e\u7528\u6237\u672c\u8f6e\u8bf4\u6cd5\u4e0d\u4e00\u81f4\u65f6\uff0c\u4ee5\u672c\u8f6e\u4e3a\u51c6\u3002",
@@ -167,11 +178,11 @@ function formatStateBullet(leaf, w) {
   const prefix = leaf.kind === "summary" ? "L" : "S";
   const raw = decodeXmlEntitiesOnce(leaf.item?.content).trim();
   const hist = leaf.isHistorical && !HISTORICAL_PREFIX.test(raw) ? w.historical : "";
-  return `- ${hist}${escapeRawXmlText(raw.replace(/[\u3002.\uff1b;]+$/, ""))} ${itemMark(prefix, leaf.item, w)}`;
+  return `- ${reviewNotice(leaf.item) ? `${reviewNotice(leaf.item)} ` : ""}${hist}${escapeRawXmlText(raw.replace(/[\u3002.\uff1b;]+$/, ""))} ${itemMark(prefix, leaf.item, w)}`;
 }
 
 function formatRuleBullet(prefix, item, w) {
-  return `- ${cleanItemText(item?.content)} ${itemMark(prefix, item, w)}`;
+  return `- ${reviewNotice(item) ? `${reviewNotice(item)} ` : ""}${cleanItemText(item?.content)} ${itemMark(prefix, item, w)}`;
 }
 
 /**
@@ -183,10 +194,10 @@ function formatRuleBullet(prefix, item, w) {
 export function ledgerKey(item) {
   const id = String(item?.id ?? "");
   if (!id) return "";
-  if (Number.isInteger(item?.version) && item.version > 0) {
-    return `${id}@v${item.version}`;
-  }
-  return id;
+  const version = Number.isInteger(item?.version) && item.version > 0 ? `${id}@v${item.version}` : id;
+  const causes = (Array.isArray(item?.reviews) ? item.reviews : [])
+    .map((r) => `${r.reason}:${r.cause}`).sort();
+  return causes.length ? `${version}@review:${JSON.stringify(causes)}` : version;
 }
 
 function groupItems(items, ledger, w) {
@@ -221,18 +232,22 @@ function groupItems(items, ledger, w) {
     if (kind === "above") {
       if (name) above.push(name);
     } else if (kind === "task") {
-      const isNew = route === "task/new" && !seenTasks.has(key);
-      const heading = isNew
+      // An existing task can gain or clear review without changing its version.
+      // Its header must survive even when every leaf was already delivered.
+      const priorReview = [...seenTasks].some((old) => old.startsWith(`${key.split("@review:")[0]}@review:`));
+      const isNew = !seenTasks.has(key) && (route === "task/new" || !!reviewNotice(item) || priorReview);
+      let heading = isNew
         ? [openTag("states", { task: name, part_of: above.join(w.listing) }), description ? cleanItemText(description) : ""]
           .filter(Boolean)
           .join("\n")
         : openTag("states", { task: name });
+      if (reviewNotice(item)) heading += `\n${reviewNotice(item)}`;
       currentTask = { id, key, name, heading, isNew, briefs: [], leaves: [], rank, origIdx: tasks.length };
       tasks.push(currentTask);
       above = [];
     } else if (kind === "brief" && currentTask) {
       if (currentTask.isNew && item?.content) {
-        currentTask.briefs.push(String(item.content));
+        currentTask.briefs.push([reviewNotice(item), String(item.content)].filter(Boolean).join(" "));
       }
     } else if ((kind === "summary" || kind === "state") && currentTask) {
       const bucket = kind === "summary" ? seenLines : seenStates;

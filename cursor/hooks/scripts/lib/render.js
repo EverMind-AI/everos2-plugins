@@ -8,6 +8,7 @@ import {
   estimateTokens,
   isAgentMemoryItem,
   renderAgentMemory,
+  reviewNotice,
 } from "./agent-memory.js";
 import { emptyLedger } from "./state.js";
 
@@ -267,7 +268,7 @@ function collabLine(hit, self, documentTokens) {
       const bits = [s.branch ? `branch ${oneLine(s.branch, 60)}` : "", ago(s.seen_at)].filter(Boolean);
       return `${s.agent ? `${who}'s ${oneLine(s.agent, 30)}` : who}${bits.length ? ` (${bits.join(", ")})` : ""}`;
     };
-    const parts = [`status ${oneLine(t.status, 20)}`];
+    const parts = [reviewNotice(t), `status ${oneLine(t.status, 20)}`].filter(Boolean);
     if (t.assignee) parts.push(`assigned to ${oneLine(t.assignee, 60)}`);
     if (t.live) parts.push(`being worked on now by ${live(t.live)}`);
     else if (t.holder) parts.push(`being worked on now by ${oneLine(t.holder, 60)}${t.holder_seen_at ? ` (seen ${minute(t.holder_seen_at)})` : ""}`);
@@ -298,7 +299,7 @@ function collabLine(hit, self, documentTokens) {
         const val = oneLine(i?.value || i?.rationale, 120);
         if (!val) return "";
         const who = i?.evidence?.speaker ? ` (${oneLine(i.evidence.speaker, 40)})` : "";
-        return `${val}${who}`;
+        return `${reviewNotice(i) ? `${reviewNotice(i)} ` : ""}${val}${who}`;
       })
       .filter(Boolean)
       .slice(0, 3);
@@ -316,7 +317,7 @@ function collabLine(hit, self, documentTokens) {
     const grounds = provenance({ evidence: hit.evidence, content: source }, self);
     return {
       kind: "Team knowledge",
-      text: `${badge}${about ? `${about}: ` : ""}${value}${what ? ` [${what}]` : ""}${grounds}`,
+      text: `${reviewNotice(it) ? `${reviewNotice(it)} ` : ""}${badge}${about ? `${about}: ` : ""}${value}${what ? ` [${what}]` : ""}${grounds}`,
       note: appendedEvidence(hit, source),
     };
   }
@@ -338,7 +339,7 @@ function collabLine(hit, self, documentTokens) {
   if (hit?.type === "memory" && hit.memory) {
     const text = oneLine(hit.memory.content);
     if (!text) return null;
-    return { kind: "Project memories", text: `${text}${provenance(hit.memory, self)}` };
+    return { kind: "Project memories", text: `${reviewNotice(hit.memory) ? `${reviewNotice(hit.memory)} ` : ""}${text}${provenance(hit.memory, self)}` };
   }
   return null;
 }
@@ -396,11 +397,12 @@ export function render(
       .filter((p) => !p.reference_only && p.content)
       .map((p) => "[Picture] " + p.content);
     const text = oneLine([item?.content, ...captions].filter(Boolean).join(" "));
-    if (!text || saysNothingNew(text, seen)) continue;
+    const review = reviewNotice(item);
+    if (!text || (!review && saysNothingNew(text, seen))) continue;
     seen.push(meaningfulTokens(text));
     const type = oneLine(item?.type ?? "memory", 40) || "memory";
     if (!byType.has(type)) byType.set(type, []);
-    const entry = `- ${text}${provenance(item, self)}${fromHere(item, ownSession)}`;
+    const entry = `- ${review ? `${review} ` : ""}${text}${provenance(item, self)}${fromHere(item, ownSession)}`;
     byType.get(type).push(entry);
     genericDetails.set(entry, { type, text });
   }
@@ -417,7 +419,9 @@ export function render(
     const suffix = hit?.this_session ? THIS_SESSION : "";
     const entry = `- ${line.text}${suffix}${line.note ? ` ${line.note}` : ""}`;
     // A single changed word or number in a qualification can reverse the claim.
-    if (line.note ? groups.get(heading)?.includes(entry) : saysNothingNew(line.text, seen)) continue;
+    const reviewed = reviewNotice(hit.item ?? hit.memory ?? hit.task)
+      || (hit.card?.items ?? []).some((item) => reviewNotice(item));
+    if (line.note || reviewed ? groups.get(heading)?.includes(entry) : saysNothingNew(line.text, seen)) continue;
     seen.push(meaningfulTokens(line.text));
     if (!groups.has(heading)) groups.set(heading, []);
     groups.get(heading).push(entry);

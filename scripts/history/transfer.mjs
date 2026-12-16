@@ -22,16 +22,16 @@ export async function verifyDestination(config) {
   if (!me?.subject?.id || (config.subject && me.subject.id !== config.subject)) {
     throw new Error("The engine did not confirm this profile's personal identity. Check your connection.");
   }
-  return me.subject.id;
+  return me;
 }
 
-export function localState(item, config) {
+export function localState(item, config, { allowProject = false, sourceRoots = hosts } = {}) {
   const { id, host } = item;
   const dirs = [];
   if (process.env.EVEROS_SYNC_STATE_DIR) dirs.push(path.join(process.env.EVEROS_SYNC_STATE_DIR, hostDirs[host]));
-  if (process.env.CLAUDE_PLUGIN_DATA || process.env.PLUGIN_DATA) dirs.push(config.dataDir);
+  if ((!allowProject || config.assistant === host) && (process.env.CLAUDE_PLUGIN_DATA || process.env.PLUGIN_DATA)) dirs.push(config.dataDir);
   const explicit = dirs[0];
-  if (host !== "antigravity") dirs.push(path.join(hosts[host], "plugins", "data", "everos-everos2"));
+  if (host !== "antigravity" && sourceRoots[host]) dirs.push(path.join(sourceRoots[host], "plugins", "data", "everos-everos2"));
   dirs.push(path.join(os.homedir(), ".everos2", "plugins", host));
   const key = connectionKey(config);
   let chosen;
@@ -41,7 +41,7 @@ export function localState(item, config) {
     if (detail.missing) continue;
     const { state } = applyConnectionScope(detail.state, key);
     if (!state.upload || state.hadOffGap) return { blocked: "upload off or private interval" };
-    if ([state, detail.state].some(s => s.destination === "project" || s.boundProject || s.project)) {
+    if (!allowProject && [state, detail.state].some(s => s.destination === "project" || s.boundProject || s.project)) {
       return { blocked: "project session" };
     }
     if (!chosen && (!explicit || explicit === dataDir)) chosen = { dataDir, state };
@@ -59,7 +59,7 @@ function userText(row) {
   return Array.isArray(msg.content) ? msg.content.map(b => b.text ?? "").join("\n") : msg.content;
 }
 
-async function readSnapshot(item, workspace, transcript) {
+export async function readSnapshot(item, workspace, transcript) {
   if (stamp(item.file) !== item.stamp) throw new Error("Transcript changed after preview. List it again.");
   const agy = item.host === "antigravity";
   const entries = [];

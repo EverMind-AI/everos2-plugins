@@ -93,10 +93,12 @@ export function mergeLedger(base, emitted) {
   for (const key of LEDGER_KEYS) {
     const incoming = Array.isArray(emitted?.[key]) ? emitted[key] : [];
     if (!incoming.length) continue;
-    const seen = new Set(next[key]);
     for (const id of incoming) {
-      if (typeof id === "string" && id && !seen.has(id)) {
-        seen.add(id);
+      if (typeof id === "string" && id && !next[key].includes(id)) {
+        // Keep the last delivered review state of this version. Retaining its
+        // older clean key would swallow a later clearing of the review.
+        const version = id.split("@review:")[0];
+        next[key] = next[key].filter((old) => old.split("@review:")[0] !== version);
         next[key].push(id);
         changed = true;
       }

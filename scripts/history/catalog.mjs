@@ -73,22 +73,36 @@ export async function* rows(file, onFirstLine) {
   }
 }
 
-async function metadata(host, file) {
+async function metadata(host, file, recent = false) {
+  let found;
+  let last = 0;
   for await (const row of rows(file)) {
+    const conversational = host === "codex"
+      ? (row.type === "response_item" && row.payload?.type === "message" && ["user", "assistant"].includes(row.payload?.role)) ||
+        (row.type === "event_msg" && ["user_message", "agent_message"].includes(row.payload?.type))
+      : !row.isSidechain && ["user", "assistant"].includes(row.type);
+    if (recent && conversational) {
+      const activity = Date.parse(row.timestamp ?? row.payload?.timestamp);
+      if (Number.isFinite(activity)) last = Math.max(last, activity);
+    }
+    if (found) continue;
     if (host === "codex") {
       if (row.type !== "session_meta") return null;
       const p = row.payload;
       if (p.source?.subagent || p.source === "subagent" || p.thread_source === "subagent") return null;
-      return { id: p.id ?? p.session_id, cwd: p.cwd, time: p.timestamp ?? row.timestamp };
+      found = { id: p.id ?? p.session_id, cwd: p.cwd, time: p.timestamp ?? row.timestamp };
+      if (!recent) return found;
+      continue;
     }
     if (row.isSidechain || !row.cwd || !row.sessionId) continue;
     if (row.sessionId !== path.basename(file, ".jsonl")) continue;
-    return { id: row.sessionId, cwd: row.cwd, time: row.timestamp };
+    found = { id: row.sessionId, cwd: row.cwd, time: row.timestamp };
+    if (!recent) return found;
   }
-  return null;
+  return found ? { ...found, time: last ? new Date(last).toISOString() : null } : null;
 }
 
-function agyCatalog(root, workspace, add, missing) {
+function agyCatalog(root, workspace, add, missing, recent = false) {
   const dbPath = path.join(root, "conversation_summaries.db");
   if (!fs.existsSync(dbPath)) return;
   const { DatabaseSync } = process.getBuiltinModule?.("node:sqlite") ?? {};
@@ -106,11 +120,11 @@ function agyCatalog(root, workspace, add, missing) {
       try {
         dirs = JSON.parse(row.workspace_uris).map(uri => fileURLToPath(uri));
       } catch { continue; }
-      if (!dirs.length || !dirs.every(dir => within(workspace, dir))) continue;
+      if (!dirs.length || !(recent ? dirs.some(dir => within(workspace, dir)) : dirs.every(dir => within(workspace, dir)))) continue;
       const log = path.join(root, "brain", id, ".system_generated", "logs");
       const file = ["transcript.jsonl", "transcript_full.jsonl"].map(name => path.join(log, name))
         .find(f => fs.lstatSync(f, { throwIfNoEntry: false })?.isFile());
-      if (file) add("antigravity", file, { id, cwd: dirs[0], time: row.last_modified_time, title: row.title });
+      if (file) add("antigravity", file, { id, cwd: dirs.find(dir => within(workspace, dir)), workspaces: dirs, time: row.last_modified_time, title: row.title });
       else missing.add("antigravity:" + id);
     }
   } finally { db.close(); }
@@ -131,7 +145,7 @@ export function stamp(file) {
   return check(file) + (path.basename(file) === "transcript.jsonl" ? "+" + check(full) : "");
 }
 
-export async function discover(workspace, selectedHosts) {
+export async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts } = {}) {
   const found = new Map();
   const missing = new Set();
   const warnings = [];
@@ -143,29 +157,34 @@ export async function discover(workspace, selectedHosts) {
     const { size, mtimeMs } = fs.statSync(file);
     const previous = found.get(key);
     if (previous && (previous.mtime > mtimeMs || (previous.mtime === mtimeMs && !previous.file.endsWith(".zst")))) return;
+    const activity = Date.parse(meta.time);
     found.set(key, {
       ...meta, host, file, key, stamp: before, size, mtime: mtimeMs,
-      time: Date.parse(meta.time) || mtimeMs,
+      time: Number.isFinite(activity) ? activity : recent ? null : mtimeMs,
+      ...(recent && !Number.isFinite(activity) ? { time_unknown: true } : {}),
     });
   }
   for (const host of selectedHosts) {
     if (host === "antigravity") {
-      const profiles = directories(path.join(home, ".amux", "agy-accounts", "profiles"));
-      const roots = [hosts.antigravity, ...profiles.map(p => path.join(p, "antigravity-cli"))];
+      const profiles = sourceRoots === hosts ? directories(path.join(home, ".amux", "agy-accounts", "profiles")) : [];
+      const roots = [sourceRoots.antigravity,
+        ...(recent && sourceRoots === hosts ? [path.join(home, ".gemini", "antigravity")] : []),
+        ...profiles.map(p => path.join(p, "antigravity-cli"))].flat().filter(Boolean);
       const seen = new Set();
       for (const root of roots) {
         if (!fs.existsSync(root)) continue;
         const resolved = fs.realpathSync(root);
         if (seen.has(resolved)) continue;
         seen.add(resolved);
-        try { agyCatalog(root, workspace, add, missing); }
+        try { agyCatalog(root, workspace, add, missing, recent); }
         catch { warnings.push("Cannot read an Antigravity index. Check permissions and Node.js SQLite support."); }
       }
       continue;
     }
     const codex = host === "codex";
-    const roots = codex ? ["sessions", "archived_sessions"].map(d => path.join(hosts.codex, d))
-      : directories(path.join(hosts[host], "projects"));
+    if (!sourceRoots[host]) continue;
+    const roots = codex ? ["sessions", "archived_sessions"].map(d => path.join(sourceRoots.codex, d))
+      : directories(path.join(sourceRoots[host], "projects"));
     for (const root of roots) {
       for (const file of logFiles(root, codex)) {
         if (file.endsWith(".zst") && !zlib.createZstdDecompress) {
@@ -174,11 +193,11 @@ export async function discover(workspace, selectedHosts) {
         }
         try {
           const before = stamp(file);
-          add(host, file, await metadata(host, file), before);
+          add(host, file, await metadata(host, file, recent), before);
         } catch { unreadable++; }
       }
     }
-    const titles = path.join(hosts.codex, "session_index.jsonl");
+    const titles = path.join(sourceRoots.codex ?? "", "session_index.jsonl");
     if (codex && fs.existsSync(titles)) {
       try {
         for await (const row of rows(titles)) {

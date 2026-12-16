@@ -37,7 +37,7 @@ async function inspect(client, item, config, subject) {
 }
 
 export async function retrySelected(items, config, rl) {
-  const subject = await verifyDestination(config);
+  const me = await verifyDestination(config);
   const client = createClient({
     ...config,
     fetchImpl: (url, options) => fetch(url, { ...options, redirect: "error" }),
@@ -46,7 +46,7 @@ export async function retrySelected(items, config, rl) {
   let failed = 0;
   for (const item of items) {
     try {
-      const target = await inspect(client, item, config, subject);
+      const target = await inspect(client, item, config, me.subject.id);
       if (target.skipped) {
         console.log(item.key, "SKIP", target.skipped);
       } else {

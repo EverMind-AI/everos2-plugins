@@ -7,6 +7,7 @@
  */
 
 import { includesCredential } from "./credentials.js";
+import { reviewNotice } from "./agent-memory.js";
 
 export class EverosError extends Error {
   constructor(status, code, message, details) {
@@ -92,6 +93,10 @@ export function createClient({ url, key, fetchImpl = fetch }) {
     add(body, signal) { return call("POST", "/memories/add", body, signal); },
     consolidate(body = {}, signal) { return call("POST", "/memories/consolidate", body, signal); },
     getTask(id, signal) { return call("GET", `/tasks/${encodeURIComponent(id)}`, undefined, signal); },
+    createImport(body, signal) { return call("POST", "/imports", body, signal); },
+    getImport(id, signal) { return call("GET", `/imports/${encodeURIComponent(id)}`, undefined, signal); },
+    listImports(signal) { return call("GET", "/imports", undefined, signal); },
+    updateImport(id, body, signal) { return call("PATCH", `/imports/${encodeURIComponent(id)}`, body, signal); },
     /** What this session works on now; answers who else changes the same files and the tasks it looks like. */
     reportActivity(projectId, body, signal) {
       return call("POST", `/collab/projects/${encodeURIComponent(projectId)}/activity`, body, signal);
@@ -125,7 +130,8 @@ export function createClient({ url, key, fetchImpl = fetch }) {
           if (m?.scope && m.scope.kind !== "subject") continue;
           if (m?.data?.profile_kind && m.data.profile_kind !== "user") continue;
           const text = typeof m?.content === "string" ? m.content.trim() : "";
-          if (text) lines.push(text);
+          const review = reviewNotice(m);
+          if (text) lines.push(review ? text.split("\n").map((line) => `${review} ${line}`).join("\n") : text);
         }
         const next = typeof data?.next_cursor === "string" && data.next_cursor ? data.next_cursor : null;
         if (!next || next === cursor) break;

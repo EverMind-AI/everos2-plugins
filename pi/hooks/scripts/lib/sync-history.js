@@ -13,7 +13,7 @@ import { scanCompactions, scanToTaggedMessages, transcriptFloor } from "./transc
 const SYNC_COMMAND = COMMAND_PREFIX + "sync";
 
 /** Replay a single transcript snapshot after its destination and upload switch are authorized. */
-export async function syncHistory(client, hostSessionId, input, { config, debug, snapshot, onSynced }, signal, syncGen, engineLastSeq) {
+export async function syncHistory(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
   const connKey = connectionKey(config);
   const state = readStateDetail(config.dataDir, hostSessionId).state;
   const transcriptPath = input.transcript_path ?? state.transcriptPath;
@@ -31,6 +31,7 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
   }).filter((t) => t.message.role !== "user" || parseCommand(t.message.content) === null);
 
   const saveEmptyFloor = async () => {
+    if (messageIds) return;
     const floor = await transcriptFloor(transcriptPath);
     if (!floor) return;
     mutateState(
@@ -67,7 +68,14 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
     engineLastSeq: engineLastSeq ?? 0,
     transcriptPath,
   });
-  const tagged = allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
+  // A durable import freezes the already-previewed set. New live messages
+  // must not silently join that selection when its original file grows.
+  const selected = messageIds ? new Set(messageIds) : null;
+  const tagged = selected
+    ? allTagged.filter((t) => selected.has(t.message.message_id))
+    : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
+  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
+  await onPrepared?.(tagged.map(t => t.message));
   if (!tagged.length) {
     await saveEmptyFloor();
     onSynced?.(0);
@@ -84,13 +92,16 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
       || (!state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
     ),
   );
+  const plannedCompactions = selected
+    ? new Set(tagged.map(t => t.compactionId).filter(Boolean))
+    : allowedCompactions;
   const syncIntent = prevIntentMatches
     ? state.syncIntent
     : {
       engineLastSeqAtStart: engineLastSeq ?? 0,
       ...(scan.fileId ? { fileId: scan.fileId } : {}),
       ...(transcriptPath ? { transcriptPath } : {}),
-      ...(allowedCompactions.size > 0 ? { plannedCompactions: [...allowedCompactions] } : {}),
+      ...(plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {}),
       ...(hasTrustedFrontier(state, scan, transcriptPath)
         ? { frontierBefore: frontierIndex(scan, state, transcriptPath) }
         : {}),
@@ -155,8 +166,10 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
           return null;
         }
         const next = { ...cur };
-        delete next.hadOffGap;
-        delete next.pendingCompactions;
+        if (!selected) {
+          delete next.hadOffGap;
+          delete next.pendingCompactions;
+        }
         // Only clear syncIntent once every planned compaction still present
         // in `scan` is confirmed committed in `engineCompactions`.
         const scanCompIds = new Set(scan.compactions.map((c) => c.id));
@@ -164,17 +177,25 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
         const missingPlanned = (next.syncIntent?.plannedCompactions ?? [])
           .filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
         if (missingPlanned.length === 0) delete next.syncIntent;
-        if (transcriptPath) {
+        const endIndex = selected
+          ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1)
+          : scan.lastEntryIndex;
+        const floor = next.privacyFloor;
+        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath &&
+          (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
+        if (transcriptPath && endIndex >= 0 && !laterFloor) {
           next.privacyFloor = {
             path: transcriptPath,
-            entryIndex: scan.lastEntryIndex,
+            entryIndex: endIndex,
             privacyGen: syncGen,
             ...(Number.isFinite(scan.ino) ? { ino: scan.ino } : {}),
             ...(scan.fileId ? { fileId: scan.fileId } : {}),
           };
         }
         if (syncedTurns.length > 0) {
-          next.allowedTurns = syncedTurns;
+          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath)
+            ? [...new Set([...(next.allowedTurns ?? []), ...syncedTurns])]
+            : syncedTurns;
           if (transcriptPath) next.allowedTurnsPath = transcriptPath;
         }
         return next;

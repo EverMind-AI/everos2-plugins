@@ -108,14 +108,14 @@ function pickProfile(saved, wanted) {
 
 // An existing shared installation stays shared until a person explicitly opts
 // in. Never shadow an explicit profile, key or location with an assistant file.
-function resolveClientFile(env, home, independent) {
+function resolveClientFile(env, home, independent, assistant) {
   const pinned = nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG);
   const legacy = expandHome(pinned ?? DEFAULT_CLIENT_CONFIG, home);
   if (pinned || nonBlank(env.EVEROS_PROFILE) || nonBlank(env.EVEROS_KEY) || nonBlank(env.EVEROS_URL)) {
     if (independent) throw new Error("Unset the explicit EverOS profile, config, URL and key before connecting independently.");
     return legacy;
   }
-  const local = path.join(path.dirname(legacy), "assistants", AGENT_NAME, "client.json");
+  const local = path.join(path.dirname(legacy), "assistants", assistant, "client.json");
   if (independent || fs.existsSync(local)) return local;
   const shared = readJsonObject(legacy);
   return shared.key || shared.url || Object.keys(shared.profiles ?? {}).length ? legacy : local;
@@ -132,9 +132,9 @@ function resolveClientFile(env, home, independent) {
  *   (`memory: "all"`, `lang: "auto"`). Kept separate from `client.json` so keys
  *   and user preferences never share one file.
  */
-export function loadConfig(env = process.env, { independent = false } = {}) {
+export function loadConfig(env = process.env, { independent = false, assistant = AGENT_NAME } = {}) {
   const home = nonBlank(env.HOME) ?? os.homedir();
-  const clientConfig = resolveClientFile(env, home, independent);
+  const clientConfig = resolveClientFile(env, home, independent, assistant);
   const pluginConfig = expandHome(nonBlank(env.EVEROS_PLUGIN_CONFIG) ?? DEFAULT_PLUGIN_CONFIG, home);
   const { name: profile, entry: saved } = pickProfile(readJsonObject(clientConfig), nonBlank(env.EVEROS_PROFILE));
   const prefs = readJsonObject(pluginConfig);
@@ -179,6 +179,7 @@ export function loadConfig(env = process.env, { independent = false } = {}) {
   );
 
   return {
+    assistant,
     url: normalizeUrl(nonBlank(env.EVEROS_URL) ?? nonBlank(saved.url)),
     key,
     // The subject the saved key belongs to, used only to label the user's
@@ -195,7 +196,7 @@ export function loadConfig(env = process.env, { independent = false } = {}) {
     consolidateIdleCount,
     consolidateIdleMs,
     consolidateCheckIntervalMs,
-    dataDir: nonBlank(env.CLAUDE_PLUGIN_DATA) ?? nonBlank(env.PLUGIN_DATA) ?? path.join(home, ".everos2", "plugins", AGENT_NAME),
+    dataDir: nonBlank(env.CLAUDE_PLUGIN_DATA) ?? nonBlank(env.PLUGIN_DATA) ?? path.join(home, ".everos2", "plugins", assistant),
     recallTimeoutMs: boundedInt(rawTimeout, RECALL_DEADLINE_MS, RECALL_DEADLINE_MIN_MS, RECALL_DEADLINE_MAX_MS),
     verbose: truthy(env.EVEROS_PLUGIN_VERBOSE),
     debug: truthy(env.EVEROS_PLUGIN_DEBUG),

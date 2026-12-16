@@ -115,6 +115,23 @@ paste the code or full invitation into a new session so the agent calls the
 `~/.config/everos2/client.json` with mode `0600` and never returns the secret
 key to the model).
 
+### Import recent sessions with your agent
+
+After connecting, ask your agent to import the last five days of sessions
+from this workspace. You can choose any whole number of days from 1 to 7.
+Joining alone never starts an import. Review each session's destination
+before confirming. Existing bindings stay in place. A project invitation
+does not determine where other sessions go.
+
+The import-history skill uses a bundled Node.js script. All eight adapters
+can start the workflow. Local history can come from Claude Code, Codex and
+Antigravity. Use Node.js 24 or later for all formats. The selected sessions
+are uploaded in full, including earlier messages.
+
+Ask your agent for progress or open **Me → Sessions → Import history** in
+a compatible web or desktop app. Resume an interrupted upload on the
+original device. If the engine lacks the import API, upgrade it first.
+
 ### Sync a workspace from the terminal
 
 Run `everos sync --list` in a workspace to preview local sessions. Use

@@ -404,7 +404,7 @@ export async function redeemInvite({
   return {
     ok: true,
     data: { subject_id: data.subject_id, project_id: data.project_id, status: data.status, access: data.access, key_reused: Boolean(data.key_reused), kind: data.kind ?? (isDevice ? "device" : "named") },
-    message: `${headline} ${savedNote}; memory is active from your next message.${envOverrideNote}`,
+    message: `${headline} ${savedNote}; memory is active from your next message.${envOverrideNote} You can ask later to import this workspace's recent session history (up to 7 days). No reply is required now. Preview each session's actual destination before importing; the invitation project is not the default. Use the import-history skill.`,
   };
 }
 

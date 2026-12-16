@@ -1,4 +1,5 @@
 import { onboarding } from "./connection.js";
+import { fileURLToPath } from "node:url";
 import { statusLine } from "./commands.js";
 import { isConnected, isLoopback } from "./config.js";
 import { maybeConsolidate } from "./consolidate.js";
@@ -140,5 +141,8 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
     }
     context = parts.join("\n\n");
   }
+  const skill = fileURLToPath(new URL("../../../skills/import-history/SKILL.md", import.meta.url));
+  const historyHint = `When the user asks to import recent workspace history, check its progress, or resume an import, read the import-history skill at ${JSON.stringify(skill)} and use its bundled script. Importing is optional and requires a confirmed preview.`;
+  context = [context, historyHint].filter(Boolean).join("\n\n");
   return { message: lines.join("\n"), on: true, context };
 }

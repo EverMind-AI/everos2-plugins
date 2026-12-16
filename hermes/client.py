@@ -1265,7 +1265,13 @@ def redeem_invite(
             "key_reused": key_reused,
             "kind": data.get("kind") or ("device" if is_device else "named"),
         },
-        "message": f"{headline} {saved_note}; memory is active from your next message.{env_note}",
+        "message": (
+            f"{headline} {saved_note}; memory is active from your next message.{env_note} "
+            "You can ask later to import this workspace's recent session history "
+            "(up to 7 days). No reply is required now. Preview each session's actual destination "
+            "before importing; the invitation project is not the default. "
+            "Use the import-history skill."
+        ),
     }
 
 
@@ -1452,7 +1458,33 @@ class Everos2Client:
                         continue
                     text = m.get("content")
                     if isinstance(text, str) and text.strip():
-                        lines.append(text.strip())
+                        # This client also runs as a standalone CLI. Keep its
+                        # profile projection independent of provider imports.
+                        labels = {
+                            "purge": "source removed",
+                            "correct": "source corrected",
+                        }
+                        reasons = sorted(
+                            {
+                                labels.get(r.get("reason"), "source changed")
+                                for r in m.get("reviews") or []
+                                if isinstance(r, dict)
+                            }
+                        )
+                        notice = (
+                            "[Needs review: " + "; ".join(reasons) + "]"
+                            if reasons
+                            else "[Due for review]"
+                            if m.get("stale")
+                            else ""
+                        )
+                        lines.append(
+                            "\n".join(
+                                f"{notice} {line}" for line in text.strip().splitlines()
+                            )
+                            if notice
+                            else text.strip()
+                        )
             nxt = data.get("next_cursor")
             if not isinstance(nxt, str) or not nxt or nxt == cursor:
                 break

@@ -81,11 +81,14 @@ class AgentLedger:
     experiences: set[str] = field(default_factory=set)
 
     def merge(self, emitted: dict[str, list[str]]) -> None:
-        self.tasks.update(emitted.get("tasks", ()))
-        self.lines.update(emitted.get("lines", ()))
-        self.states.update(emitted.get("states", ()))
-        self.constraints.update(emitted.get("constraints", ()))
-        self.experiences.update(emitted.get("experiences", ()))
+        for name in ("tasks", "lines", "states", "constraints", "experiences"):
+            bucket = getattr(self, name)
+            for key in emitted.get(name, ()):
+                version = key.split("@review:", 1)[0]
+                bucket.difference_update(
+                    {old for old in bucket if old.split("@review:", 1)[0] == version}
+                )
+                bucket.add(key)
 
     def clear(self) -> None:
         self.tasks.clear()
@@ -311,7 +314,12 @@ def _pack_history(
         while low <= high:
             side = (low + high) // 2
             clipped = [
-                [role, text if len(text) <= 2 * side + 1 else text[:side] + "\u2026" + text[-side:]]
+                [
+                    role,
+                    text
+                    if len(text) <= 2 * side + 1
+                    else text[:side] + "\u2026" + text[-side:],
+                ]
                 for role, text in turn
             ]
             if fits(clipped):
@@ -393,14 +401,49 @@ def is_agent_memory_item(item: Any) -> bool:
     return item_type in allowed or (prefix == "brief" and item_type in _AGENT_TYPE_SET)
 
 
+def review_notice(item: Mapping[str, Any]) -> str:
+    data = item.get("data")
+    if isinstance(data, Mapping):
+        nested = data.get("item") or data.get("task")
+        if isinstance(nested, Mapping) and (notice := review_notice(nested)):
+            return notice
+    reviews = item.get("reviews") or []
+    reasons = {r.get("reason") for r in reviews if isinstance(r, Mapping)}
+    tags = item.get("tags") or {}
+    notes = []
+    if "purge" in reasons:
+        notes.append("source removed")
+    if "correct" in reasons:
+        notes.append("source corrected")
+    if (
+        item.get("needs_review")
+        or tags.get("needs_review")
+        or tags.get("stale")
+        or item.get("stale_reason")
+    ):
+        notes.append("source changed")
+    if notes or reasons:
+        return "[Needs review" + (": " + "; ".join(notes) if notes else "") + "]"
+    return "[Due for review]" if item.get("stale") else ""
+
+
 def ledger_key(item: Mapping[str, Any]) -> str:
     item_id = str(item.get("id") or "")
     if not item_id:
         return ""
     ver = item.get("version")
     if isinstance(ver, int) and not isinstance(ver, bool) and ver > 0:
-        return f"{item_id}@v{ver}"
-    return item_id
+        item_id = f"{item_id}@v{ver}"
+    causes = sorted(
+        f"{r.get('reason')}:{r.get('cause')}"
+        for r in item.get("reviews") or []
+        if isinstance(r, Mapping)
+    )
+    return (
+        item_id + "@review:" + json.dumps(causes, separators=(",", ":"))
+        if causes
+        else item_id
+    )
 
 
 def _split_name_desc(content: Any) -> tuple[str, str]:
@@ -489,7 +532,13 @@ def render_agent_memory(
             if name:
                 above.append(name)
         elif kind == "task":
-            is_new = route == "task/new" and key not in seen_tasks
+            prior_review = any(
+                old.startswith(key.split("@review:", 1)[0] + "@review:")
+                for old in seen_tasks
+            )
+            is_new = key not in seen_tasks and (
+                route == "task/new" or bool(review_notice(item)) or prior_review
+            )
             if is_new:
                 head_parts = [
                     _open_tag(
@@ -501,6 +550,8 @@ def render_agent_memory(
                 heading = "\n".join(head_parts)
             else:
                 heading = _open_tag("states", {"task": name})
+            if review_notice(item):
+                heading += "\n" + review_notice(item)
             current_task = {
                 "id": item_id,
                 "key": key,
@@ -517,7 +568,9 @@ def render_agent_memory(
             above = []
         elif kind == "brief" and current_task is not None:
             if current_task["is_new"] and item.get("content"):
-                current_task["briefs"].append(str(item["content"]))
+                current_task["briefs"].append(
+                    " ".join(filter(None, [review_notice(item), str(item["content"])]))
+                )
         elif kind in ("summary", "state") and current_task is not None:
             bucket = seen_lines if kind == "summary" else seen_states
             if key and key in bucket:
@@ -580,10 +633,12 @@ def render_agent_memory(
             else ""
         )
         cleaned = escape_raw_xml_text(raw.rstrip(_TRAILING_PUNCT))
-        return f"- {hist}{cleaned} {_item_mark(prefix, leaf['item'], lang, w['comma'])}"
+        notice = review_notice(leaf["item"])
+        return f"- {notice + ' ' if notice else ''}{hist}{cleaned} {_item_mark(prefix, leaf['item'], lang, w['comma'])}"
 
     def _rule_bullet(prefix: str, item: Mapping[str, Any]) -> str:
-        return f"- {_clean_item_text(item.get('content'))} {_item_mark(prefix, item, lang, w['comma'])}"
+        notice = review_notice(item)
+        return f"- {notice + ' ' if notice else ''}{_clean_item_text(item.get('content'))} {_item_mark(prefix, item, lang, w['comma'])}"
 
     has_tasks = any(t["is_new"] or t["leaves"] for t in tasks)
     has_rules = bool(rules or lessons)

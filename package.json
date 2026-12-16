@@ -24,7 +24,8 @@
       "./pi/index.js"
     ],
     "skills": [
-      "./pi/skills/project-memory/SKILL.md"
+      "./pi/skills/project-memory/SKILL.md",
+      "./pi/skills/import-history/SKILL.md"
     ]
   },
   "engines": {

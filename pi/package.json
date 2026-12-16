@@ -13,7 +13,8 @@
       "./index.js"
     ],
     "skills": [
-      "./skills/project-memory/SKILL.md"
+      "./skills/project-memory/SKILL.md",
+      "./skills/import-history/SKILL.md"
     ]
   },
   "engines": {
