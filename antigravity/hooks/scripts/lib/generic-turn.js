@@ -1,4 +1,4 @@
-import { isSetupMessage } from "./credentials.js";
+import { isSetupMessage, omitMemoryCleanupTurns } from "./credentials.js";
 import crypto from "node:crypto";
 import { parseCommand } from "./commands.js";
 import { MESSAGE_ID_MAX_LEN, TOOL_RESULT_MAX_CHARS } from "./constants.js";
@@ -88,7 +88,7 @@ export function stableMessageId(prefix, seed) {
  * into strict EverOS `/api/v3/memories/add` messages (`sender_id`, integer ms `timestamp`,
  * `message_id`, OpenAI-format `tool_calls`, and `tool_call_id` for tool messages).
  */
-export function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs } = {}) {
+export function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
   const out = [];
   const items = Array.isArray(rawMessages) ? rawMessages : [];
   let anchorTs = parseTimestampMs(baseTs);
@@ -229,5 +229,5 @@ export function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "
       seq++;
     }
   }
-  return out;
+  return filterCleanup ? omitMemoryCleanupTurns(out) : out;
 }

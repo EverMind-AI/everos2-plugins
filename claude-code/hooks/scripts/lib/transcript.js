@@ -1,4 +1,4 @@
-import { isSetupMessage } from "./credentials.js";
+import { hasMemoryCleanupCall, isSetupMessage, omitMemoryCleanupTurns } from "./credentials.js";
 import fs from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -407,7 +407,7 @@ export async function transcriptFloor(filePath) {
   return { path: filePath, ino: scan.ino, fileId: scan.fileId, entryIndex: scan.lastEntryIndex };
 }
 
-function toEverosMessagesIndexed(entries, entryIndices, { userId, agentId, knownToolCalls } = {}) {
+function toEverosMessagesIndexed(entries, entryIndices, { userId, agentId, knownToolCalls, filterCleanup = true } = {}) {
   const rows = [];
   let previousTs = firstMillis(entries);
   let openAssistant = null;
@@ -519,7 +519,7 @@ function toEverosMessagesIndexed(entries, entryIndices, { userId, agentId, known
       },
     });
   }
-  return kept;
+  return filterCleanup ? omitMemoryCleanupTurns(kept, (r) => r.message) : kept;
 }
 
 export function toEverosMessages(entries, options = {}) {
@@ -544,6 +544,7 @@ export function scanToTaggedMessages(
 ) {
   const out = [];
   const knownByTurn = new Map();
+  const cleanupTurns = new Set();
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
       if (shouldIncludeCompaction(event.compaction, includeCompactions)) {
@@ -562,12 +563,16 @@ export function scanToTaggedMessages(
       userId,
       agentId,
       knownToolCalls: knownByTurn.get(tid),
+      filterCleanup: !event.turnId,
     });
+    if (event.turnId && rows.some((r) => hasMemoryCleanupCall(r.message))) {
+      cleanupTurns.add(event.turnId);
+    }
     for (const row of rows) {
       out.push({ message: row.message, entryIndex: row.entryIndex, turnId: event.turnId, compactionId: null });
     }
   }
-  return out;
+  return cleanupTurns.size ? out.filter((item) => !item.turnId || !cleanupTurns.has(item.turnId)) : out;
 }
 
 /**
@@ -583,6 +588,7 @@ export function turnToTaggedMessages(
   const turnEnd = scan?.turnEnd?.get(turnId);
   const upper = turnEnd === undefined ? Infinity : turnEnd;
   const knownToolCalls = new Set();
+  let isCleanup = false;
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
       if (event.compaction.entryIndex <= upper && allowedCompactions.has(event.compaction.id)) {
@@ -596,12 +602,18 @@ export function turnToTaggedMessages(
       continue;
     }
     if (event.turnId !== turnId) continue;
-    const rows = toEverosMessagesIndexed(event.entries, event.entryIndices, { userId, agentId, knownToolCalls });
+    const rows = toEverosMessagesIndexed(event.entries, event.entryIndices, {
+      userId,
+      agentId,
+      knownToolCalls,
+      filterCleanup: false,
+    });
+    if (rows.some((r) => hasMemoryCleanupCall(r.message))) isCleanup = true;
     for (const row of rows) {
       out.push({ message: row.message, entryIndex: row.entryIndex, turnId, compactionId: null });
     }
   }
-  return out;
+  return isCleanup ? [] : out;
 }
 
 function looksComplete(turn) {

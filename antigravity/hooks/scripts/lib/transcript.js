@@ -7,6 +7,7 @@ import {
   diskTranscriptFloor,
   emptyScan,
   fileIdentity,
+  isCleanupTurn,
   readConversationBeforeFromScan,
   scanToTaggedMessages as genericScanToTagged,
   turnToTaggedMessages as genericTurnToTagged,
@@ -279,7 +280,7 @@ export async function readAllMessages(transcriptPath, { userId = "user", agentId
 
 export async function readLatestTurn(transcriptPath, fallback, { userId = "user", agentId = "antigravity", turnKey = "agy" } = {}) {
   const scan = await scanCompactions(transcriptPath);
-  if (scan.lastUserWasCommand) return [];
+  if (scan.lastUserWasCommand || isCleanupTurn(scan, scan.turnOrder?.at(-1))) return [];
   const fromDisk = scanToTaggedMessages(scan, { userId, agentId, includeCompactions: "none" }).map((r) => r.message);
   if (fromDisk.length) {
     let start = fromDisk.length - 1;

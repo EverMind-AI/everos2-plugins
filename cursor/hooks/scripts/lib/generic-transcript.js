@@ -16,6 +16,7 @@ import {
   stripInjectedEverosContext,
   toEverosTurnMessages,
 } from "./generic-turn.js";
+import { hasMemoryCleanupCall, omitMemoryCleanupTurns } from "./credentials.js";
 import { AGENT_NAME } from "./constants.js";
 import { connectionKey, mutateState, readStateDetail } from "./state.js";
 
@@ -149,7 +150,7 @@ export function buildScanFromRaw(
       }
       currentSeg.entries.push({ ...item, ts });
       currentSeg.entryIndices.push(entryIndex);
-      const preview = toEverosTurnMessages([{ ...item, ts }], { userId: "user", agentId, turnKey, baseTs: ts });
+      const preview = toEverosTurnMessages([{ ...item, ts }], { userId: "user", agentId, turnKey, baseTs: ts, filterCleanup: false });
       for (const m of preview) messageIndex.set(m.message_id, entryIndex);
       continue;
     }
@@ -171,7 +172,7 @@ export function buildScanFromRaw(
       }
       currentSeg.entries.push({ ...item, ts });
       currentSeg.entryIndices.push(entryIndex);
-      const preview = toEverosTurnMessages([{ ...item, ts }], { userId: "user", agentId, turnKey, baseTs: ts });
+      const preview = toEverosTurnMessages([{ ...item, ts }], { userId: "user", agentId, turnKey, baseTs: ts, filterCleanup: false });
       for (const m of preview) messageIndex.set(m.message_id, entryIndex);
     }
   }
@@ -214,6 +215,7 @@ function convertSegmentRows(event, { userId, agentId, turnKey, knownToolCalls })
       agentId,
       turnKey: `${turnKey}:${entryIndex}`,
       baseTs: entry.ts ?? (lastTs !== null ? lastTs + 1 : undefined),
+      filterCleanup: false,
     });
     for (const msg of msgs) {
       if (lastTs !== null && msg.timestamp <= lastTs) {
@@ -231,6 +233,20 @@ function convertSegmentRows(event, { userId, agentId, turnKey, knownToolCalls })
   return rows;
 }
 
+/** Whether any entry in `turnId` invokes a memory cleanup/audit/edit tool. */
+export function isCleanupTurn(scan, turnId) {
+  if (!scan || !turnId) return false;
+  for (const event of scan.events ?? []) {
+    if (event.kind === "compaction" || event.turnId !== turnId) continue;
+    for (const entry of event.entries ?? []) {
+      if (hasMemoryCleanupCall(entry)) return true;
+      const msgs = toEverosTurnMessages([entry], { filterCleanup: false });
+      if (msgs.some(hasMemoryCleanupCall)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Convert a generic `scan` into tagged `{ message, entryIndex, turnId, compactionId }`
  * items in exact physical event order.
@@ -241,6 +257,7 @@ export function scanToTaggedMessages(
 ) {
   const out = [];
   const knownByTurn = new Map();
+  const cleanupTurns = new Set();
   const turnKey = scan?.turnKey ?? "history";
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
@@ -257,9 +274,14 @@ export function scanToTaggedMessages(
     const tid = event.turnId ?? "__none__";
     if (!knownByTurn.has(tid)) knownByTurn.set(tid, new Set());
     const rows = convertSegmentRows(event, { userId, agentId, turnKey, knownToolCalls: knownByTurn.get(tid) });
-    out.push(...rows);
+    if (event.turnId) {
+      if (rows.some((r) => hasMemoryCleanupCall(r.message))) cleanupTurns.add(event.turnId);
+      out.push(...rows);
+    } else {
+      out.push(...omitMemoryCleanupTurns(rows, (r) => r.message));
+    }
   }
-  return out;
+  return cleanupTurns.size ? out.filter((item) => !item.turnId || !cleanupTurns.has(item.turnId)) : out;
 }
 
 /**
@@ -276,6 +298,7 @@ export function turnToTaggedMessages(
   const upper = turnEnd === undefined ? Infinity : turnEnd;
   const knownToolCalls = new Set();
   const turnKey = scan?.turnKey ?? "history";
+  let isCleanup = false;
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
       if (event.compaction.entryIndex <= upper && allowedCompactions.has(event.compaction.id)) {
@@ -290,9 +313,14 @@ export function turnToTaggedMessages(
     }
     if (turnId && event.turnId !== turnId) continue;
     const rows = convertSegmentRows(event, { userId, agentId, turnKey, knownToolCalls });
-    out.push(...rows);
+    if (turnId) {
+      if (rows.some((r) => hasMemoryCleanupCall(r.message))) isCleanup = true;
+      out.push(...rows);
+    } else {
+      out.push(...omitMemoryCleanupTurns(rows, (r) => r.message));
+    }
   }
-  return out;
+  return isCleanup ? [] : out;
 }
 
 /**

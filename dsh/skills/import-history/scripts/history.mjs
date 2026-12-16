@@ -47,6 +47,66 @@ function isSetupMessage(message) {
     (list) => Array.isArray(list) && list.some(isJoin)
   );
 }
+var MEMORY_CLEANUP_TOOL = /^(?:everos_)?memory_(?:audit|purge|correct|correct_batch)$/i;
+var MCP_DISPATCH_TOOL = /^(?:call_mcp_tool|use_mcp_tool|mcp_call)$/i;
+var CODE_RUNNER_TOOL = /^(?:exec|code_execution|js_repl|run_code)$/i;
+var CODE_CLEANUP_REF = /\b(?:tools\s*(?:\.\s*|\[\s*['"])|mcp__[\w-]+__)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b/i;
+function isMemoryCleanupTool(name) {
+  if (typeof name !== "string" || !name) return false;
+  const tail = name.split(/__|[.:/]/).at(-1) ?? "";
+  return MEMORY_CLEANUP_TOOL.test(tail);
+}
+function isWrappedMemoryCleanupCall(call) {
+  if (!call || typeof call !== "object") return false;
+  const rawName = call.function?.name ?? call.name ?? call.tool;
+  if (typeof rawName !== "string" || !rawName) return false;
+  const tail = rawName.split(/__|[.:/]/).at(-1) ?? "";
+  const rawArgs = call.function?.arguments ?? call.arguments ?? call.input ?? call.args ?? call.state?.input;
+  if (MCP_DISPATCH_TOOL.test(tail)) {
+    let parsed = rawArgs;
+    if (typeof rawArgs === "string") {
+      try {
+        parsed = JSON.parse(rawArgs);
+      } catch {
+        parsed = null;
+      }
+    }
+    if (parsed && typeof parsed === "object") {
+      return [parsed.ToolName, parsed.tool_name, parsed.tool, parsed.name].some(isMemoryCleanupTool);
+    }
+    return false;
+  }
+  if (CODE_RUNNER_TOOL.test(tail)) {
+    const text = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs ?? "");
+    return CODE_CLEANUP_REF.test(text);
+  }
+  return false;
+}
+function hasMemoryCleanupCall(message) {
+  if (!message || typeof message !== "object") return false;
+  const matchesCall = (call) => [call?.name, call?.function?.name, call?.tool].some(isMemoryCleanupTool) || isWrappedMemoryCleanupCall(call);
+  return [message.tool_calls, message.toolCalls, message.content].some(
+    (list) => Array.isArray(list) && list.some(matchesCall)
+  );
+}
+function omitMemoryCleanupTurns(items, getMessage = (item) => item) {
+  const out = [];
+  let bucket = [];
+  let dirty = false;
+  const flush = () => {
+    if (bucket.length && !dirty) out.push(...bucket);
+    bucket = [];
+    dirty = false;
+  };
+  for (const item of items) {
+    const msg = getMessage(item);
+    if (msg?.role === "user" && bucket.length) flush();
+    if (hasMemoryCleanupCall(msg)) dirty = true;
+    bucket.push(item);
+  }
+  flush();
+  return out;
+}
 
 // clients/plugins/claude-code/hooks/scripts/lib/transcript.js
 import fs2 from "node:fs/promises";
@@ -972,7 +1032,7 @@ async function transcriptFloor(filePath) {
   if (!scan.fileId) return null;
   return { path: filePath, ino: scan.ino, fileId: scan.fileId, entryIndex: scan.lastEntryIndex };
 }
-function toEverosMessagesIndexed(entries, entryIndices, { userId, agentId, knownToolCalls } = {}) {
+function toEverosMessagesIndexed(entries, entryIndices, { userId, agentId, knownToolCalls, filterCleanup = true } = {}) {
   const rows2 = [];
   let previousTs = firstMillis(entries);
   let openAssistant = null;
@@ -1065,7 +1125,7 @@ function toEverosMessagesIndexed(entries, entryIndices, { userId, agentId, known
       }
     });
   }
-  return kept;
+  return filterCleanup ? omitMemoryCleanupTurns(kept, (r) => r.message) : kept;
 }
 function toEverosMessages(entries, options = {}) {
   return toEverosMessagesIndexed(entries, null, options).map((r) => r.message);
@@ -1080,6 +1140,7 @@ function shouldIncludeCompaction(compaction, policy) {
 function scanToTaggedMessages(scan, { userId, agentId, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const out = [];
   const knownByTurn = /* @__PURE__ */ new Map();
+  const cleanupTurns = /* @__PURE__ */ new Set();
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
       if (shouldIncludeCompaction(event.compaction, includeCompactions)) {
@@ -1097,19 +1158,24 @@ function scanToTaggedMessages(scan, { userId, agentId, includeCompactions = "all
     const rows2 = toEverosMessagesIndexed(event.entries, event.entryIndices, {
       userId,
       agentId,
-      knownToolCalls: knownByTurn.get(tid)
+      knownToolCalls: knownByTurn.get(tid),
+      filterCleanup: !event.turnId
     });
+    if (event.turnId && rows2.some((r) => hasMemoryCleanupCall(r.message))) {
+      cleanupTurns.add(event.turnId);
+    }
     for (const row of rows2) {
       out.push({ message: row.message, entryIndex: row.entryIndex, turnId: event.turnId, compactionId: null });
     }
   }
-  return out;
+  return cleanupTurns.size ? out.filter((item) => !item.turnId || !cleanupTurns.has(item.turnId)) : out;
 }
 function turnToTaggedMessages(scan, turnId, { userId, agentId, allowedCompactions = /* @__PURE__ */ new Set(), emptyCompactionSummary = false } = {}) {
   const out = [];
   const turnEnd = scan?.turnEnd?.get(turnId);
   const upper = turnEnd === void 0 ? Infinity : turnEnd;
   const knownToolCalls = /* @__PURE__ */ new Set();
+  let isCleanup = false;
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
       if (event.compaction.entryIndex <= upper && allowedCompactions.has(event.compaction.id)) {
@@ -1123,12 +1189,18 @@ function turnToTaggedMessages(scan, turnId, { userId, agentId, allowedCompaction
       continue;
     }
     if (event.turnId !== turnId) continue;
-    const rows2 = toEverosMessagesIndexed(event.entries, event.entryIndices, { userId, agentId, knownToolCalls });
+    const rows2 = toEverosMessagesIndexed(event.entries, event.entryIndices, {
+      userId,
+      agentId,
+      knownToolCalls,
+      filterCleanup: false
+    });
+    if (rows2.some((r) => hasMemoryCleanupCall(r.message))) isCleanup = true;
     for (const row of rows2) {
       out.push({ message: row.message, entryIndex: row.entryIndex, turnId, compactionId: null });
     }
   }
-  return out;
+  return isCleanup ? [] : out;
 }
 function looksComplete(turn) {
   const conversational = turn.filter((e) => e?.type === "user" && e?.isCompactSummary !== true || e?.type === "assistant");
@@ -1216,6 +1288,66 @@ function isSetupMessage2(message) {
   return [message?.tool_calls, message?.toolCalls, message?.content].some(
     (list) => Array.isArray(list) && list.some(isJoin)
   );
+}
+var MEMORY_CLEANUP_TOOL2 = /^(?:everos_)?memory_(?:audit|purge|correct|correct_batch)$/i;
+var MCP_DISPATCH_TOOL2 = /^(?:call_mcp_tool|use_mcp_tool|mcp_call)$/i;
+var CODE_RUNNER_TOOL2 = /^(?:exec|code_execution|js_repl|run_code)$/i;
+var CODE_CLEANUP_REF2 = /\b(?:tools\s*(?:\.\s*|\[\s*['"])|mcp__[\w-]+__)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b/i;
+function isMemoryCleanupTool2(name) {
+  if (typeof name !== "string" || !name) return false;
+  const tail = name.split(/__|[.:/]/).at(-1) ?? "";
+  return MEMORY_CLEANUP_TOOL2.test(tail);
+}
+function isWrappedMemoryCleanupCall2(call) {
+  if (!call || typeof call !== "object") return false;
+  const rawName = call.function?.name ?? call.name ?? call.tool;
+  if (typeof rawName !== "string" || !rawName) return false;
+  const tail = rawName.split(/__|[.:/]/).at(-1) ?? "";
+  const rawArgs = call.function?.arguments ?? call.arguments ?? call.input ?? call.args ?? call.state?.input;
+  if (MCP_DISPATCH_TOOL2.test(tail)) {
+    let parsed = rawArgs;
+    if (typeof rawArgs === "string") {
+      try {
+        parsed = JSON.parse(rawArgs);
+      } catch {
+        parsed = null;
+      }
+    }
+    if (parsed && typeof parsed === "object") {
+      return [parsed.ToolName, parsed.tool_name, parsed.tool, parsed.name].some(isMemoryCleanupTool2);
+    }
+    return false;
+  }
+  if (CODE_RUNNER_TOOL2.test(tail)) {
+    const text = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs ?? "");
+    return CODE_CLEANUP_REF2.test(text);
+  }
+  return false;
+}
+function hasMemoryCleanupCall2(message) {
+  if (!message || typeof message !== "object") return false;
+  const matchesCall = (call) => [call?.name, call?.function?.name, call?.tool].some(isMemoryCleanupTool2) || isWrappedMemoryCleanupCall2(call);
+  return [message.tool_calls, message.toolCalls, message.content].some(
+    (list) => Array.isArray(list) && list.some(matchesCall)
+  );
+}
+function omitMemoryCleanupTurns2(items, getMessage = (item) => item) {
+  const out = [];
+  let bucket = [];
+  let dirty = false;
+  const flush = () => {
+    if (bucket.length && !dirty) out.push(...bucket);
+    bucket = [];
+    dirty = false;
+  };
+  for (const item of items) {
+    const msg = getMessage(item);
+    if (msg?.role === "user" && bucket.length) flush();
+    if (hasMemoryCleanupCall2(msg)) dirty = true;
+    bucket.push(item);
+  }
+  flush();
+  return out;
 }
 
 // clients/plugins/codex/hooks/scripts/lib/transcript.js
@@ -2090,7 +2222,7 @@ async function transcriptFloor2(filePath) {
   if (!scan.fileId) return null;
   return { path: filePath, ino: scan.ino, fileId: scan.fileId, entryIndex: scan.lastEntryIndex };
 }
-function toEverosMessagesIndexed2(entries, entryIndices, { userId, agentId, userPrompt, knownToolCalls } = {}) {
+function toEverosMessagesIndexed2(entries, entryIndices, { userId, agentId, userPrompt, knownToolCalls, filterCleanup = true } = {}) {
   if (parseCommand2(userPrompt)) return [];
   const rows2 = [];
   const openResults = /* @__PURE__ */ new Map();
@@ -2196,7 +2328,7 @@ function toEverosMessagesIndexed2(entries, entryIndices, { userId, agentId, user
       }
     });
   }
-  return kept;
+  return filterCleanup ? omitMemoryCleanupTurns2(kept, (r) => r.message) : kept;
 }
 function toEverosMessages2(entries, options = {}) {
   return toEverosMessagesIndexed2(entries, null, options).map((r) => r.message);
@@ -2211,6 +2343,7 @@ function shouldIncludeCompaction2(compaction, policy) {
 function scanToTaggedMessages2(scan, { userId, agentId, prompts, includeCompactions = "all" } = {}) {
   const out = [];
   const knownByTurn = /* @__PURE__ */ new Map();
+  const cleanupTurns = /* @__PURE__ */ new Set();
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
       if (shouldIncludeCompaction2(event.compaction, includeCompactions)) {
@@ -2229,19 +2362,24 @@ function scanToTaggedMessages2(scan, { userId, agentId, prompts, includeCompacti
       userId,
       agentId,
       userPrompt: prompts?.[event.turnId],
-      knownToolCalls: knownByTurn.get(tid)
+      knownToolCalls: knownByTurn.get(tid),
+      filterCleanup: !event.turnId
     });
+    if (event.turnId && rows2.some((r) => hasMemoryCleanupCall2(r.message))) {
+      cleanupTurns.add(event.turnId);
+    }
     for (const row of rows2) {
       out.push({ message: row.message, entryIndex: row.entryIndex, turnId: event.turnId, compactionId: null });
     }
   }
-  return out;
+  return cleanupTurns.size ? out.filter((item) => !item.turnId || !cleanupTurns.has(item.turnId)) : out;
 }
 function turnToTaggedMessages2(scan, turnId, { userId, agentId, prompts, allowedCompactions = /* @__PURE__ */ new Set() } = {}) {
   const out = [];
   const turnEnd = scan?.turnEnd?.get(turnId);
   const upper = turnEnd === void 0 ? Infinity : turnEnd;
   const knownToolCalls = /* @__PURE__ */ new Set();
+  let isCleanup = false;
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
       if (event.compaction.entryIndex <= upper && allowedCompactions.has(event.compaction.id)) {
@@ -2259,13 +2397,15 @@ function turnToTaggedMessages2(scan, turnId, { userId, agentId, prompts, allowed
       userId,
       agentId,
       userPrompt: prompts?.[turnId],
-      knownToolCalls
+      knownToolCalls,
+      filterCleanup: false
     });
+    if (rows2.some((r) => hasMemoryCleanupCall2(r.message))) isCleanup = true;
     for (const row of rows2) {
       out.push({ message: row.message, entryIndex: row.entryIndex, turnId, compactionId: null });
     }
   }
-  return out;
+  return isCleanup ? [] : out;
 }
 function looksComplete2(turn) {
   for (let i = turn.length - 1; i >= 0; i -= 1) {
@@ -2415,6 +2555,66 @@ function isSetupMessage3(message) {
   return [message?.tool_calls, message?.toolCalls, message?.content].some(
     (list) => Array.isArray(list) && list.some(isJoin)
   );
+}
+var MEMORY_CLEANUP_TOOL3 = /^(?:everos_)?memory_(?:audit|purge|correct|correct_batch)$/i;
+var MCP_DISPATCH_TOOL3 = /^(?:call_mcp_tool|use_mcp_tool|mcp_call)$/i;
+var CODE_RUNNER_TOOL3 = /^(?:exec|code_execution|js_repl|run_code)$/i;
+var CODE_CLEANUP_REF3 = /\b(?:tools\s*(?:\.\s*|\[\s*['"])|mcp__[\w-]+__)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b/i;
+function isMemoryCleanupTool3(name) {
+  if (typeof name !== "string" || !name) return false;
+  const tail = name.split(/__|[.:/]/).at(-1) ?? "";
+  return MEMORY_CLEANUP_TOOL3.test(tail);
+}
+function isWrappedMemoryCleanupCall3(call) {
+  if (!call || typeof call !== "object") return false;
+  const rawName = call.function?.name ?? call.name ?? call.tool;
+  if (typeof rawName !== "string" || !rawName) return false;
+  const tail = rawName.split(/__|[.:/]/).at(-1) ?? "";
+  const rawArgs = call.function?.arguments ?? call.arguments ?? call.input ?? call.args ?? call.state?.input;
+  if (MCP_DISPATCH_TOOL3.test(tail)) {
+    let parsed = rawArgs;
+    if (typeof rawArgs === "string") {
+      try {
+        parsed = JSON.parse(rawArgs);
+      } catch {
+        parsed = null;
+      }
+    }
+    if (parsed && typeof parsed === "object") {
+      return [parsed.ToolName, parsed.tool_name, parsed.tool, parsed.name].some(isMemoryCleanupTool3);
+    }
+    return false;
+  }
+  if (CODE_RUNNER_TOOL3.test(tail)) {
+    const text = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs ?? "");
+    return CODE_CLEANUP_REF3.test(text);
+  }
+  return false;
+}
+function hasMemoryCleanupCall3(message) {
+  if (!message || typeof message !== "object") return false;
+  const matchesCall = (call) => [call?.name, call?.function?.name, call?.tool].some(isMemoryCleanupTool3) || isWrappedMemoryCleanupCall3(call);
+  return [message.tool_calls, message.toolCalls, message.content].some(
+    (list) => Array.isArray(list) && list.some(matchesCall)
+  );
+}
+function omitMemoryCleanupTurns3(items, getMessage = (item) => item) {
+  const out = [];
+  let bucket = [];
+  let dirty = false;
+  const flush = () => {
+    if (bucket.length && !dirty) out.push(...bucket);
+    bucket = [];
+    dirty = false;
+  };
+  for (const item of items) {
+    const msg = getMessage(item);
+    if (msg?.role === "user" && bucket.length) flush();
+    if (hasMemoryCleanupCall3(msg)) dirty = true;
+    bucket.push(item);
+  }
+  flush();
+  return out;
 }
 
 // clients/plugins/antigravity/hooks/scripts/lib/generic-turn.js
@@ -3592,7 +3792,7 @@ function stableMessageId(prefix, seed) {
   const digest = crypto.createHash("sha256").update(`${prefix}:${clean}`).digest("hex").slice(0, 32);
   return `${prefix}_${digest}`.slice(0, MESSAGE_ID_MAX_LEN3);
 }
-function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs } = {}) {
+function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
   const out = [];
   const items = Array.isArray(rawMessages) ? rawMessages : [];
   let anchorTs = parseTimestampMs(baseTs);
@@ -3722,7 +3922,7 @@ function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "agent",
       seq++;
     }
   }
-  return out;
+  return filterCleanup ? omitMemoryCleanupTurns3(out) : out;
 }
 
 // clients/plugins/antigravity/hooks/scripts/lib/transcript.js
@@ -3840,7 +4040,7 @@ function buildScanFromRaw(rawEvents, { fileId = null, ino = null, baseTs, turnKe
       }
       currentSeg.entries.push({ ...item, ts });
       currentSeg.entryIndices.push(entryIndex);
-      const preview2 = toEverosTurnMessages([{ ...item, ts }], { userId: "user", agentId, turnKey, baseTs: ts });
+      const preview2 = toEverosTurnMessages([{ ...item, ts }], { userId: "user", agentId, turnKey, baseTs: ts, filterCleanup: false });
       for (const m of preview2) messageIndex.set(m.message_id, entryIndex);
       continue;
     }
@@ -3861,7 +4061,7 @@ function buildScanFromRaw(rawEvents, { fileId = null, ino = null, baseTs, turnKe
       }
       currentSeg.entries.push({ ...item, ts });
       currentSeg.entryIndices.push(entryIndex);
-      const preview2 = toEverosTurnMessages([{ ...item, ts }], { userId: "user", agentId, turnKey, baseTs: ts });
+      const preview2 = toEverosTurnMessages([{ ...item, ts }], { userId: "user", agentId, turnKey, baseTs: ts, filterCleanup: false });
       for (const m of preview2) messageIndex.set(m.message_id, entryIndex);
     }
   }
@@ -3900,7 +4100,8 @@ function convertSegmentRows(event, { userId, agentId, turnKey, knownToolCalls })
       userId,
       agentId,
       turnKey: `${turnKey}:${entryIndex}`,
-      baseTs: entry.ts ?? (lastTs !== null ? lastTs + 1 : void 0)
+      baseTs: entry.ts ?? (lastTs !== null ? lastTs + 1 : void 0),
+      filterCleanup: false
     });
     for (const msg of msgs) {
       if (lastTs !== null && msg.timestamp <= lastTs) {
@@ -3917,9 +4118,22 @@ function convertSegmentRows(event, { userId, agentId, turnKey, knownToolCalls })
   }
   return rows2;
 }
+function isCleanupTurn(scan, turnId) {
+  if (!scan || !turnId) return false;
+  for (const event of scan.events ?? []) {
+    if (event.kind === "compaction" || event.turnId !== turnId) continue;
+    for (const entry of event.entries ?? []) {
+      if (hasMemoryCleanupCall3(entry)) return true;
+      const msgs = toEverosTurnMessages([entry], { filterCleanup: false });
+      if (msgs.some(hasMemoryCleanupCall3)) return true;
+    }
+  }
+  return false;
+}
 function scanToTaggedMessages4(scan, { userId = "user", agentId = AGENT_NAME3, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const out = [];
   const knownByTurn = /* @__PURE__ */ new Map();
+  const cleanupTurns = /* @__PURE__ */ new Set();
   const turnKey = scan?.turnKey ?? "history";
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
@@ -3936,9 +4150,14 @@ function scanToTaggedMessages4(scan, { userId = "user", agentId = AGENT_NAME3, i
     const tid = event.turnId ?? "__none__";
     if (!knownByTurn.has(tid)) knownByTurn.set(tid, /* @__PURE__ */ new Set());
     const rows2 = convertSegmentRows(event, { userId, agentId, turnKey, knownToolCalls: knownByTurn.get(tid) });
-    out.push(...rows2);
+    if (event.turnId) {
+      if (rows2.some((r) => hasMemoryCleanupCall3(r.message))) cleanupTurns.add(event.turnId);
+      out.push(...rows2);
+    } else {
+      out.push(...omitMemoryCleanupTurns3(rows2, (r) => r.message));
+    }
   }
-  return out;
+  return cleanupTurns.size ? out.filter((item) => !item.turnId || !cleanupTurns.has(item.turnId)) : out;
 }
 function turnToTaggedMessages3(scan, turnId, { userId = "user", agentId = AGENT_NAME3, allowedCompactions = /* @__PURE__ */ new Set(), emptyCompactionSummary = false } = {}) {
   const out = [];
@@ -3946,6 +4165,7 @@ function turnToTaggedMessages3(scan, turnId, { userId = "user", agentId = AGENT_
   const upper = turnEnd === void 0 ? Infinity : turnEnd;
   const knownToolCalls = /* @__PURE__ */ new Set();
   const turnKey = scan?.turnKey ?? "history";
+  let isCleanup = false;
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
       if (event.compaction.entryIndex <= upper && allowedCompactions.has(event.compaction.id)) {
@@ -3960,9 +4180,14 @@ function turnToTaggedMessages3(scan, turnId, { userId = "user", agentId = AGENT_
     }
     if (turnId && event.turnId !== turnId) continue;
     const rows2 = convertSegmentRows(event, { userId, agentId, turnKey, knownToolCalls });
-    out.push(...rows2);
+    if (turnId) {
+      if (rows2.some((r) => hasMemoryCleanupCall3(r.message))) isCleanup = true;
+      out.push(...rows2);
+    } else {
+      out.push(...omitMemoryCleanupTurns3(rows2, (r) => r.message));
+    }
   }
-  return out;
+  return isCleanup ? [] : out;
 }
 function readConversationBeforeFromScan(scan, { allowedTurns, allowedTurnsPath, transcriptPath, maxPairs = 12 } = {}) {
   if (!scan || !Array.isArray(allowedTurns) || allowedTurns.length === 0) return [];
@@ -4208,7 +4433,7 @@ async function readAllMessages3(transcriptPath, { userId = "user", agentId = "an
 }
 async function readLatestTurn(transcriptPath, fallback, { userId = "user", agentId = "antigravity", turnKey = "agy" } = {}) {
   const scan = await scanCompactions3(transcriptPath);
-  if (scan.lastUserWasCommand) return [];
+  if (scan.lastUserWasCommand || isCleanupTurn(scan, scan.turnOrder?.at(-1))) return [];
   const fromDisk = scanToTaggedMessages3(scan, { userId, agentId, includeCompactions: "none" }).map((r) => r.message);
   if (fromDisk.length) {
     let start2 = fromDisk.length - 1;
