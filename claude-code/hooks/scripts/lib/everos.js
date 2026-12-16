@@ -33,7 +33,7 @@ export function describeError(error) {
 }
 
 export function createClient({ url, key, fetchImpl = fetch }) {
-  async function call(method, path, body, signal) {
+  async function call(method, path, body, signal, identity = false) {
     let res;
     const form = body instanceof FormData;
     const encoded = body === undefined || form ? body : JSON.stringify(body);
@@ -43,6 +43,7 @@ export function createClient({ url, key, fetchImpl = fetch }) {
     try {
       res = await fetchImpl(`${url}/api/v3${path}`, {
         method,
+        ...(identity ? { redirect: "error" } : {}),
         signal,
         headers: {
           authorization: `Bearer ${key}`,
@@ -70,13 +71,19 @@ export function createClient({ url, key, fetchImpl = fetch }) {
     } catch {
       throw new EverosError(res.status, undefined, `${method} ${path}: non-JSON response (HTTP ${res.status})`);
     }
-    if (res.ok && parsed && typeof parsed === "object" && "data" in parsed) return parsed.data;
+    if (res.ok && parsed && typeof parsed === "object" && "data" in parsed) {
+      if (identity) return { ...parsed.data, space_id: res.headers?.get?.("x-everos-space-id") || null };
+      return parsed.data;
+    }
     const err = parsed?.error;
     if (err) throw new EverosError(res.status, err.code, `${method} ${path}: ${err.message ?? res.status}`, err.details);
     throw new EverosError(res.status, undefined, `${method} ${path}: unexpected response (HTTP ${res.status})`);
   }
 
   return {
+    identity(signal) { return call("GET", "/me", undefined, signal, true); },
+    // Only local, typed tools construct routes. No raw HTTP operation is exposed to a host.
+    workspace(method, path, body, signal) { return call(method, path, body, signal); },
     me(signal) { return call("GET", "/me", undefined, signal); },
     status(signal) { return call("GET", "/status", undefined, signal); },
     openSession(body, signal) { return call("POST", "/sessions", body, signal); },

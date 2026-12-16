@@ -1,4 +1,5 @@
 import { QUERY_MAX_CHARS, MIN_QUERY_TOKENS } from "./constants.js";
+import { safeSliceEnd } from "./tokens.js";
 
 /** Wrappers the host injects around or beside the user's own words. */
 const NOISE_TAGS = [
@@ -17,7 +18,9 @@ const NOISE_TAGS = [
 const PAIRED_NOISE = new RegExp(`<(${NOISE_TAGS.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
 const STRAY_NOISE = new RegExp(`<\\/?(${NOISE_TAGS.join("|")})\\b[^>]*>`, "gi");
 const FENCED_CODE = /```[\s\S]*?```/g;
-const LONG_RUN = /\S{400,}/g;
+// Continuous CJK prose is ordinary text. Fold only the opaque part of a
+// pasted value, including when it sits directly between Chinese words.
+const LONG_RUN = /[^\s\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]{400,}/g;
 
 // Written as escapes on purpose: literal CJK in a .js file would trip the
 // repository's own "no CJK outside README_zh and tests" check.
@@ -58,7 +61,15 @@ export function shouldRecall(prompt, { hasBefore = false } = {}) {
   return hasBefore ? true : countTokens(cleaned) >= MIN_QUERY_TOKENS;
 }
 
-/** Head-clip: the start of a prompt carries the intent, the tail carries detail. */
+/** Keep the subject and the closing question within the same request limit. */
 export function buildQuery(prompt, maxChars = QUERY_MAX_CHARS) {
-  return stripNoise(prompt).slice(0, maxChars).trim();
+  const text = stripNoise(prompt);
+  if (text.length <= maxChars) return text;
+  if (maxChars <= 4) return text.slice(0, safeSliceEnd(text, maxChars));
+  const gap = " \u2026 ";
+  const room = maxChars - gap.length;
+  const head = Math.floor(room * 0.6);
+  let start = text.length - (room - head);
+  if (safeSliceEnd(text, start) !== start) start += 1;
+  return text.slice(0, safeSliceEnd(text, head)).trimEnd() + gap + text.slice(start).trimStart();
 }

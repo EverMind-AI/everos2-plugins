@@ -3,8 +3,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { parseArgs, stripVTControlCharacters } from "node:util";
-import { discover, hosts } from "./catalog.mjs";
+import { parseArgs } from "node:util";
+import { discover, hosts, printable } from "./catalog.mjs";
+import { retrySelected } from "./retry.mjs";
 import { loadConfig, localState, transfer, verifyDestination } from "./transfer.mjs";
 
 const help = `Usage: everos sync [WORKSPACE] [options]
@@ -19,6 +20,7 @@ range, then confirm. Only your personal space receives history. Use Node.js
   --all             Select every eligible session in this workspace
   --session ID      Select an ID or unique prefix (repeatable, optional host: prefix)
   --dry-run         Preview the selection without uploading or writing state
+  --retry-extraction  Retry failed extraction of already synced personal sessions only
   --yes, -y         Confirm an explicit --all or --session selection
   --help, -h        Show this help
 
@@ -26,11 +28,8 @@ Examples:
   everos sync --workspace ~/work --list
   everos sync ~/work
   everos sync ~/work --host codex --session 019ab12 --session 019a92c
-  everos sync ~/work --all --dry-run`;
-
-function printable(value) {
-  return stripVTControlCharacters(String(value)).replace(/[\p{Cc}\p{Cf}]/gu, " ");
-}
+  everos sync ~/work --all --dry-run
+  everos sync ~/work --retry-extraction --session 019ab12`;
 
 function label(item) {
   if (!process.stdout.isTTY || item.blocked || !item.title) return "";
@@ -78,6 +77,7 @@ async function main() {
       session: { type: "string", multiple: true },
       all: { type: "boolean" },
       "dry-run": { type: "boolean" },
+      "retry-extraction": { type: "boolean" },
       yes: { type: "boolean", short: "y" },
       help: { type: "boolean", short: "h" },
     },
@@ -120,6 +120,10 @@ async function main() {
       "subject", printable(config.subject ?? "(key owner)"));
     console.log("Selected", selected.length, "| eligible", allowed.length, "| blocked", selected.length - allowed.length);
     if (!allowed.length) { process.exitCode = 1; return; }
+    if (opts["retry-extraction"]) {
+      await retrySelected(allowed, config, rl);
+      return;
+    }
     console.log("This locks synced sessions to personal space and sends history including tool calls and results.");
     console.log("Extraction can incur model costs. Close active sessions before syncing.");
     if (rl && !/^y(es)?$/i.test((await rl.question("Upload to personal space? [y/N] ")).trim())) {

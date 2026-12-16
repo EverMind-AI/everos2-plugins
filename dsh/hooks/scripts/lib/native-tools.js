@@ -1,3 +1,4 @@
+import { PROJECT_TOOLS, runWorkspaceTool } from "./workspace.js";
 import { onboarding } from "./connection.js";
 import { includesCredential } from "./credentials.js";
 import { resolveAnchors } from "./anchors.js";
@@ -6,6 +7,7 @@ import { statusLine } from "./commands.js";
 import { COMMAND_PREFIX } from "./constants.js";
 import { redeemInvite } from "./join.js";
 import { engineSessionIdFor, readStateDetail } from "./state.js";
+import { projectToolInput } from "./project-tools.js";
 import { checkToolAllowed } from "./tool-guard-core.js";
 
 const MCP_CALL_TIMEOUT_MS = 30_000;
@@ -16,17 +18,21 @@ function setupHint() {
 }
 
 export const NATIVE_TOOLS = [
+  ...PROJECT_TOOLS.map(({ name, description, inputSchema }) => ({
+    name, description, label: name === "everos_project_init" ? "EverOS Project Init" : "EverOS Connector",
+    parameters: inputSchema,
+  })),
   {
     name: "everos_join",
     label: "EverOS Join",
     description:
-      "Join an EverOS team engine or add another project with an invite code (evr-inv-...) or pasted invitation message, " +
-      "saving credentials locally so EverOS memory activates immediately. The secret key is never returned." +
+      "Join with the full original Cloud team/project invitation URL or legacy invite code (evr-inv-...). For a new Cloud connection use code cloud. Show the private authorization link and matching number only to the user. " +
+      "The plugin saves credentials locally after verification. The secret key is never returned." +
       setupHint(),
     parameters: {
       type: "object",
       properties: {
-        code: { type: "string", description: "Invite code (evr-inv-...) or full invitation message containing it." },
+        code: { type: "string", description: "Full original Cloud invitation URL, cloud, invite code (evr-inv-...) or full invitation message." },
         name: { type: "string", description: "Optional display name (defaults to git config user.name)." },
         email: { type: "string", description: "Optional email address (defaults to git config user.email)." },
       },
@@ -159,9 +165,16 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
     return { ok: res.ok, text: res.message };
   }
 
+  if (PROJECT_TOOLS.some(t => t.name === toolName)) {
+    const scope = projectToolInput(toolName, args, hostSessionId, config);
+    if (scope.deny) return { ok: false, text: scope.deny };
+    return runWorkspaceTool(toolName, args, { config, cwd, signal, env });
+  }
+
   if (toolName === "everos_status") {
     const detail = readStateDetail(config.dataDir, hostSessionId || "unknown");
-    const conn = isConnected(config) ? `Connected to ${config.url}${config.subject ? ` as ${config.subject}` : ""}.` : "Not connected yet (run everos_join with an invite code).";
+    const live = await runWorkspaceTool(toolName, {}, { config, signal, env });
+    const conn = live.text;
     if (!detail.ok) {
       return {
         ok: true,
@@ -169,6 +182,12 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
       };
     }
     return { ok: true, text: `${conn}\n${statusLine(detail.state, config)}` };
+  }
+
+  function scoped(name, input) {
+    const scope = projectToolInput(name, input, hostSessionId, config);
+    if (scope.deny) return { ok: false, text: scope.deny };
+    return callEngineMcp(config, cwd, name, scope.updatedInput ?? input, signal);
   }
 
   if (toolName === "everos_memory_search") {
@@ -185,7 +204,7 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
       ...(projectId ? { project_id: projectId } : {}),
       ...(canSendSession ? { caller_session_id: engineSessionIdFor(config.dataDir, hostSessionId) } : {}),
     };
-    return callEngineMcp(config, cwd, "memory_search", mcpArgs, signal);
+    return scoped("memory_search", mcpArgs);
   }
 
   if (toolName === "everos_project_context") {
@@ -193,7 +212,7 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
       ...(args?.project_id ? { project_id: args.project_id } : {}),
       ...(hostSessionId ? { session: engineSessionIdFor(config.dataDir, hostSessionId) } : {}),
     };
-    return callEngineMcp(config, cwd, "navigation", mcpArgs, signal);
+    return scoped("navigation", mcpArgs);
   }
 
   if (toolName === "everos_read") {
@@ -201,8 +220,8 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
       ref: String(args?.ref ?? ""),
       ...(args?.project_id ? { project_id: args.project_id } : {}),
     };
-    return callEngineMcp(config, cwd, "read", mcpArgs, signal);
+    return scoped("read", mcpArgs);
   }
 
-  return callEngineMcp(config, cwd, toolName, args, signal);
+  return scoped(toolName, args);
 }

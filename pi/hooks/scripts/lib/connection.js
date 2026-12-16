@@ -22,7 +22,7 @@ export function cloudSettings(config, env = process.env) {
 
 export function onboarding(config, env = process.env) {
   const { web } = cloudSettings(config, env);
-  return `Cloud: sign in at ${web ?? "your configured Cloud console"}, select a Memory Space and generate a connection code for this assistant. ` +
+  return `Cloud: call everos_join with the complete original team or project link, or with "cloud" to authorize an assistant. Alternatively, sign in at ${web ?? "your configured Cloud console"}, select a Memory Space and generate a connection code for this assistant. ` +
     "Already have a code? Use everos_join or run node hooks/scripts/lib/join.js --stdin locally in the plugin directory. " +
     "Self-hosted OSS: use the desktop app or your server's invite. Never ask for an API key.";
 }

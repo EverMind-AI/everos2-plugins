@@ -2,7 +2,7 @@
 // Bare legacy secrets are indistinguishable from hashes outside a join call.
 export function includesCredential(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return /evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i.test(text);
+  return /\/join\/[a-z2-7]{26}|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i.test(text);
 }
 
 export function isSetupMessage(message) {

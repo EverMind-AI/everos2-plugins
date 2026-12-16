@@ -47,6 +47,7 @@ from .client import (
     load_client_config,
     next_engine_session_id,
     onboarding,
+    pairing_status,
     redeem_invite,
     resolve_anchors,
     session_id_for,
@@ -60,6 +61,7 @@ from .controls import (
     read_host_compression_ancestors,
     read_host_history,
 )
+from .workspace import PROJECT_TOOLS, Workspace, WorkspaceError
 
 try:  # real Hermes runtime
     from agent.memory_provider import (
@@ -664,7 +666,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "everos_join",
         "description": (
-            "Join an EverOS 2.0 team engine or add another project with an invite code "
+            "Use the full original Cloud team/project URL, or cloud to authorize this assistant. "
+            "Keep the confirmation link private. Legacy invite code "
             "(evr-inv-...) or pasted invitation message, saving credentials locally so "
             "EverOS memory activates immediately. The secret key is never returned."
         ),
@@ -673,7 +676,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": "Invite code (evr-inv-...) or full invitation message containing it.",
+                    "description": "Full Cloud invitation link, cloud, invite code (evr-inv-...) or full invitation message.",
                 },
                 "name": {
                     "type": "string",
@@ -2062,7 +2065,7 @@ class EverosMemoryProvider(MemoryProvider):
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
         if load_client_config().connected:
-            return list(TOOL_SCHEMAS)
+            return [*TOOL_SCHEMAS, *PROJECT_TOOLS]
         return [
             {**tool, "description": tool["description"] + " " + onboarding()}
             if tool.get("name") == "everos_join"
@@ -2157,7 +2160,49 @@ class EverosMemoryProvider(MemoryProvider):
             )
 
         cfg, client, gen = self._client_with_gen()
+        setup = any(tool["name"] == tool_name for tool in PROJECT_TOOLS)
+        if setup or (tool_name == "everos_status" and cfg.connected):
+            try:
+                if not client or (setup and not self._primary):
+                    raise WorkspaceError("Connect in a primary user session first.")
+                identity = client.identity()
+                actual = (identity.get("subject") or {}).get("id")
+                if not actual or (cfg.subject and cfg.subject != actual):
+                    raise WorkspaceError(
+                        "Identity mismatch. Check the saved connection."
+                    )
+                if setup:
+                    with self._lock:
+                        pinned = (
+                            state.get("project_id")
+                            if state["destination"] == "project"
+                            else self._project_by_session.get(sid)
+                        )
+                    result = Workspace(client, identity, pinned).run(
+                        tool_name, args, cwd
+                    )
+                    if includes_credential(result) or (
+                        cfg.key and cfg.key in json.dumps(result)
+                    ):
+                        raise WorkspaceError("Sensitive response omitted.")
+                    return json.dumps(result, ensure_ascii=False)
+            except (WorkspaceError, ControlBlockedError, EverosError) as error:
+                message = (
+                    str(error)
+                    if isinstance(error, WorkspaceError)
+                    else "Could not verify access. Check connection, scope and project permissions."
+                )
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "message": message,
+                        "status": getattr(error, "status", None),
+                    }
+                )
         if tool_name == "everos_status":
+            pairing = pairing_status(cfg)
+            if not cfg.connected and pairing:
+                return json.dumps({"ok": True, "connected": False, **pairing})
             if not cfg.connected:
                 return json.dumps(
                     {
@@ -2186,8 +2231,11 @@ class EverosMemoryProvider(MemoryProvider):
                 {
                     "ok": True,
                     "connected": True,
+                    "connection": "verified",
+                    "pairing": pairing,
+                    "space_id": identity.get("space_id"),
                     "url": cfg.url,
-                    "subject": cfg.subject,
+                    "subject": actual,
                     "project_id": project_id,
                     "memory": cfg.memory,
                     "lang": cfg.lang,
@@ -2238,6 +2286,8 @@ class EverosMemoryProvider(MemoryProvider):
             mcp_args = {"ref": str(args.get("ref") or "")}
             if args.get("project_id"):
                 mcp_args["project_id"] = str(args["project_id"])
+            if sid:
+                mcp_args["session"] = self._engine_sid(sid)
             out = client.call_mcp_tool("read", mcp_args, cwd=cwd)
             return json.dumps(out, ensure_ascii=False)
 

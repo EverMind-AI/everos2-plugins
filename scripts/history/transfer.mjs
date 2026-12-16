@@ -22,6 +22,7 @@ export async function verifyDestination(config) {
   if (!me?.subject?.id || (config.subject && me.subject.id !== config.subject)) {
     throw new Error("The engine did not confirm this profile's personal identity. Check your connection.");
   }
+  return me.subject.id;
 }
 
 export function localState(item, config) {

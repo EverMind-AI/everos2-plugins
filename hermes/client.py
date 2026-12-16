@@ -13,10 +13,13 @@ import re
 import secrets
 import socket
 import subprocess
+import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +40,8 @@ CONSOLIDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000
 _PRODUCTION_GATEWAY = "https://evermemos-gateway-v2.aws.evermind.ai"
 _PRODUCTION_WEB = "https://everos.evermind.ai/everos2"
 _CREDENTIAL = re.compile(
-    r"evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}", re.I
+    r"/join/[a-z2-7]{26}|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}",
+    re.I,
 )
 _INVITE_PREFIX = "evr-inv-"
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -718,6 +722,278 @@ def _verify_connection(
     )
 
 
+def _cloud_invite(raw: str, env: dict[str, str]) -> str | None:
+    """Recognize trusted Cloud URLs without changing legacy code redemption."""
+    if raw.strip() == "cloud":
+        return "cloud"
+    urls = re.findall(r"""https?://[^\s<>"']+/join/[^\s<>"']+""", raw, re.I)
+    if not urls:
+        return None
+    _, web = _cloud_settings(env)
+    parsed = urllib.parse.urlsplit(re.sub(r"[),。，]+$", "", urls[0]))
+    match = re.fullmatch(r"/join/([a-z2-7]{26}|evr-inv-[a-z2-7]+)", parsed.path, re.I)
+    if (
+        len(urls) != 1
+        or not web
+        or not match
+        or parsed.fragment
+        or parsed.query
+        or parsed.username is not None
+        or _origin(parsed.geturl()) != _origin(web)
+    ):
+        raise ValueError("Untrusted invitation")
+    code = match[1]
+    return code.upper() if len(code) == 26 else code.lower()
+
+
+def _hash(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _baseline(cfg: ClientConfig) -> str:
+    return _hash(json.dumps([str(cfg.client_config), cfg.profile, cfg.url, cfg.key]))
+
+
+def _pair_path(cfg: ClientConfig) -> Path:
+    return Path(f"{cfg.client_config}.hermes.{_hash(cfg.profile)[:12]}.pair")
+
+
+def pairing_status(cfg: ClientConfig) -> dict[str, str] | None:
+    state = _read_json_dict(_pair_path(cfg))
+    if state.get("baseline") != _baseline(cfg) or state.get("until", 0) <= time.time():
+        return None
+    if state.get("verifier"):
+        return {
+            "connection": "pending",
+            "message": "Complete browser authorization or wait for approval.",
+        }
+    if state.get("failure") == "key_limit":
+        return {
+            "connection": "key_limit",
+            "message": "Review unused keys and plan limits before retrying. Do not disconnect other assistants automatically.",
+        }
+    if state.get("failure"):
+        return {
+            "connection": "not_authorized",
+            "message": "Check the account and space before starting again.",
+        }
+    return None
+
+
+def _save_pair(file: Path, state: dict[str, Any]) -> None:
+    file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = file.with_name(file.name + "." + secrets.token_hex(6))
+    with os.fdopen(
+        os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w"
+    ) as stream:
+        json.dump(state, stream)
+    tmp.replace(file)
+
+
+def _pinned(env: dict[str, str]) -> bool:
+    return any(
+        env.get(k, "").strip()
+        for k in (
+            "EVEROS_PROFILE",
+            "EVEROS_AUTH__CLIENT_CONFIG",
+            "EVEROS_URL",
+            "EVEROS_KEY",
+        )
+    )
+
+
+def _pair_post(
+    gateway: str, key: str | None, body: dict[str, str]
+) -> tuple[int, dict[str, Any]]:
+    headers = {"authorization": f"Bearer {key}"} if key else {}
+    status, result = _http_json(
+        "POST",
+        gateway + "/console/everos2/assistant-claims",
+        headers=headers,
+        body=body,
+        timeout=15,
+    )
+    return status, result if isinstance(result, dict) else {}
+
+
+def _begin_pair(code: str, cfg: ClientConfig, env: dict[str, str]) -> dict[str, Any]:
+    gateway, web = _cloud_settings(env)
+    refused = {
+        "ok": False,
+        "message": "EverOS: check your Cloud site and profile. Existing credentials were kept.",
+    }
+    if (
+        not gateway
+        or not web
+        or (cfg.url and cfg.url != gateway and (cfg.key or env.get("EVEROS_URL")))
+    ):
+        return refused
+    if cfg.key and len(code) == 26:
+        try:
+            status, result = _pair_post(gateway, cfg.key, {"team_code": code})
+        except EverosError:
+            return refused
+        data = result.get("data") or {}
+        if (
+            status == 200
+            and data.get("key_reused")
+            and _verify_connection(
+                gateway, data, cfg.key, device=True, cloud=True, timeout=15
+            )
+        ):
+            return {
+                "ok": True,
+                "message": "EverOS: already a member of this team. Verified and reused the existing connection.",
+            }
+        if (result.get("error") or {}).get("code") != "target_mismatch":
+            return refused
+    file = _pair_path(cfg)
+    state = _read_json_dict(file)
+    if (
+        state.get("context") != _hash(code)
+        or state.get("until", 0) <= time.time()
+        or state.get("gateway") != gateway
+        or state.get("web") != web
+        or state.get("baseline") != _baseline(cfg)
+    ):
+        state = {
+            "verifier": secrets.token_hex(32),
+            "context": _hash(code),
+            "until": time.time() + 600,
+            "gateway": gateway,
+            "web": web,
+            "baseline": _baseline(cfg),
+        }
+    independent = cfg.client_config != default_client_config_path(env)
+    args = [sys.executable, str(Path(__file__).resolve()), "--resume-pair"]
+    if independent:
+        args.append("--independent")
+    # Only a public challenge reaches the assistant. The local verifier is
+    # never an argument, a log field or part of a browser redirect.
+    worker = subprocess.Popen(
+        args,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        start_new_session=True,
+    )
+    state["pid"] = worker.pid
+    _save_pair(file, state)
+    challenge = _hash(state["verifier"])
+    suffix = ".connected" if cfg.key and not _pinned(env) else ""
+    base = urllib.parse.urljoin(
+        web, "/join/" + ("assistant" if code == "cloud" else code)
+    )
+    return {
+        "ok": True,
+        "pending": True,
+        "message": f"EverOS: review and authorize Hermes at this private link:\n{base}#pair=hermes.{challenge}{suffix}\n"
+        f"Check that your browser shows {challenge[:4].upper()} {challenge[4:8].upper()}. Do not forward this link. Connection finishes after any required approval.",
+    }
+
+
+def _watch_pair(independent: bool) -> None:
+    cfg = load_client_config(independent=independent)
+    gateway, web = _cloud_settings(os.environ)
+    file = _pair_path(cfg)
+    state = _read_json_dict(file)
+    if not gateway or not web or not state.get("verifier"):
+        return
+
+    def same() -> bool:
+        snapshot = _read_json_dict(file)
+        return (
+            snapshot.get("pid") == os.getpid()
+            and state["verifier"] == snapshot.get("verifier")
+            and (gateway, web)
+            == (state["gateway"], state["web"])
+            == _cloud_settings(os.environ)
+            and _baseline(load_client_config(independent=independent))
+            == state["baseline"]
+        )
+
+    delay = 1.3
+    body = {
+        "verifier": state["verifier"],
+        "context_hash": state["context"],
+        "assistant": "hermes",
+        "device_name": device_name(),
+    }
+    while time.time() < state["until"] and same():
+        try:
+            status, result = _pair_post(gateway, cfg.key, body)
+        except EverosError:
+            status, result = 503, {}
+        data = result.get("data") or {}
+        if 400 <= status < 500 and status != 429:
+            if same():
+                error = (result.get("error") or {}).get("code") or result.get("code")
+                _save_pair(
+                    file,
+                    {
+                        "baseline": state["baseline"],
+                        "until": time.time() + 600,
+                        "failure": "key_limit"
+                        if error == "key_limit"
+                        else "not_authorized",
+                    },
+                )
+            return
+        if status == 200 and data.get("status") == "joined":
+            switched = (
+                data.get("switched") is True and cfg.key and not _pinned(os.environ)
+            )
+            reused = data.get("key_reused")
+            key = cfg.key if reused else data.get("key")
+            if (
+                not key
+                or (cfg.key and not reused and not switched)
+                or (reused and data.get("key"))
+                or not same()
+            ):
+                break
+            if (
+                not _verify_connection(
+                    gateway, data, key, device=True, cloud=True, timeout=15
+                )
+                or not same()
+            ):
+                break
+            if not reused:
+                path = (
+                    default_client_config_path(independent=True)
+                    if switched
+                    else cfg.client_config
+                )
+                profile = (
+                    f"cloud-{data['space_id']}-{secrets.token_hex(4)}"
+                    if switched
+                    else cfg.profile
+                )
+                write_client_config(
+                    path,
+                    url=gateway,
+                    key=key,
+                    subject=data["subject_id"],
+                    profile=profile,
+                )
+            break
+        if data.get("status") in ("pending_approval", "confirming"):
+            expiry = datetime.fromisoformat(
+                data["expires_at"].replace("Z", "+00:00")
+            ).timestamp()
+            if state["until"] != expiry and same():
+                state["until"] = expiry
+                _save_pair(file, state)
+            delay = min(delay * 1.5, 60)
+        elif status != 200:
+            delay = min(delay * 2, 30)
+        time.sleep(delay)
+    if _read_json_dict(file).get("pid") == os.getpid():
+        file.unlink(missing_ok=True)
+
+
 def redeem_invite(
     *,
     raw_code: str,
@@ -732,7 +1008,18 @@ def redeem_invite(
 ) -> dict[str, Any]:
     e = env if env is not None else os.environ
     cfg = config or load_client_config(e)
-    code = extract_invite_code(raw_code)
+    try:
+        invite = _cloud_invite(raw_code or "", e)
+    except ValueError:
+        return {
+            "ok": False,
+            "message": "EverOS: use the original invitation from the configured Cloud site.",
+        }
+    if invite and url and normalize_url(url) != _cloud_settings(e)[0]:
+        return {"ok": False, "message": "EverOS: service addresses do not match."}
+    if invite and (invite == "cloud" or len(invite) == 26):
+        return _begin_pair(invite, cfg, e)
+    code = invite or extract_invite_code(raw_code)
     if not code:
         return {
             "ok": False,
@@ -740,6 +1027,15 @@ def redeem_invite(
         }
     source = _decode_invite_payload(code) or {}
     embedded = decode_invite_engine(code)
+    if invite and (
+        source.get("k") != "project"
+        or not embedded
+        or embedded != _cloud_settings(e)[0]
+    ):
+        return {
+            "ok": False,
+            "message": "EverOS: project invitation does not match your Cloud service.",
+        }
     explicit = normalize_url(url)
     target_url = explicit or embedded or cfg.url
     if (
@@ -807,6 +1103,8 @@ def redeem_invite(
         sent_auth = True
 
     if cloud and not device and not sent_auth:
+        if invite:
+            return _begin_pair(invite, cfg, e)
         return {
             "ok": False,
             "message": "EverOS: connect to the target space first, or open the project invitation in your browser.",
@@ -831,6 +1129,13 @@ def redeem_invite(
 
     if status < 200 or status >= 300:
         err_obj = payload.get("error") if isinstance(payload, dict) else None
+        if (
+            invite
+            and sent_auth
+            and isinstance(err_obj, dict)
+            and err_obj.get("code") == "target_mismatch"
+        ):
+            return _begin_pair(invite, cfg, e)
         msg = (
             err_obj.get("message")
             if isinstance(err_obj, dict) and err_obj.get("message")
@@ -985,6 +1290,7 @@ class Everos2Client:
         *,
         body: Any = None,
         timeout: float = DEFAULT_TIMEOUT_S,
+        identity_headers: dict[str, str] | None = None,
     ) -> Any:
         if body and includes_credential(body):
             raise EverosError(
@@ -1000,6 +1306,7 @@ class Everos2Client:
             ),
             body=body,
             timeout=timeout,
+            identity_headers=identity_headers,
         )
         if status < 200 or status >= 300:
             err = payload.get("error") if isinstance(payload, dict) else None
@@ -1017,6 +1324,18 @@ class Everos2Client:
         if isinstance(payload, dict) and "data" in payload:
             return payload["data"]
         return payload
+
+    def identity(self) -> dict[str, Any]:
+        headers: dict[str, str] = {}
+        data = self._api(
+            "GET", "/me", timeout=SHORT_TIMEOUT_S, identity_headers=headers
+        )
+        return {**data, "space_id": headers.get("space") or None}
+
+    def workspace(
+        self, method: str, route: str, body: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        return self._api(method, route, body=body, identity_headers={})
 
     def me(self, *, timeout: float = SHORT_TIMEOUT_S) -> dict[str, Any]:
         res = self._api("GET", "/me", timeout=timeout)
@@ -1328,4 +1647,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(_cli_main())
+    if sys.argv[1:2] == ["--resume-pair"]:
+        _watch_pair("--independent" in sys.argv)
+    else:
+        raise SystemExit(_cli_main())

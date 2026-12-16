@@ -16,7 +16,7 @@ function foreignSessionFilter(filters, ownSession) {
 }
 
 export const EVEROS_TOOL_PREFIX =
-  /^(?:mcp__plugin_everos_everos__|mcp__everos__|mcp_everos_everos_(?!(?:join|status)$)|mcp_everos_|mcp:everos:|everos_everos\/|everos\/|everos__|everos:)/i;
+  /^(?:mcp__plugin_everos_everos__|mcp__everos__|mcp_everos_everos_(?!(?:join|status|project_init|connector)$)|mcp_everos_|mcp:everos:|everos_everos\/|everos\/|everos__|everos:)/i;
 
 export function isEverosToolName(rawName) {
   const name = String(rawName ?? "");

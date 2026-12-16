@@ -32,7 +32,9 @@ import { fileURLToPath } from "node:url";
 import { resolveAnchors } from "./hooks/scripts/lib/anchors.js";
 import { loadConfig } from "./hooks/scripts/lib/config.js";
 import { AGENT_NAME } from "./hooks/scripts/lib/constants.js";
+import { resumePairing } from "./hooks/scripts/lib/pairing.js";
 import { onboarding } from "./hooks/scripts/lib/connection.js";
+import { isWorkspaceTool, PROJECT_TOOLS, runWorkspaceTool, STATUS_TOOL } from "./hooks/scripts/lib/workspace.js";
 import { includesCredential } from "./hooks/scripts/lib/credentials.js";
 import { existingAbsDir, isInsideDir, redeemInvite } from "./hooks/scripts/lib/join.js";
 
@@ -48,15 +50,16 @@ const HIDDEN_WHY =
   "Not offered by the EverOS plugin: it already saves this conversation, every finished turn, " +
   "through its hooks. session_open and session_append are for hosts without those hooks; " +
   "here they would save it a second time. Nothing was saved.";
+resumePairing();
 const JOIN_TOOL = {
   name: "everos_join",
   description:
-    "Join an EverOS team engine or add another project with an invite code (evr-inv-...) or pasted invitation message, " +
-    "saving credentials locally so EverOS memory activates immediately. The secret key is never returned.",
+    "Join with the full original Cloud team/project invitation URL or legacy invite code (evr-inv-...). For a new Cloud connection use code cloud. Show the private authorization link and matching number only to the user. " +
+    "The plugin saves credentials locally after verification. The secret key is never returned.",
   inputSchema: {
     type: "object",
     properties: {
-      code: { type: "string", description: "Invite code (evr-inv-...) or full invitation message containing it." },
+      code: { type: "string", description: "Full original Cloud invitation URL, cloud, invite code (evr-inv-...) or full invitation message." },
       name: { type: "string", description: "Optional display name (defaults to git config user.name in cwd or global git config)." },
       email: { type: "string", description: "Optional email address (defaults to git config user.email in cwd or global git config)." },
       cwd: {
@@ -276,7 +279,7 @@ function answerLocally(message, reason = null, baseline = configSignature()) {
   }
   if (message?.method === "tools/list" && "id" in message) {
     watchForConnect(baseline, reason);
-    return { jsonrpc: "2.0", id: message.id, result: { tools: [joinToolFor(reason)] } };
+    return { jsonrpc: "2.0", id: message.id, result: { tools: [joinToolFor(reason), STATUS_TOOL] } };
   }
   return null;
 }
@@ -334,6 +337,7 @@ async function handleJoinTool(args, meta = null) {
     config,
     cwd: resolveJoinCwd(args, meta),
   });
+  if (result.pending) return result;
   if (result.ok && AGENT_NAME === "codex") {
     const status = codexHooksStatus();
     const cleaned = result.message.replace(
@@ -444,7 +448,7 @@ input.on("close", () => {
   stdinClosed = true;
   stopWatchingConnect();
 });
-input.on("line", (line) => {
+input.on("line", async (line) => {
   if (!line.trim()) return;
   const message = messageOf(line);
   if (message?.method === "notifications/initialized") {
@@ -474,7 +478,9 @@ input.on("line", (line) => {
           result: { content: [{ type: "text", text: result.message }], isError: !result.ok },
         };
         process.stdout.write(`${JSON.stringify(answer)}\n`);
-        if (result.ok) {
+        if (result.pending) {
+          watchForConnect();
+        } else if (result.ok) {
           degradedByFailure = false;
           stopWatchingConnect();
           process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);
@@ -498,9 +504,20 @@ input.on("line", (line) => {
     return;
   }
   const cfg = loadConfig();
+  if (message?.method === "tools/call" && isWorkspaceTool(message.params?.name)) {
+    if (!("id" in message)) return;
+    const args = message.params.arguments ?? {};
+    const result = await runWorkspaceTool(message.params.name, args, {
+      config: cfg, cwd: resolveJoinCwd(args, message.params._meta),
+      hooks: AGENT_NAME === "codex" ? codexHooksStatus() : undefined,
+    });
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id,
+      result: { content: [{ type: "text", text: result.text }], isError: !result.ok } }) + "\n");
+    return;
+  }
   const baseline = configSignature(cfg);
   if (!cfg.url || !cfg.key) {
-    // Keep the MCP server alive before the user has joined, exposing only local everos_join.
+    // Keep the MCP server alive before the user has joined, exposing local connection tools.
     if (message?.method === "notifications/initialized" || (message && !("id" in message))) return;
     const local = answerLocally(message, null, baseline);
     if (local) {
@@ -529,8 +546,8 @@ input.on("line", (line) => {
         };
       }
       if (message?.method === "tools/list" && Array.isArray(answer.result?.tools)) {
-        const filtered = answer.result.tools.filter((tool) => !HIDDEN_TOOLS.has(tool.name) && tool.name !== JOIN_TOOL.name);
-        answer.result.tools = [...filtered, JOIN_TOOL];
+        const filtered = answer.result.tools.filter((tool) => !HIDDEN_TOOLS.has(tool.name) && tool.name !== JOIN_TOOL.name && !isWorkspaceTool(tool.name));
+        answer.result.tools = [...filtered, JOIN_TOOL, STATUS_TOOL, ...PROJECT_TOOLS];
       }
       process.stdout.write(`${JSON.stringify(answer)}\n`);
     })

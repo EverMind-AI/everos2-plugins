@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { cloudSettings, onboarding, redemptionRoute, verifyConnection } from "./connection.js";
+import { cloudInvite, startPairing } from "./pairing.js";
 import { includesCredential } from "./credentials.js";
 import os from "node:os";
 import path from "node:path";
@@ -230,7 +231,13 @@ export async function redeemInvite({
   fetchImpl = globalThis.fetch,
   signal = AbortSignal.timeout(JOIN_TIMEOUT_MS),
 }) {
-  const code = extractInviteCode(rawCode);
+  let invitation;
+  try { invitation = cloudInvite(rawCode, config, env); } catch { invitation = false; }
+  if (invitation === false || (invitation && url && normalizeUrl(url) !== cloudSettings(config, env).gateway)) {
+    return { ok: false, message: "EverOS: use the original invitation for the configured Cloud site. No credentials were sent." };
+  }
+  if (invitation === "cloud" || invitation?.length === 26) return startPairing(invitation, config, env, fetchImpl, signal);
+  const code = invitation || extractInviteCode(rawCode);
   if (!code) {
     return {
       ok: false,
@@ -239,6 +246,9 @@ export async function redeemInvite({
   }
   const source = decodeInvitePayload(code);
   const embedded = decodeInviteEngine(code);
+  if (invitation && (source?.k !== "project" || !embedded || embedded !== cloudSettings(config, env).gateway)) {
+    return { ok: false, message: "EverOS: the project invitation does not match your Cloud service." };
+  }
   const explicit = normalizeUrl(url);
   const targetUrl = explicit ?? embedded ?? normalizeUrl(config.url);
   if ((url && !explicit) || (source?.u && !embedded) || (embedded && explicit && embedded !== explicit) ||
@@ -288,6 +298,7 @@ export async function redeemInvite({
     sentAuth = true;
   }
   if (cloud && !device && !sentAuth) {
+    if (invitation) return startPairing(invitation, config, env, fetchImpl, signal);
     return { ok: false, message: "EverOS: connect to the target space first, or open the project invitation in your browser." };
   }
   const endpoint = `${targetUrl}/api/v3/${route}`;
@@ -321,6 +332,9 @@ export async function redeemInvite({
   }
   const payload = await res.json().catch(() => null);
   if (!res.ok) {
+    if (invitation && sentAuth && payload?.error?.code === "target_mismatch") {
+      return startPairing(invitation, config, env, fetchImpl, signal);
+    }
     const reason = payload?.error?.message;
     const msg = typeof reason === "string" && !includesCredential(reason) && !reason.includes(code) &&
       !(config.key && reason.includes(config.key)) ? reason : `HTTP ${res.status}`;

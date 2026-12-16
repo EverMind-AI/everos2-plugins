@@ -162,9 +162,13 @@ function balanceLines(groups, budget) {
     const kind = heading.split(" (project ")[0];
     if (!kinds.has(kind) && take(heading, lines[0])) kinds.add(kind);
   }
-  for (const [heading, lines] of groups) {
-    for (let i = kept.get(heading)?.length ?? 0; i < lines.length; i++) {
-      if (!take(heading, lines[i])) break;
+  // Visit one more result per group per round. A long group of documents
+  // must not consume every remaining token before later evidence is tried.
+  const pending = new Map(groups);
+  while (pending.size && remaining > 0) {
+    for (const [heading, lines] of pending) {
+      const next = kept.get(heading)?.length ?? 0;
+      if (next >= lines.length || !take(heading, lines[next])) pending.delete(heading);
     }
   }
   return [...groups.keys()].flatMap((heading) => kept.has(heading) ? [heading, ...kept.get(heading)] : []);
@@ -386,6 +390,7 @@ export function render(
   }
 
   const byType = new Map();
+  const genericDetails = new Map();
   for (const item of genericItems) {
     const captions = (item?.related_pictures ?? [])
       .filter((p) => !p.reference_only && p.content)
@@ -395,17 +400,15 @@ export function render(
     seen.push(meaningfulTokens(text));
     const type = oneLine(item?.type ?? "memory", 40) || "memory";
     if (!byType.has(type)) byType.set(type, []);
-    byType.get(type).push(`- ${text}${provenance(item, self)}${fromHere(item, ownSession)}`);
-    counts.memories += 1;
-    counts.byType[type] = (counts.byType[type] ?? 0) + 1;
-    counts.top ??= text;
+    const entry = `- ${text}${provenance(item, self)}${fromHere(item, ownSession)}`;
+    byType.get(type).push(entry);
+    genericDetails.set(entry, { type, text });
   }
   const genericLines = [...byType].flatMap(([type, entries]) => [`Relevant memories (${type}):`, ...entries]);
 
   const groups = new Map();
   const expansions = expandDocuments && !longDocuments ? new Map() : null;
-  // the notice quotes team knowledge first: a document passage is raw text
-  let teamTop = null;
+  const teamDetails = new Map();
   const allCollab = [...teamHits, ...(Array.isArray(collab) ? collab : [])];
   for (const hit of allCollab) {
     const line = collabLine(hit, self, longDocuments ? 160 : ITEM_MAX_TOKENS);
@@ -422,9 +425,7 @@ export function render(
       const full = collabLine(hit, self, 160);
       expansions.set(entry, expansions.has(entry) ? null : `- ${full.text}${suffix}`);
     }
-    if (line.kind !== "Documents") teamTop ??= line.text;
-    if (line.kind === "Documents") counts.documents += 1;
-    else counts.team += 1;
+    if (line.kind !== "Documents") teamDetails.set(entry, line.text);
   }
   const teamLines = [...groups].flatMap(([heading, entries]) => [heading, ...entries]);
 
@@ -525,6 +526,25 @@ export function render(
   }
 
   if (!block) return null;
+
+  // Count only surviving entries after allocation, expansion and the hard cap.
+  for (const entry of keptGeneric) {
+    const detail = genericDetails.get(entry);
+    if (!detail) continue;
+    counts.memories += 1;
+    counts.byType[detail.type] = (counts.byType[detail.type] ?? 0) + 1;
+    counts.top ??= detail.text;
+  }
+  let teamTop = null;
+  for (const entry of keptTeam) {
+    if (!entry.startsWith("- ")) continue;
+    if (teamDetails.has(entry)) {
+      teamTop ??= teamDetails.get(entry);
+      counts.team += 1;
+    } else {
+      counts.documents += 1;
+    }
+  }
 
   if (agentItems.length > 0) {
     const ac = agentBlock?.counts ?? { tasks: 0, lines: 0, states: 0, constraints: 0, experiences: 0, held: 0, cut: 0, top: null };
