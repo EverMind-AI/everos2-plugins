@@ -5,7 +5,7 @@
     {
       "name": "everos",
       "source": { "source": "local", "path": "./codex" },
-      "description": "EverOS 2.0 memory for Codex - automatic recall, capture and session seal, plus the engine's memory tools over MCP.",
+      "description": "Connect Codex to EverOS Cloud 2.0 or a self-hosted EverOS server. Check your connection, approve access in your browser and use memory tools over MCP.",
       "policy": { "installation": "AVAILABLE" },
       "category": "Developer Tools"
     }

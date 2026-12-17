@@ -11,11 +11,11 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "EverOS Memory",
-    "shortDescription": "Cross-session memory backed by an EverOS 2.0 engine",
+    "shortDescription": "Connect Codex to EverOS Cloud 2.0 or self-hosted memory",
     "longDescription": "EverOS Memory gives Codex memory that outlives a session and is shared with the people and agents in the same EverOS project. It recalls what is relevant to the prompt, files each session under the project its repository belongs to, and exposes the engine's memory tools to the agent.",
     "developerName": "EverMind AI",
     "category": "Developer Tools",
     "capabilities": ["Read", "Write"],
-    "websiteURL": "https://evermind.ai/"
+    "websiteURL": "https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md"
   }
 }
