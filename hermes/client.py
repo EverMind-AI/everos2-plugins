@@ -43,6 +43,8 @@ SHORT_TIMEOUT_S = 4.5
 RECALL_TIMEOUT_S = 15.0
 RECALL_TIMEOUT_MIN_S = 0.5
 RECALL_TIMEOUT_MAX_S = 25.0
+SEARCH_TIERS = ("light", "medium", "heavy")
+SEARCH_TRACKS = ("chat", "work")
 MEMORY_MODES = ("all", "agent_memory")
 LANG_MODES = ("auto", "zh", "en")
 CONSOLIDATE_LEAF_COUNT = 200
@@ -90,6 +92,8 @@ class ClientConfig:
     profile_error: str | None = None
     space_id: str | None = None
     memory: str = "all"
+    tier: str = "medium"
+    track: str = "work"
     lang: str = "auto"
     recall_timeout_s: float = RECALL_TIMEOUT_S
     consolidate_auto: bool = True
@@ -484,6 +488,16 @@ def load_client_config(
         client_config=cfg_path,
         plugin_config=plugin_cfg_path,
         memory=memory,
+        tier=_pick_choice(
+            (e.get("EVEROS_PLUGIN_TIER") or "").strip() or prefs.get("tier"),
+            SEARCH_TIERS,
+            "medium",
+        ),
+        track=_pick_choice(
+            (e.get("EVEROS_PLUGIN_TRACK") or "").strip() or prefs.get("track"),
+            SEARCH_TRACKS,
+            "work",
+        ),
         lang=lang,
         recall_timeout_s=recall_timeout_s,
         consolidate_auto=consolidate_auto,
@@ -1709,6 +1723,8 @@ class Everos2Client:
         *,
         query: str,
         top_k: int = 100,
+        tier: str = "medium",
+        track: str = "work",
         caller_session_id: str | None = None,
         project_id: str | None = None,
         types: list[str] | None = None,
@@ -1718,7 +1734,8 @@ class Everos2Client:
         body: dict[str, Any] = {
             "query": query,
             "top_k": top_k,
-            "track": "work",
+            "track": track,
+            "tier": tier,
         }
         if caller_session_id:
             body["caller_session_id"] = session_id_for(caller_session_id)

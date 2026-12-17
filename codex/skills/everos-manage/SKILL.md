@@ -13,7 +13,7 @@ A session cannot change `project_id` in place once created on the engine, and a 
 
 - **If this session has not been uploaded yet** (for example upload was `off` from the start, or nothing has been saved yet): tell the user to run their host's `sync <project name or id>` command directly.
 - **If this session was already uploaded to personal space (auto destination, not manually locked)**:
-  1. Find and confirm this conversation's `session_id` via `memory_audit` or `memory_search(types=["turn"], query="<distinctive phrase from this session>")`. Verify the session belongs to this conversation and is not already in another project.
+  1. Find and confirm this conversation's `session_id` via `memory_audit(contains="<distinctive phrase from this session>")` (or `query=`, which also searches raw conversation turns including unextracted turns in `sources[]`). Verify the session belongs to this conversation and is not already in another project.
   2. Preview permanent removal first: call `memory_purge(targets=[{"kind": "session", "session_id": "<id>"}], dry_run=true)`. Report the exact counts and affected items to the user and ask for explicit confirmation.
   3. Only after explicit user confirmation, call `memory_purge(targets=[{"kind": "session", "session_id": "<id>"}], dry_run=false, confirm_token="<token>", said="<user's confirmation words>")`.
   4. Immediately tell the user to run their host's `sync <project name or id>` command on the **very next turn** with **no ordinary chat turn in between**. The plugin will detect the purged session, open a fresh replacement session (`-r2`) bound to the target project, and backfill the local conversation history. (Sending an ordinary message first causes automatic capture to reopen `-r2` in personal space.)

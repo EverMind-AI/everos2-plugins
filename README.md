@@ -79,7 +79,7 @@ Each gives its host memory backed by an EverOS 2.0 engine:
 | When | What the plugin does | Engine call |
 |---|---|---|
 | Session start | reports the upload switch, destination, configured memory mode/language, and engine AgentMemory strategy readiness. Project sessions receive team guidance when enabled (`all` mode). | `GET /api/v3/me`, `GET /api/v3/status`, `GET /sessions/{id}`, `GET /projects/{id}` |
-| Every prompt | searches the work track (sending a structured context envelope with `before`, `cwd`, `compactions`, and `at` when AgentMemory is active) and injects relevant items in `<everos_memory>`. All 8 adapters render and deduplicate structured AgentMemory XML items across turns (cleared on compaction). In default `all` mode, personal and team items share the 6,000-token budget, and the profile is fetched on the first prompt and every tenth thereafter. Team activity uses a separate `<everos_live_work>` block. | `POST /memories/search`, `GET /memories?type=profile_item` |
+| Every prompt | searches with the configured tier and track (by default `medium` and `work`), sending a structured context envelope with `before`, `cwd`, `compactions`, and `at` when AgentMemory is active, and injects relevant items in `<everos_memory>`. All 8 adapters render and deduplicate structured AgentMemory XML items across turns (cleared on compaction). In default `all` mode, personal and team items share the 6,000-token budget, and the profile is fetched on the first prompt and every tenth thereafter. Team activity uses a separate `<everos_live_work>` block. | `POST /memories/search`, `GET /memories?type=profile_item` |
 | Every finished turn | opens the session (agent `claude-code` / `codex`, anchors from the repository) and saves the turn with its tool calls; then, for a session in a project, reports what it works on: its branch, the files changed since the branch left its upstream (untracked included), and its first request; the engine answers with the live sessions changing the same files and, while the session holds no board task, the tasks it looks like | `POST /sessions`, `POST /memories/add`, `POST /collab/projects/{id}/activity` |
 | Session end, before a compaction | ends the session so it is extracted now, and, at session end, its live activity | `POST /memories/add {messages: [], end_of_session: true}`, `POST /collab/projects/{id}/activity/end` |
 | A command (below) | switches upload, reports status, or explicitly syncs full local history; answered by the hook, never by the model | none (on/status), `POST /memories/add {end_of_session: true}` (off); `GET /me`, `GET /sessions/{id}`, `POST /sessions`, `POST /memories/add` (sync) |
@@ -300,15 +300,21 @@ on every hook/turn, no restart needed; override its path with `EVEROS_PLUGIN_CON
 ```json
 {
   "memory": "all",
+  "tier": "medium",
+  "track": "work",
   "lang": "auto"
 }
 ```
 
 | Field | Values | Default | Effect |
 |---|---|---|---|
-| `memory` | `"all"`, `"agent_memory"` | `"all"` | Both modes search `track: "work"` with `top_k: 100` and a default 15 s recall deadline. `all` includes profiles and team records. `agent_memory` opens new sessions with `mode: "work"`, requests only its five memory types, and omits profiles, team guidance, git activity and live work. Both preserve project attribution and explicit sync. |
+| `memory` | `"all"`, `"agent_memory"` | `"all"` | Both modes recall with `top_k: 100` and a default 15 s recall deadline. `all` includes profiles and team records. `agent_memory` opens new sessions with `mode: "work"`, requests only its five memory types on the Work track, and omits profiles, team guidance, git activity and live work. Both preserve project attribution and explicit sync. |
+| `tier` | `"light"`, `"medium"`, `"heavy"` | `"medium"` | Retrieval tier for automatic recall and manual search. |
+| `track` | `"chat"`, `"work"` | `"work"` | Search track, independent of personal or project scope. |
 | `lang` | `"auto"`, `"zh"`, `"en"` | `"auto"` | Template language for AgentMemory XML headings/dates. `"auto"` detects Chinese vs English from AgentMemory items (falling back to the current prompt). |
 | `consolidate_auto` | `true`, `false` | `true` | Automatically triggers `POST /api/v3/memories/consolidate` when the caller's newly extracted leaf memories (`state`, `experience`, `constraint` — excluding container nodes and consolidation outputs) reach `consolidate_count` (default `200`), or reach `consolidate_idle_count` (default `30`) after strictly more than `consolidate_idle_ms` (default 4 hours) with no recorded activity across hosts (`~/.config/everos2/consolidate-state.json`). |
+
+All eight hosts use the same search defaults. Set `EVEROS_PLUGIN_TIER` or `EVEROS_PLUGIN_TRACK` to override the file. Invalid settings fall back to the built-in defaults. A manual call can override either value for one search, for example `memory_search(query="release plan", tier="heavy", track="work", project_id="current")`. Use `everos_memory_search` on native hosts. Omit `project_id` for personal results only. Invalid manual choices are rejected.
 
 The memory block has a 6,000 estimated-token budget. The zero-dependency estimator is calibrated on complete blocks with `o200k_base` and `cl100k_base`. Actual counts can differ on specialized text, including rare Traditional Chinese terms. The separate live-work block has its own budget.
 
@@ -466,7 +472,7 @@ run it as part of an install the user asked for.
 
 The MCP server needs nothing more: Codex starts it with only the variables named
 in `env_vars` (`EVEROS_AUTH__CLIENT_CONFIG`, `EVEROS_URL`, `EVEROS_KEY`,
-`EVEROS_PROFILE`, `CODEX_HOME`) plus its defaults.
+`EVEROS_PROFILE`, `EVEROS_PLUGIN_CONFIG`, `EVEROS_PLUGIN_TIER`, `EVEROS_PLUGIN_TRACK`, `EVEROS_CLOUD_URL`, `EVEROS_CLOUD_WEB_URL`, `CODEX_HOME`) plus its defaults.
 
 ## Verification
 

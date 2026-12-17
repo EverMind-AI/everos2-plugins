@@ -4,7 +4,7 @@ import { isAgentMemoryItem } from "./agent-memory.js";
 import { parseCommand, runCommand } from "./commands.js";
 import { compactionCountForEngine, observeCompactionsInRecall } from "./compaction.js";
 import { isConnected, resolveLang } from "./config.js";
-import { agentSingleRecallState, validCachedStatus } from "./engine-status.js";
+import { supportsWorkQuery, validCachedStatus } from "./engine-status.js";
 import { createClient, deadline, describeError } from "./everos.js";
 import { ensureSessionDetail } from "./session.js";
 import { buildQuery, shouldRecall } from "./query.js";
@@ -69,13 +69,13 @@ export function computeSearchBudget(timeoutMs, startedAt, now = Date.now()) {
 /**
  * Build the `POST /api/v3/memories/search` body.
  *
- * Both modes share the work track and recall budget. AgentMemory mode
+ * Both modes share the configured tier, track and recall budget. AgentMemory mode
  * restricts the search to its five memory types.
  */
 export function searchBody(prompt, hostSessionId, dataDir, project, config = {}, extra = {}) {
   const engineSession = hostSessionId ? engineSessionIdFor(dataDir, hostSessionId) : null;
   const agentOnly = config.memory === "agent_memory";
-  const useEnvelope = agentOnly || extra.useEnvelope === true;
+  const useEnvelope = config.track !== "chat" && (agentOnly || extra.useEnvelope === true);
 
   let query = null;
   if (useEnvelope) {
@@ -93,12 +93,13 @@ export function searchBody(prompt, hostSessionId, dataDir, project, config = {},
 
   const body = {
     query,
-    track: "work",
+    track: config.track ?? "work",
+    tier: config.tier ?? "medium",
     top_k: SEARCH_LIMIT,
   };
   if (project?.id) body.project_id = project.id;
   if (engineSession) body.caller_session_id = engineSession;
-  if (agentOnly) body.types = [...AGENT_MEMORY_TYPES];
+  if (agentOnly && body.track === "work") body.types = [...AGENT_MEMORY_TYPES];
   if (Number.isInteger(extra.serverMaxMs) && extra.serverMaxMs >= 1) {
     body.budget = { max_ms: Math.min(MAX_SERVER_BUDGET_MS, extra.serverMaxMs) };
   }
@@ -335,8 +336,7 @@ export async function recall(input, { config, debug }) {
 
   const agentOnly = config.memory === "agent_memory";
   const cachedStatus = validCachedStatus(scopedState, config);
-  const agentCap = agentSingleRecallState(cachedStatus);
-  const useEnvelope = agentOnly || agentCap === "single" || agentCap === "multi";
+  const useEnvelope = config.track !== "chat" && (agentOnly || supportsWorkQuery(cachedStatus, config.tier));
   const transcriptPath = input.transcript_path ?? scopedState.transcriptPath;
 
   const context = await readContext({ config, debug, sessionId, scopedState, connKey, useEnvelope, transcriptPath });
@@ -427,7 +427,7 @@ export async function recall(input, { config, debug }) {
 
   const rendered = renderAndCommit({ config, debug, sessionId, snapshot, found, profile, prompt, ownSession });
   if (rendered === undefined) return undefined;
-  const freshLive = agentOnly ? null : takeLiveWork({ config, sessionId, connKey });
+  const freshLive = agentOnly || config.track === "chat" ? null : takeLiveWork({ config, sessionId, connKey });
 
   debug(
     `recall done: items=${found.items?.length ?? 0} tokens=${rendered?.tokens ?? 0}`

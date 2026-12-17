@@ -24,6 +24,7 @@
  *
  * stdout carries answers only; diagnostics go to stderr.
  */
+import { SEARCH_SCHEMA, searchInput } from "./hooks/scripts/lib/search.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -511,6 +512,15 @@ input.on("line", async (line) => {
       return;
     }
   }
+  if (message?.method === "tools/call" && message.params?.name === "memory_search") {
+    const { input, error } = searchInput(message.params.arguments, cfg);
+    if (error) {
+      if ("id" in message) console.log(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: error } }));
+      return;
+    }
+    message.params.arguments = input;
+    line = JSON.stringify(message);
+  }
   const timeoutMs = HANDSHAKE_METHODS.has(message?.method) ? HANDSHAKE_TIMEOUT_MS : CALL_TIMEOUT_MS;
   forward(line, timeoutMs, null, cfg)
     .then((answer) => {
@@ -533,6 +543,8 @@ input.on("line", async (line) => {
       }
       if (message?.method === "tools/list" && Array.isArray(answer.result?.tools)) {
         const filtered = answer.result.tools.filter((tool) => !HIDDEN_TOOLS.has(tool.name) && tool.name !== JOIN_TOOL.name && !isWorkspaceTool(tool.name));
+        const search = filtered.find((tool) => tool.name === "memory_search");
+        if (search) search.inputSchema = SEARCH_SCHEMA;
         answer.result.tools = [...filtered, JOIN_TOOL, STATUS_TOOL, ...PROJECT_TOOLS];
       }
       process.stdout.write(`${JSON.stringify(answer)}\n`);

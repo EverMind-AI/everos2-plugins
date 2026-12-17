@@ -41,6 +41,8 @@ from .client import (
     ADD_MAX_MESSAGES,
     AGENT_NAME,
     DEFAULT_TIMEOUT_S,
+    SEARCH_TIERS,
+    SEARCH_TRACKS,
     SHORT_TIMEOUT_S,
     ClientConfig,
     Everos2Client,
@@ -994,11 +996,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "description": (
             "Search personal memories (omit project_id) or personal plus team project "
             "memories, knowledge items, documents, wiki pages, and decisions (pass "
-            "project_id='current', a project ID, a list of IDs, or '*' for all readable projects). "
-            "Use types=['turn'] alone for raw chat turns."
+            "project_id='current', a project ID, a list of IDs, or '*' for all readable projects)."
         ),
         "parameters": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
                 "query": {
                     "type": "string",
@@ -1018,23 +1020,20 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 },
                 "track": {
                     "type": "string",
-                    "enum": ["chat", "work"],
-                    "description": "Recall track: 'chat' or 'work'.",
+                    "enum": list(SEARCH_TRACKS),
+                    "default": "work",
+                    "description": "Recall track (default work).",
                 },
                 "types": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional filter of memory or collab kinds (e.g. ['chunk'], ['item', 'wiki'], or standalone ['turn']).",
-                },
-                "method": {
-                    "type": "string",
-                    "enum": ["keyword", "vector", "hybrid", "multiround"],
-                    "description": "Retrieval method (default 'hybrid').",
+                    "description": "Optional filter of memory or collab kinds (e.g. ['chunk'] or ['item', 'wiki']).",
                 },
                 "tier": {
                     "type": "string",
-                    "enum": ["light", "medium", "heavy"],
-                    "description": "Retrieval tier ('light', 'medium', 'heavy'). Overrides method and enable_llm_rerank; omit for default behavior.",
+                    "enum": list(SEARCH_TIERS),
+                    "default": "medium",
+                    "description": "Retrieval tier (default medium).",
                 },
                 "agent_id": {"type": "string", "description": "Optional agent filter."},
                 "paths": {
@@ -1120,6 +1119,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "include_documents": {
                     "type": "boolean",
                     "description": "Include matching uploaded documents on page 1 (default true).",
+                },
+                "include_turns": {
+                    "type": "boolean",
+                    "description": "Include matching raw conversation turns (including unextracted turns) via full-text FTS on page 1 when query or contains is set (default true).",
                 },
                 "limit": {
                     "type": "integer",
@@ -2372,20 +2375,14 @@ class EverosMemoryProvider(MemoryProvider):
         return snapshot
 
     @staticmethod
-    def _work_recall_capable(status: dict[str, Any]) -> bool:
+    def _work_recall_capable(status: dict[str, Any], tier: str = "medium") -> bool:
         if not status.get("ok"):
             return False
         raw = status.get("raw") or {}
-        tracks = raw.get("tracks") if isinstance(raw.get("tracks"), dict) else {}
-        work_track = tracks.get("work")
-        if work_track == "off":
-            return False
-        if work_track == "multi":
-            return True
         strategies = (
             raw.get("strategies") if isinstance(raw.get("strategies"), list) else []
         )
-        return "agent_memory.recall" in strategies
+        return tier == "light" or ("recall.multiround" if tier == "heavy" else "agent_memory.recall") in strategies
 
     def _ensure_session(
         self,
@@ -2573,7 +2570,7 @@ class EverosMemoryProvider(MemoryProvider):
                 if not agent_only
                 else {"ok": True}
             )
-            use_envelope = agent_only or self._work_recall_capable(status_snap)
+            use_envelope = cfg.track == "work" and (agent_only or self._work_recall_capable(status_snap, cfg.tier))
             with self._lock:
                 if self._cfg_gen != gen:
                     return ""
@@ -2607,9 +2604,11 @@ class EverosMemoryProvider(MemoryProvider):
             budget_max_ms = max(100, int((rem_s - reserve_s) * 1000))
             found = client.search(
                 query=search_query,
+                tier=cfg.tier,
+                track=cfg.track,
                 caller_session_id=esid,
                 project_id=project_id,
-                types=list(AGENT_MEMORY_TYPES) if agent_only else None,
+                types=list(AGENT_MEMORY_TYPES) if agent_only and cfg.track == "work" else None,
                 budget_max_ms=budget_max_ms,
                 timeout=_rem(cfg.recall_timeout_s),
             )
@@ -3424,6 +3423,20 @@ class EverosMemoryProvider(MemoryProvider):
         )
 
         if mcp_tool == "memory_search":
+            properties = next(
+                tool["parameters"]["properties"]
+                for tool in TOOL_SCHEMAS
+                if tool["name"] == tool_name
+            )
+            if args.keys() - properties.keys():
+                return json.dumps(
+                    {"ok": False, "message": "Unsupported memory_search argument."}
+                )
+            mcp_args["tier"] = args.get("tier", cfg.tier)
+            mcp_args["track"] = args.get("track", cfg.track)
+            for key in ("tier", "track"):
+                if mcp_args[key] not in properties[key]["enum"]:
+                    return json.dumps({"ok": False, "message": f"Invalid search {key}."})
             mcp_args["query"] = str(args.get("query") or "")
             if "top_k" in mcp_args:
                 top_k_val = mcp_args["top_k"]

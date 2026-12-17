@@ -20,6 +20,8 @@ export const DEFAULT_CLIENT_CONFIG = "~/.config/everos2/client.json";
 /** User-facing plugin preferences (memory mode, language); `EVEROS_PLUGIN_CONFIG` overrides it. */
 export const DEFAULT_PLUGIN_CONFIG = "~/.config/everos2/plugin.json";
 
+export const SEARCH_TIERS = ["light", "medium", "heavy"];
+export const SEARCH_TRACKS = ["chat", "work"];
 export const MEMORY_MODES = ["all", "agent_memory"];
 export const DEFAULT_MEMORY_MODE = "all";
 export const LANG_MODES = ["auto", "zh", "en"];

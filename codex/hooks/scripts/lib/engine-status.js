@@ -64,17 +64,12 @@ export function validCachedStatus(state, config, subject = config?.subject ?? nu
   return cached.key === statusCacheKey(config, subject) ? cached : null;
 }
 
-/**
- * Whether the engine is confirmed to answer the `work` track via single-round
- * `agent_memory.recall` (XML routes). Unknown or legacy status returns `null`.
- */
-export function agentSingleRecallState(status) {
-  if (!status || !status.ok) return null;
-  const agentTrack = status.tracks?.work ?? null;
-  if (agentTrack === "off") return "off";
-  if (agentTrack === "multi") return "multi";
-  if (status.strategies?.includes("agent_memory.recall")) return "single";
-  return "unavailable";
+/** Whether Work recall can consume a structured query. */
+export function supportsWorkQuery(status, tier) {
+  if (!status?.ok) return false;
+  return tier === "light" || status.strategies?.includes(
+    tier === "heavy" ? "recall.multiround" : "agent_memory.recall",
+  ) === true;
 }
 
 function strategyState(status, name) {
@@ -103,20 +98,18 @@ export function capabilityLine(state, config) {
     return `EverOS config: ${parts.join(", ")}; engine capabilities unknown.`;
   }
 
-  const agentTrack = status.tracks?.work ?? "unknown";
+  const track = config?.track ?? "work";
+  const tier = config?.tier ?? "medium";
   const extract = strategyState(status, "agent_memory.extract");
   const recall = strategyState(status, "agent_memory.recall");
-  const engineBits = [`work track=${agentTrack}`, `extract=${extract}`, `recall=${recall}`];
+  const engineBits = [`track=${track}`, `tier=${tier}`, `extract=${extract}`, `recall=${recall}`];
   let line = `EverOS config: ${parts.join(", ")}; engine: ${engineBits.join(", ")}.`;
 
-  if (memory === "agent_memory") {
-    if (agentTrack === "off") {
-      line += " Warning: engine work track is off (only generic fallback search may answer).";
-    } else if (agentTrack === "multi") {
-      line += " Note: engine work track is multi (multi-round recall, not single-round XML routes).";
-    } else if (recall !== "ready") {
-      line += ` Warning: agent_memory.recall is not ready (${recall}).`;
-    }
+  if (track === "work" && memory === "agent_memory" && tier === "medium" && recall !== "ready") {
+    line += ` Warning: agent_memory.recall is not ready (${recall}).`;
+  }
+  if (tier === "heavy" && strategyState(status, "recall.multiround") !== "ready") {
+    line += " Warning: recall.multiround is not ready.";
   }
   return line;
 }

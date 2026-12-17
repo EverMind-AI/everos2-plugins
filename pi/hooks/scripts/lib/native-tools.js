@@ -1,3 +1,4 @@
+import { PROJECT_ID_OR_LIST, SEARCH_SCHEMA, searchInput } from "./search.js";
 import { PROJECT_TOOLS, runWorkspaceTool } from "./workspace.js";
 import { joinInstructions } from "./connection.js";
 import { includesCredential } from "./credentials.js";
@@ -16,13 +17,6 @@ function setupHint() {
   const config = loadConfig();
   return isConnected(config) ? "" : ` ${joinInstructions(config)}`;
 }
-
-const PROJECT_ID_OR_LIST = {
-  anyOf: [
-    { type: "string" },
-    { type: "array", items: { type: "string" } },
-  ],
-};
 
 export const NATIVE_TO_MCP = {
   everos_memory_search: "memory_search",
@@ -79,37 +73,8 @@ export const NATIVE_TOOLS = [
     name: "everos_memory_search",
     label: "EverOS Memory Search",
     description:
-      "Search personal memories (omit project_id) or personal plus team project memories, knowledge items, documents, wiki pages, and decisions (pass project_id='current', a project ID, a list of IDs, or '*' for all readable projects). Use types=['turn'] alone for raw chat turns.",
-    parameters: {
-      type: "object",
-      properties: {
-        query: { type: "string", description: "Natural-language search query." },
-        top_k: { type: "integer", description: "Maximum number of results to return (default 20)." },
-        project_id: {
-          ...PROJECT_ID_OR_LIST,
-          description:
-            "Omit for personal memories only; pass 'current', a project ID, or a list of project IDs for personal plus team knowledge and group chats; pass '*' for all readable projects.",
-        },
-        track: { type: "string", enum: ["chat", "work"], description: "Recall track: 'chat' or 'work'." },
-        types: {
-          type: "array",
-          items: { type: "string" },
-          description: "Optional filter of memory or collab kinds (e.g. ['chunk'], ['item', 'wiki'], or standalone ['turn']).",
-        },
-        method: { type: "string", enum: ["keyword", "vector", "hybrid", "multiround"], description: "Retrieval method (default 'hybrid')." },
-        tier: { type: "string", enum: ["light", "medium", "heavy"], description: "Retrieval tier ('light', 'medium', 'heavy'). Overrides method and enable_llm_rerank; omit for default behavior." },
-        agent_id: { type: "string", description: "Optional agent filter." },
-        paths: { type: "array", items: { type: "string" }, description: "Relevant repository file paths." },
-        audience: { type: "array", items: { type: "string" }, description: "Other subjects the answer is also for." },
-        filters: {
-          type: "object",
-          additionalProperties: true,
-          description: "Recursive AND/OR filter over session_id, timestamp, and sender_id.",
-        },
-        caller_session_id: { type: "string", description: "Calling engine session ID." },
-      },
-      required: ["query"],
-    },
+      "Search personal memories (omit project_id) or personal plus team project memories, knowledge items, documents, wiki pages, and decisions (pass project_id='current', a project ID, a list of IDs, or '*' for all readable projects).",
+    parameters: SEARCH_SCHEMA,
   },
   {
     name: "everos_memory_audit",
@@ -134,6 +99,7 @@ export const NATIVE_TOOLS = [
         until: { type: "string", description: "Inclusive ISO timestamp upper bound." },
         expand: { type: "boolean", description: "Include 1-hop related memories (default true)." },
         include_documents: { type: "boolean", description: "Include matching uploaded documents on page 1 (default true)." },
+        include_turns: { type: "boolean", description: "Include matching raw conversation turns (including unextracted turns) via full-text FTS on page 1 when query or contains is set (default true)." },
         limit: { type: "integer", description: "Page size (1..100, default 50)." },
         cursor: { type: "string", description: "Pagination cursor from next_cursor." },
       },
@@ -582,7 +548,8 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
     }
     const state = detail.state;
     const canSendSession = hostSessionId && (state.destination !== "personal" || state.personalConfirmed === true);
-    const cleaned = cleanArgs(args);
+    const { input: cleaned, error } = searchInput(cleanArgs(args), config);
+    if (error) return { ok: false, text: error };
     if (!cleaned.project_id) delete cleaned.project_id;
     const mcpArgs = {
       ...cleaned,

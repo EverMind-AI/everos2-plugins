@@ -1517,6 +1517,8 @@ var AGENT_NAME = "claude-code";
 var COMMAND_PREFIX = "/everos:";
 var DEFAULT_CLIENT_CONFIG = "~/.config/everos2/client.json";
 var DEFAULT_PLUGIN_CONFIG = "~/.config/everos2/plugin.json";
+var SEARCH_TIERS = ["light", "medium", "heavy"];
+var SEARCH_TRACKS = ["chat", "work"];
 var MEMORY_MODES = ["all", "agent_memory"];
 var DEFAULT_MEMORY_MODE = "all";
 var LANG_MODES = ["auto", "zh", "en"];
@@ -16439,6 +16441,8 @@ function loadConfig(env = process.env, { independent = false, assistant = AGENT_
     pluginConfig,
     profile,
     memory,
+    tier: pickChoice(nonBlank(env.EVEROS_PLUGIN_TIER) ?? prefs.tier, SEARCH_TIERS, "medium"),
+    track: pickChoice(nonBlank(env.EVEROS_PLUGIN_TRACK) ?? prefs.track, SEARCH_TRACKS, "work"),
     lang,
     longDocuments: boolSetting(env.EVEROS_PLUGIN_LONG_DOCUMENTS, void 0, true),
     consolidateAuto,
