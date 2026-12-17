@@ -92,7 +92,7 @@ export function hasMemoryCleanupCall(message) {
 
 /**
  * Drop any user-bounded turn that invokes a memory cleanup/audit/edit tool
- * (`memory_audit`, `memory_purge`, `memory_correct`, `memory_correct_batch`)
+ * (`memory_audit`, `memory_purge`, `memory_correct`, or legacy `memory_correct_batch`)
  * so deleted or audited text is never re-ingested through the cleanup chat,
  * while earlier and later turns in the same session remain intact.
  */

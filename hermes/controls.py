@@ -299,6 +299,9 @@ class GuardedClient:
                             current["rebaseline"] = True
                         current["engine_id"] = opened_id
                         current["project_id"] = project
+                        current["personal_confirmed"] = (
+                            current["destination"] == "personal" and project is None
+                        )
                         self._controls.save(current)
                 return result
 

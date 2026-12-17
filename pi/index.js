@@ -33,7 +33,7 @@ import {
  * - `session_compact`: records the persisted compaction, resets local ledger, and seals session
  * - `session_shutdown`: seals session + ends activity
  * - `registerCommand("everos", ...)`: `/everos status|off|on|personal|sync`
- * - `registerTool(...)`: `everos_join`, `everos_status`, `everos_memory_search`, `everos_project_context`
+ * - `registerTool(...)`: full consolidated EverOS native toolset (memory, governance, collab, and workspace tools)
  */
 export default function everosPiExtension(pi) {
   let noticedSession = null;

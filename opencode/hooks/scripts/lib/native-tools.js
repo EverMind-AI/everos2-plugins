@@ -17,9 +17,36 @@ function setupHint() {
   return isConnected(config) ? "" : ` ${joinInstructions(config)}`;
 }
 
+const PROJECT_ID_OR_LIST = {
+  anyOf: [
+    { type: "string" },
+    { type: "array", items: { type: "string" } },
+  ],
+};
+
+export const NATIVE_TO_MCP = {
+  everos_memory_search: "memory_search",
+  everos_memory_audit: "memory_audit",
+  everos_memory_correct: "memory_correct",
+  everos_memory_purge: "memory_purge",
+  everos_memory_rule: "memory_rule",
+  everos_read: "read",
+  everos_project_context: "navigation",
+  everos_board: "board",
+  everos_current: "current",
+  everos_decide: "decide",
+  everos_push: "push",
+  everos_wiki_create: "wiki_create",
+  everos_task: "task",
+  everos_task_handoff: "task_handoff",
+  everos_task_deliver: "task_deliver",
+};
+
 export const NATIVE_TOOLS = [
   ...PROJECT_TOOLS.map(({ name, description, inputSchema }) => ({
-    name, description, label: name === "everos_project_init" ? "EverOS Project Init" : "EverOS Connector",
+    name,
+    description,
+    label: name === "everos_project_init" ? "EverOS Project Init" : "EverOS Connector",
     parameters: inputSchema,
   })),
   {
@@ -52,19 +79,166 @@ export const NATIVE_TOOLS = [
     name: "everos_memory_search",
     label: "EverOS Memory Search",
     description:
-      "Search personal memories (omit project_id) or personal plus team project memories, knowledge items, documents, and decisions (pass project_id='current' or a project ID, or '*' for all readable projects).",
+      "Search personal memories (omit project_id) or personal plus team project memories, knowledge items, documents, wiki pages, and decisions (pass project_id='current', a project ID, a list of IDs, or '*' for all readable projects). Use types=['turn'] alone for raw chat turns.",
     parameters: {
       type: "object",
       properties: {
         query: { type: "string", description: "Natural-language search query." },
-        top_k: { type: "integer", description: "Maximum number of results to return (default 8)." },
+        top_k: { type: "integer", description: "Maximum number of results to return (default 20)." },
         project_id: {
-          type: "string",
+          ...PROJECT_ID_OR_LIST,
           description:
-            "Omit for personal memories only; pass 'current' or a project ID for personal plus that project's team knowledge and group chats; pass '*' for all readable projects.",
+            "Omit for personal memories only; pass 'current', a project ID, or a list of project IDs for personal plus team knowledge and group chats; pass '*' for all readable projects.",
         },
+        track: { type: "string", enum: ["chat", "work"], description: "Recall track: 'chat' or 'work'." },
+        types: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional filter of memory or collab kinds (e.g. ['chunk'], ['item', 'wiki'], or standalone ['turn']).",
+        },
+        method: { type: "string", enum: ["keyword", "vector", "hybrid", "multiround"], description: "Retrieval method (default 'hybrid')." },
+        tier: { type: "string", enum: ["light", "medium", "heavy"], description: "Retrieval tier ('light', 'medium', 'heavy'). Overrides method and enable_llm_rerank; omit for default behavior." },
+        agent_id: { type: "string", description: "Optional agent filter." },
+        paths: { type: "array", items: { type: "string" }, description: "Relevant repository file paths." },
+        audience: { type: "array", items: { type: "string" }, description: "Other subjects the answer is also for." },
+        filters: {
+          type: "object",
+          additionalProperties: true,
+          description: "Recursive AND/OR filter over session_id, timestamp, and sender_id.",
+        },
+        caller_session_id: { type: "string", description: "Calling engine session ID." },
       },
       required: ["query"],
+    },
+  },
+  {
+    name: "everos_memory_audit",
+    label: "EverOS Memory Audit",
+    description:
+      "Inventory memories, 1-hop related items, and purgeable sources BEFORE calling everos_memory_correct or everos_memory_purge (never use for ordinary Q&A). Pass contains for exhaustive literal scan, query for direct semantic+fulltext discovery, or omit both for newest-first listing.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Semantic topic query (mutually exclusive with contains)." },
+        contains: { type: "string", description: "Case-insensitive literal substring scan (mutually exclusive with query)." },
+        project_id: {
+          ...PROJECT_ID_OR_LIST,
+          description: "Omit for all readable personal/group memories, pass 'current', a project ID or list, or '*'.",
+        },
+        session_id: { type: "string", description: "Restrict audit to a single session ID." },
+        agent_id: { type: "string", description: "Restrict audit to one agent." },
+        scope_kind: { type: "string", enum: ["subject", "session"], description: "Restrict audit to subject or session scope." },
+        types: { type: "array", items: { type: "string" }, description: "Built-in memory types to include." },
+        bundle: { type: "string", description: "Work-track bundle identifier." },
+        since: { type: "string", description: "Inclusive ISO timestamp lower bound." },
+        until: { type: "string", description: "Inclusive ISO timestamp upper bound." },
+        expand: { type: "boolean", description: "Include 1-hop related memories (default true)." },
+        include_documents: { type: "boolean", description: "Include matching uploaded documents on page 1 (default true)." },
+        limit: { type: "integer", description: "Page size (1..100, default 50)." },
+        cursor: { type: "string", description: "Pagination cursor from next_cursor." },
+      },
+    },
+  },
+  {
+    name: "everos_memory_correct",
+    label: "EverOS Memory Correct",
+    description:
+      "Edit one or more personal memories in one call (items: 1..50) after user confirmation, using find+replace_with, content (direct edit), or text (natural-language rewrite). Pass the user's request words in said.",
+    parameters: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          description: "Memory edits to apply (1..50 items).",
+          items: {
+            type: "object",
+            properties: {
+              memory_id: { type: "string", description: "Target memory ID." },
+              text: { type: "string", description: "Natural-language rewrite instruction." },
+              content: { type: "string", description: "Direct replacement content." },
+              find: { type: "string", description: "Exact substring to replace (must be paired with replace_with)." },
+              replace_with: { type: "string", description: "Replacement text for find." },
+              entry_id: { type: "string", description: "Scene entry ID for scene direct/replace edits." },
+              expected_version: { type: "integer", description: "Optional optimistic concurrency version." },
+            },
+            required: ["memory_id"],
+          },
+        },
+        said: { type: "string", description: "The user's own words that asked for this edit." },
+      },
+      required: ["items"],
+    },
+  },
+  {
+    name: "everos_memory_purge",
+    label: "EverOS Memory Purge",
+    description:
+      "Two-step permanent deletion of concrete sources (up to 20 targets: kind='messages', 'session', or 'document') and memories resting solely on them. First call with dry_run=true to preview impact and obtain confirm_token; only call with dry_run=false, confirm_token, and said after explicit user approval.",
+    parameters: {
+      type: "object",
+      properties: {
+        targets: {
+          type: "array",
+          description: "Concrete source targets to preview or purge (1..20).",
+          items: {
+            type: "object",
+            properties: {
+              kind: { type: "string", enum: ["messages", "session", "document"], description: "Source kind." },
+              session_id: { type: "string", description: "Session ID for kind='messages' or 'session'." },
+              from_seq: { type: "integer", description: "Starting message seq (inclusive) for kind='messages'." },
+              to_seq: { type: "integer", description: "Ending message seq (inclusive) for kind='messages'." },
+              doc_id: { type: "string", description: "Uploaded document ID for kind='document'." },
+            },
+            required: ["kind"],
+          },
+        },
+        dry_run: { type: "boolean", description: "Default true: preview impact and obtain confirm_token without deleting." },
+        confirm_token: { type: "string", description: "Server-signed preview token required when dry_run=false." },
+        said: { type: "string", description: "The user's confirmation words when deleting." },
+      },
+      required: ["targets"],
+    },
+  },
+  {
+    name: "everos_memory_rule",
+    label: "EverOS Memory Rule",
+    description:
+      "List (action='list'), create/revise (action='set'), or revoke (action='revoke') personal (scope_kind='subject') or session (scope_kind='session') memory rules governing future personal/session memories (language, narrative perspective, or include/exclude content). Pass the user's words in said on set/revoke.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "set", "revoke"], description: "Operation: 'list', 'set', or 'revoke'." },
+        rule_id: { type: "string", description: "Required for action='revoke'; optional for action='set' to revise in place." },
+        scope_kind: { type: "string", enum: ["subject", "session"], description: "Rule scope when creating ('subject' default, or 'session')." },
+        scope_id: { type: "string", description: "Session ID when creating a session rule." },
+        text: { type: "string", description: "Rule wording, required for action='set'." },
+        forbid: { type: "boolean", description: "Set true when creating an exclude ('do not remember') rule." },
+        expected_version: { type: "integer", description: "Optional optimistic concurrency check when revising a rule." },
+        said: { type: "string", description: "The user's own words asking for this rule change." },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "everos_read",
+    label: "EverOS Read",
+    description:
+      "Open a cited record: session:<id> (original messages in order), memory:<id>, wiki:<path> (e.g. wiki:index.md), item:<id>, entity:<name>, task:<id_or_title>, source:<id>, or chunk:<id> (or refs for a chunk batch).",
+    parameters: {
+      type: "object",
+      properties: {
+        ref: {
+          type: "string",
+          description: "Typed reference: session:<id>, memory:<id>, wiki:<path>, item:<id>, entity:<name>, task:<id>, source:<id>, or chunk:<id>.",
+        },
+        refs: { type: "array", items: { type: "string" }, description: "Batch of 'chunk:<id>' references to read together." },
+        project_id: { type: "string", description: "Actual project ID for team reads." },
+        query: { type: "string", description: "For a Wiki page, pass the question for a cited excerpt instead of the full page." },
+        start: { type: "integer", description: "Starting passage index (source:<id>) or starting seq (session:<id>)." },
+        end: { type: "integer", description: "Optional inclusive ending message seq for session:<id>." },
+        limit: { type: "integer", description: "Max passages (<=20) or max session messages (default 100, max 1000)." },
+        session: { type: "string", description: "Agent session ID." },
+      },
     },
   },
   {
@@ -79,25 +253,234 @@ export const NATIVE_TOOLS = [
     },
   },
   {
-    name: "everos_read",
-    label: "EverOS Read",
+    name: "everos_board",
+    label: "EverOS Board",
     description:
-      "Open a handoff (task:<id_or_title>), project wiki page (wiki:<path>), entity bundle (entity:<name>), source document (source:<id>), or cited chunk (chunk:<id>) from EverOS.",
+      "Inspect the project board for tasks (section='tasks'), dispute/drift cards (section='cards'), inbox proposals (section='inbox'), or all (section='all'). Supports view='compact' | 'summary' | 'full', search query, filters, and cursor pagination.",
     parameters: {
       type: "object",
       properties: {
-        ref: {
-          type: "string",
-          description: "Typed reference, e.g. wiki:index.md, wiki:decisions.md, entity:billing, source:<id>, or chunk:<id>.",
+        project_id: { type: "string", description: "Actual project ID." },
+        session: { type: "string", description: "Agent session ID." },
+        section: { type: "string", enum: ["all", "tasks", "cards", "inbox"], description: "Board section (default 'all')." },
+        view: { type: "string", enum: ["compact", "summary", "full"], description: "Task row detail level (default 'compact')." },
+        query: { type: "string", description: "Find tasks by ID, !MR/#PR, branch, or text." },
+        semantic: { type: "boolean", description: "With query, also compare descriptions via embeddings." },
+        mine: { type: "boolean", description: "Only tasks assigned to me." },
+        status: {
+          anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
+          description: "Task status or array of statuses, or 'open'/'closed' for cards.",
         },
-        project_id: { type: "string", description: "Optional project ID (defaults to the current git workspace's project)." },
+        assignee: { type: "string", description: "Task assignee name or subject ID." },
+        unassigned: { type: "boolean", description: "Filter unassigned tasks." },
+        active: { type: "boolean", description: "Filter tasks with a live holder." },
+        has_handoff: { type: "boolean", description: "Filter tasks that have a handoff." },
+        has_delivery: { type: "boolean", description: "Filter tasks that have a delivery." },
+        parent_id: { type: "string", description: "Filter subtasks of this parent task ID." },
+        branch: { type: "string", description: "Exact branch filter." },
+        mr: { type: "string", description: "Linked MR/PR number (!123, #123, or 123)." },
+        updated_since: { type: "string", description: "Inclusive ISO timestamp with timezone." },
+        updated_before: { type: "string", description: "Exclusive ISO timestamp with timezone." },
+        created_since: { type: "string", description: "Inclusive ISO timestamp with timezone." },
+        created_before: { type: "string", description: "Exclusive ISO timestamp with timezone." },
+        stale_days: { type: "integer", description: "Minimum days since last task update." },
+        sort: {
+          type: "string",
+          enum: ["updated_desc", "updated_asc", "created_desc", "created_asc", "name", "priority", "due"],
+          description: "Sort order.",
+        },
+        limit: { type: "integer", description: "Task page size (1..200)." },
+        cursor: { type: "string", description: "Pagination cursor from next_cursor." },
       },
-      required: ["ref"],
+    },
+  },
+  {
+    name: "everos_current",
+    label: "EverOS Current Value",
+    description: "Read the settled current value of one property of an entity (entity + attr), with history and open disputes.",
+    parameters: {
+      type: "object",
+      properties: {
+        entity: { type: "string", description: "Entity name or ID." },
+        attr: { type: "string", description: "Property name, e.g. owner or timeout." },
+        project_id: { type: "string", description: "Actual project ID." },
+        scope: { type: "string", description: "Optional scope (e.g. prod, staging)." },
+        as_of: { type: "string", description: "Optional ISO timestamp for historical value." },
+        session: { type: "string", description: "Agent session ID." },
+      },
+      required: ["entity", "attr"],
+    },
+  },
+  {
+    name: "everos_decide",
+    label: "EverOS Decide",
+    description:
+      "Decide a pending board item when explicitly asked: rule on a dispute/drift card (ref='card:<id>') or confirm/reject an inbox entry (ref='inbox:<id>').",
+    parameters: {
+      type: "object",
+      properties: {
+        ref: { type: "string", description: "'card:<card_id>' or 'inbox:<entry_id>'." },
+        id: { type: "string", description: "Shorthand inbox entry ID when ref is omitted." },
+        action: {
+          type: "string",
+          enum: ["confirm", "reject", "pick", "keep_split", "acknowledge", "dismiss"],
+          description: "Decision action.",
+        },
+        confirm: { type: "boolean", description: "For inbox entries when action is omitted (default true)." },
+        winner_item_id: { type: "string", description: "Winning item ID for card action='pick'." },
+        reason: { type: "string", description: "Rationale for the ruling." },
+        edits: { type: "object", additionalProperties: true, description: "Optional inbox edits before confirming." },
+        project_id: { type: "string", description: "Actual project ID." },
+        session: { type: "string", description: "Agent session ID." },
+      },
+    },
+  },
+  {
+    name: "everos_push",
+    label: "EverOS Push",
+    description:
+      "Write (action='push', default) or retract (action='retract' by origin_id) a project-level decision, fact, rule, or verified experience.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["push", "retract"], description: "'push' (default) or 'retract'." },
+        content: { type: "string", description: "Complete statement including conditions and exceptions." },
+        kind: {
+          type: "string",
+          enum: ["fact", "event", "decision", "opinion", "rule", "experience", "task"],
+          description: "Item kind (default 'fact').",
+        },
+        topics: { type: "array", items: { type: "string" }, description: "Topic labels." },
+        sources: { type: "array", items: { type: "string" }, description: "Supporting source references." },
+        corrects_id: { type: "string", description: "Optional item ID corrected by this push." },
+        supersedes_id: { type: "string", description: "Optional earlier item ID superseded by this push." },
+        valid_from: { type: "string", description: "ISO timestamp with timezone." },
+        valid_to: { type: "string", description: "ISO timestamp with timezone." },
+        entity: { type: "string", description: "Optional entity name." },
+        entity_type: { type: "string", description: "Optional entity type." },
+        attr: { type: "string", description: "Optional attribute name." },
+        scope: { type: "string", description: "Optional scope (empty for project-wide)." },
+        value: { type: "string", description: "Legacy value statement (prefer content)." },
+        quote: { type: "string", description: "Verbatim quote." },
+        rationale: { type: "string", description: "Rationale." },
+        origin_id: { type: "string", description: "Caller origin ID (required for action='retract')." },
+        purge: { type: "boolean", description: "For action='retract': permanently purge when true." },
+        search_keys: { type: "array", items: { type: "string" }, description: "Search phrases for experiences." },
+        boundary: { type: "string", description: "Applicability conditions for experiences." },
+        at: { type: "string", description: "When it was said/decided (ISO timestamp with timezone)." },
+        project_id: { type: "string", description: "Actual project ID." },
+        session: { type: "string", description: "Agent session ID." },
+      },
+    },
+  },
+  {
+    name: "everos_wiki_create",
+    label: "EverOS Wiki Create",
+    description: "Only when explicitly asked, create or reuse a detailed project Wiki page on one topic using team sources.",
+    parameters: {
+      type: "object",
+      properties: {
+        topic: { type: "string", description: "Specific topic name." },
+        aliases: { type: "array", items: { type: "string" }, description: "Alternative names for this topic." },
+        focus: { type: "string", description: "Questions to cover or topic boundaries." },
+        refresh: { type: "boolean", description: "Recheck a previously requested topic when explicitly asked." },
+        project_id: { type: "string", description: "Actual project ID." },
+        session: { type: "string", description: "Agent session ID." },
+      },
+      required: ["topic"],
+    },
+  },
+  {
+    name: "everos_task",
+    label: "EverOS Task",
+    description:
+      "Create (action='create') or update/claim (action='update') a task on the team board. Verify existing tasks with everos_board(section='tasks') first. Pass project_id and session explicitly.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["create", "update"], description: "'create' or 'update'." },
+        id: { type: "string", description: "Required for action='update': task ID or name." },
+        title: { type: "string", description: "Required for action='create'; optional new title for action='update'." },
+        status: {
+          type: "string",
+          enum: ["todo", "in_progress", "in_review", "blocked", "done", "canceled"],
+          description: "For action='update': new task status.",
+        },
+        evidence: { type: "string", description: "For action='update': PR link, test run, or blocking question." },
+        branch: { type: "string", description: "For action='update': git branch." },
+        done_when: { type: "string", description: "Acceptance criteria." },
+        statement: { type: "string", description: "Task description." },
+        parent: { type: "string", description: "For action='create': parent task ID or name." },
+        area: { type: "string", description: "Area this task belongs to." },
+        owner: { type: "string", description: "Assignee member name or ID." },
+        due: { type: "string", description: "Due date (YYYY-MM-DD)." },
+        priority: { type: "string", description: "Task priority." },
+        link: { type: "string", description: "External link or PR URL." },
+        new: { type: "boolean", description: "For action='create': force creation after checking similar open tasks." },
+        project_id: { type: "string", description: "Actual project ID." },
+        session: { type: "string", description: "Agent session ID." },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "everos_task_handoff",
+    label: "EverOS Task Handoff",
+    description:
+      "Record a task checkpoint, release this session's hold (release_session=true), or transfer the task to a named teammate (to) with summary, dropped approaches, checks run, files, branch, and next action.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Task ID or name." },
+        summary: { type: "string", description: "One or two sentences on where things stand." },
+        release_session: { type: "boolean", description: "Release this session's hold for a same-owner tool switch." },
+        dropped: { type: "array", items: { type: "string" }, description: "Approaches tried and dropped with reasons." },
+        next: { type: "string", description: "Concrete next step." },
+        verified: {
+          anyOf: [{ type: "boolean" }, { type: "string" }],
+          description: "Checks actually run and results (or boolean).",
+        },
+        files: { type: "array", items: { type: "string" }, description: "Relevant file paths." },
+        branch: { type: "string", description: "Git branch." },
+        to: { type: "string", description: "Target teammate name or ID for transfer." },
+        project_id: { type: "string", description: "Actual project ID." },
+        session: { type: "string", description: "Agent session ID." },
+      },
+      required: ["id", "summary"],
+    },
+  },
+  {
+    name: "everos_task_deliver",
+    label: "EverOS Task Deliver",
+    description:
+      "Hand in finished work for a task (recording branch, commit, PR, and note) and move the task to review. Call once changes are committed and pushed.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Task ID or name." },
+        branch: { type: "string", description: "Git branch." },
+        commit: { type: "string", description: "Commit hash." },
+        pr: { type: "string", description: "PR or MR URL/number." },
+        repo: { type: "string", description: "Repository identifier." },
+        note: { type: "string", description: "One sentence on what changed or remains." },
+        project_id: { type: "string", description: "Actual project ID." },
+        session: { type: "string", description: "Agent session ID." },
+      },
+      required: ["id"],
     },
   },
 ];
 
 let rpcSeq = 1;
+
+function cleanArgs(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
 
 export async function callEngineMcp(config, cwd, toolName, args, signal) {
   if (includesCredential(args)) return { ok: false, text: "EverOS: remove credentials from the tool input." };
@@ -165,14 +548,15 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
     return { ok: res.ok, text: res.message };
   }
 
-  if (PROJECT_TOOLS.some(t => t.name === toolName)) {
+  if (PROJECT_TOOLS.some((t) => t.name === toolName)) {
     const scope = projectToolInput(toolName, args, hostSessionId, config);
     if (scope.deny) return { ok: false, text: scope.deny };
     return runWorkspaceTool(toolName, args, { config, cwd, signal, env });
   }
 
+  const detail = readStateDetail(config.dataDir, hostSessionId || "unknown");
+
   if (toolName === "everos_status") {
-    const detail = readStateDetail(config.dataDir, hostSessionId || "unknown");
     const live = await runWorkspaceTool(toolName, {}, { config, signal, env });
     const conn = live.text;
     if (!detail.ok) {
@@ -184,25 +568,28 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
     return { ok: true, text: `${conn}\n${statusLine(detail.state, config)}` };
   }
 
+  const effectiveCwd = detail.ok && detail.state.destination === "personal" ? null : cwd;
+
   function scoped(name, input) {
     const scope = projectToolInput(name, input, hostSessionId, config);
     if (scope.deny) return { ok: false, text: scope.deny };
-    return callEngineMcp(config, cwd, name, scope.updatedInput ?? input, signal);
+    return callEngineMcp(config, effectiveCwd, name, scope.updatedInput ?? input, signal);
   }
 
   if (toolName === "everos_memory_search") {
-    const detail = readStateDetail(config.dataDir, hostSessionId || "unknown");
     if (!detail.ok || !detail.state.upload) {
       return { ok: false, text: "EverOS: memory search is paused for this session." };
     }
     const state = detail.state;
-    const projectId = args?.project_id;
     const canSendSession = hostSessionId && (state.destination !== "personal" || state.personalConfirmed === true);
+    const cleaned = cleanArgs(args);
+    if (!cleaned.project_id) delete cleaned.project_id;
     const mcpArgs = {
+      ...cleaned,
       query: String(args?.query ?? ""),
-      ...(args?.top_k ? { top_k: args.top_k } : {}),
-      ...(projectId ? { project_id: projectId } : {}),
-      ...(canSendSession ? { caller_session_id: engineSessionIdFor(config.dataDir, hostSessionId) } : {}),
+      ...(canSendSession && !cleaned.caller_session_id
+        ? { caller_session_id: engineSessionIdFor(config.dataDir, hostSessionId) }
+        : {}),
     };
     return scoped("memory_search", mcpArgs);
   }
@@ -215,13 +602,10 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
     return scoped("navigation", mcpArgs);
   }
 
-  if (toolName === "everos_read") {
-    const mcpArgs = {
-      ref: String(args?.ref ?? ""),
-      ...(args?.project_id ? { project_id: args.project_id } : {}),
-    };
-    return scoped("read", mcpArgs);
+  const mapped = NATIVE_TO_MCP[toolName];
+  if (mapped) {
+    return scoped(mapped, cleanArgs(args));
   }
 
-  return scoped(toolName, args);
+  return scoped(toolName, cleanArgs(args));
 }

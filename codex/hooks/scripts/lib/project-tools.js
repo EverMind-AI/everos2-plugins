@@ -1,10 +1,11 @@
 /** Resolve each call independently. One MCP process can serve several sessions. */
 import { applyConnectionScope, connectionKey, readStateDetail, sessionIdFor } from "./state.js";
 
-const TEAM = new Set(["read", "board", "current", "decide", "push", "wiki_create", "task_create", "task_update",
+const TEAM = new Set(["read", "board", "current", "decide", "push", "wiki_create", "task", "task_create", "task_update",
   "task_handoff", "task_deliver", "tasks", "task_brief", "navigation", "wiki_index", "wiki_read",
   "wiki_search", "search", "source", "retract", "resolve", "cards", "inbox"]);
-const WRITES = new Set(["decide", "push", "wiki_create", "task_create", "task_update", "task_handoff", "task_deliver", "resolve", "retract"]);
+const WRITES = new Set(["decide", "push", "wiki_create", "task", "task_create", "task_update", "task_handoff", "task_deliver", "resolve", "retract"]);
+const isPersonalReadRef = (ref) => typeof ref === "string" && /^\s*(?:memory|session)\s*:/i.test(ref);
 
 export function projectToolInput(tool, args, sid, config, { requireExplicitWrite = false } = {}) {
   const search = tool === "memory_search";
@@ -12,7 +13,8 @@ export function projectToolInput(tool, args, sid, config, { requireExplicitWrite
   const setup = tool === "everos_project_init" || tool === "everos_connector";
   if (!sid || (!setup && !search && !audit && !TEAM.has(tool))) return {};
   if ((search || audit) && (!args?.project_id || args.project_id === "*" || Array.isArray(args.project_id))) return {};
-  if (tool === "read" && args?.ref?.startsWith?.("memory:")) return {};
+  const hasRefs = Array.isArray(args?.refs) ? args.refs.length > 0 : Boolean(args?.refs);
+  if (tool === "read" && !hasRefs && isPersonalReadRef(args?.ref)) return {};
   const detail = readStateDetail(config.dataDir, sid);
   if (!detail.ok) return { deny: "EverOS: could not verify the calling session." };
   const { state } = applyConnectionScope(detail.state, connectionKey(config));

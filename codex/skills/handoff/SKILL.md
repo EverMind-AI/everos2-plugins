@@ -67,6 +67,6 @@ take someone else's task to transfer it.
    work on. If needed, check the remote for the stated branch and commit.
    Stop on ownership conflicts, a conflicting checkout or missing work.
    Never overwrite local changes. Claim the same ID with
-   `task_update(status="in_progress")` before editing. Verify the result.
+   `task(action="update", id=..., status="in_progress")` before editing. Verify the result.
    Continue, run relevant tests, then hand off unfinished work or record
    pushed work with `task_deliver`. Leave closing to a person.

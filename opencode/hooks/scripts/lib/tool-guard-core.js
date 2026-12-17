@@ -1,8 +1,9 @@
 import { engineSessionIdFor, readStateDetail } from "./state.js";
 import { COMMAND_PREFIX } from "./constants.js";
 
-const PERSONAL_TOOLS = new Set(["memory_search", "raw_read", "memory_rule_set", "everos_memory_search", "everos_status"]);
+const PERSONAL_TOOLS = new Set(["memory_search", "read", "raw_read", "memory_rule", "memory_rule_set", "everos_status"]);
 const ALWAYS_ALLOWED = new Set(["everos_status"]);
+const LOCAL_EVEROS_TOOLS = new Set(["everos_join", "everos_status", "everos_project_init", "everos_connector"]);
 const concrete = (value) => value !== undefined && value !== null && value !== "";
 
 function foreignSessionFilter(filters, ownSession) {
@@ -15,6 +16,16 @@ function foreignSessionFilter(filters, ownSession) {
   });
 }
 
+function isOwnSessionRef(ref, confirmedOwn) {
+  if (!confirmedOwn || typeof ref !== "string") return false;
+  const trimmed = ref.trim();
+  const colon = trimmed.indexOf(":");
+  if (colon === -1) return false;
+  const prefix = trimmed.slice(0, colon).trim().toLowerCase();
+  const target = trimmed.slice(colon + 1).trim();
+  return prefix === "session" && target === confirmedOwn;
+}
+
 export const EVEROS_TOOL_PREFIX =
   /^(?:mcp__plugin_everos_everos__|mcp__everos__|mcp_everos_everos_(?!(?:join|status|project_init|connector)$)|mcp_everos_|mcp:everos:|everos_everos\/|everos\/|everos__|everos:)/i;
 
@@ -24,7 +35,11 @@ export function isEverosToolName(rawName) {
 }
 
 export function normalizeToolName(rawName) {
-  return String(rawName ?? "").replace(EVEROS_TOOL_PREFIX, "");
+  const stripped = String(rawName ?? "").replace(EVEROS_TOOL_PREFIX, "");
+  if (/^everos_/i.test(stripped) && !LOCAL_EVEROS_TOOLS.has(stripped.toLowerCase())) {
+    return stripped.slice("everos_".length);
+  }
+  return stripped;
 }
 
 /**
@@ -51,16 +66,30 @@ export function checkToolAllowed(rawToolName, rawInput, hostSessionId, config) {
   const ownSession = engineSessionIdFor(config.dataDir, hostSessionId || "unknown");
   const confirmedOwn = state.personalConfirmed ? ownSession : null;
   const projectScope = concrete(args.project_id) || args.scope_kind === "project" || args.scope === "project" || args.scope?.kind === "project";
-  const unsafeSearch = (tool === "memory_search" || tool === "everos_memory_search") && (
+  const unsafeSearch = tool === "memory_search" && (
     (concrete(args.caller_session_id) && (!confirmedOwn || args.caller_session_id !== confirmedOwn))
     || foreignSessionFilter(args.filters, confirmedOwn)
   );
+  const unsafeRead = tool === "read" && (
+    !isOwnSessionRef(args.ref, confirmedOwn)
+    || (Array.isArray(args.refs) ? args.refs.length > 0 : Boolean(args.refs))
+    || (concrete(args.session) && args.session !== confirmedOwn)
+  );
   const unsafeRawRead = tool === "raw_read" && (!confirmedOwn || args.session_id !== confirmedOwn);
+  const unsafeRule = tool === "memory_rule" && (
+    args.action !== "set"
+    || concrete(args.rule_id)
+    || concrete(args.id)
+    || (concrete(args.scope_kind) && args.scope_kind !== "subject" && !(args.scope_kind === "session" && confirmedOwn && args.scope_id === confirmedOwn))
+    || (args.scope_kind === "subject" && concrete(args.scope_id))
+    || (!concrete(args.scope_kind) && concrete(args.scope_id))
+  );
   const unsafeRuleSet = tool === "memory_rule_set" && (
     concrete(args.rule_id)
     || (concrete(args.scope_kind) && args.scope_kind !== "subject" && !(args.scope_kind === "session" && confirmedOwn && args.scope_id === confirmedOwn))
+    || (args.scope_kind === "subject" && concrete(args.scope_id))
     || (!concrete(args.scope_kind) && concrete(args.scope_id))
   );
-  if (PERSONAL_TOOLS.has(tool) && !projectScope && !unsafeSearch && !unsafeRawRead && !unsafeRuleSet) return null;
+  if (PERSONAL_TOOLS.has(tool) && !projectScope && !unsafeSearch && !unsafeRead && !unsafeRawRead && !unsafeRule && !unsafeRuleSet) return null;
   return "EverOS: this session is in personal mode. Project/team board and Collab tools, project overrides, rule listings, and arbitrary-id memory or session access are not allowed. Start a new session to work in a project.";
 }

@@ -25,7 +25,8 @@ const mcpTools = hosts.filter((host) => !nativeTools.includes(host));
 const groups = new Map([
   ...common.map((name) => [name, [hosts]]),
   ...extras.map((name) => [name, [generic]]),
-  ["skills/handoff/SKILL.md", [mcpTools]],
+  ["skills/everos-manage/SKILL.md", [nativeTools, mcpTools]],
+  ["skills/handoff/SKILL.md", [nativeTools, mcpTools]],
   ["skills/project-memory/SKILL.md", [nativeTools, mcpTools]],
   ["mcp.js", [external]],
   ["hooks/node.sh", [external]],

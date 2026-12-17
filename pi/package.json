@@ -13,6 +13,8 @@
       "./index.js"
     ],
     "skills": [
+      "./skills/everos-manage/SKILL.md",
+      "./skills/handoff/SKILL.md",
       "./skills/project-memory/SKILL.md",
       "./skills/import-history/SKILL.md"
     ]

@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
 import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
@@ -42,6 +45,72 @@ const TEXT_OUTPUT_SCHEMA = {
   },
   required: ["ok", "text"],
 };
+
+const BUNDLED_SKILLS = ["everos-manage", "handoff", "project-memory", "import-history"];
+const SKILLS_ROOT = fileURLToPath(new URL("./skills/", import.meta.url));
+
+function stripYamlQuotes(value) {
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2
+    && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function parseSkillMarkdown(raw, fallbackName) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(raw);
+  if (!match) return { name: fallbackName, description: "", content: raw.trim() };
+  const [, frontmatter, body] = match;
+  let skillName = fallbackName;
+  let description = "";
+  const lines = frontmatter.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const kv = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(lines[i]);
+    if (!kv) continue;
+    const key = kv[1];
+    let val = kv[2];
+    if ((val === ">" || val === "|" || val === ">-" || val === "|-") && i + 1 < lines.length) {
+      const parts = [];
+      while (i + 1 < lines.length && (/^\s+/.test(lines[i + 1]) || lines[i + 1] === "")) {
+        parts.push(lines[i + 1].trim());
+        i += 1;
+      }
+      val = parts.join(val.startsWith(">") ? " " : "\n").trim();
+    } else {
+      val = stripYamlQuotes(val);
+    }
+    if (key === "name" && val) skillName = val;
+    else if (key === "description") description = val;
+  }
+  return { name: skillName, description, content: body.trim() };
+}
+
+export function loadBundledSkills() {
+  const loaded = [];
+  for (const dirName of BUNDLED_SKILLS) {
+    const skillDir = path.join(SKILLS_ROOT, dirName);
+    const skillFile = path.join(skillDir, "SKILL.md");
+    if (!fs.existsSync(skillFile)) continue;
+    const { name: skillName, description, content } = parseSkillMarkdown(
+      fs.readFileSync(skillFile, "utf8"),
+      dirName,
+    );
+    if (!skillName || !description) continue;
+    loaded.push({
+      name: skillName,
+      description,
+      content,
+      source: "bundled",
+      provider: "everos",
+      path: skillFile,
+      resourceBase: { kind: "directory", path: skillDir },
+    });
+  }
+  return loaded;
+}
 
 function agentSessionId(agent) {
   return String(agent?.sessionId ?? agent?.session?.id ?? agent?.id ?? "dsh-session");
@@ -92,7 +161,7 @@ function injectContextIntoMessages(messages, contextText) {
  * - `session/event`: buffers `user/message`, `assistant/message`, `tool/result`, compaction events,
  *   and writes turns on `turn/end`
  * - `session/flush` & `agent/disposed`: awaits pending writes; seals session & ends live activity on dispose
- * - `ctx.tools.register`: registers `everos_join`, `everos_status`, `everos_memory_search`, `everos_project_context`
+ * - `ctx.tools.register`: registers the full consolidated EverOS native toolset (memory, governance, collab, and workspace tools)
  */
 export function apply(ctx) {
   const noticed = new Set();
@@ -177,6 +246,20 @@ export function apply(ctx) {
         },
       });
     }
+  }
+
+  const registerBundledSkills = (skillsService) => {
+    if (typeof skillsService?.register !== "function") return;
+    for (const skill of loadBundledSkills()) {
+      skillsService.register(skill);
+    }
+  };
+  if (typeof ctx?.inject === "function") {
+    ctx.inject(["skills"], (skillsCtx) => {
+      registerBundledSkills(skillsCtx?.skills);
+    });
+  } else if (typeof ctx?.skills?.register === "function") {
+    registerBundledSkills(ctx.skills);
   }
 
   if (ctx?.tools?.register) {

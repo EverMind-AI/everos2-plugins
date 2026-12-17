@@ -13,7 +13,7 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 // off for this session, the agent's call is refused here, before the bridge
 // (mcp.js) sends its arguments to the engine. The bridge cannot tell sessions
 // apart; the host hands this hook the session id.
-const PERSONAL_TOOLS = new Set(["memory_search", "raw_read", "memory_rule_set"]);
+const PERSONAL_TOOLS = new Set(["memory_search", "read", "raw_read", "memory_rule", "memory_rule_set"]);
 const concrete = (value) => value !== undefined && value !== null && value !== "";
 
 /** A session filter can supply project context on the engine, even without project_id. */
@@ -25,6 +25,16 @@ function foreignSessionFilter(filters, ownSession) {
     if (ownSession && value === ownSession) return false;
     return !(ownSession && value && typeof value === "object" && Object.keys(value).length === 1 && value.eq === ownSession);
   });
+}
+
+function isOwnSessionRef(ref, confirmedOwn) {
+  if (!confirmedOwn || typeof ref !== "string") return false;
+  const trimmed = ref.trim();
+  const colon = trimmed.indexOf(":");
+  if (colon === -1) return false;
+  const prefix = trimmed.slice(0, colon).trim().toLowerCase();
+  const target = trimmed.slice(colon + 1).trim();
+  return prefix === "session" && target === confirmedOwn;
 }
 
 runHook("PreToolUse", async (input, { config }) => {
@@ -58,12 +68,26 @@ runHook("PreToolUse", async (input, { config }) => {
     (concrete(args.caller_session_id) && (!confirmedOwn || args.caller_session_id !== confirmedOwn))
     || foreignSessionFilter(args.filters, confirmedOwn)
   );
+  const unsafeRead = tool === "read" && (
+    !isOwnSessionRef(args.ref, confirmedOwn)
+    || (Array.isArray(args.refs) ? args.refs.length > 0 : Boolean(args.refs))
+    || (concrete(args.session) && args.session !== confirmedOwn)
+  );
   const unsafeRawRead = tool === "raw_read" && (!confirmedOwn || args.session_id !== confirmedOwn);
+  const unsafeRule = tool === "memory_rule" && (
+    args.action !== "set"
+    || concrete(args.rule_id)
+    || concrete(args.id)
+    || (concrete(args.scope_kind) && args.scope_kind !== "subject" && !(args.scope_kind === "session" && confirmedOwn && args.scope_id === confirmedOwn))
+    || (args.scope_kind === "subject" && concrete(args.scope_id))
+    || (!concrete(args.scope_kind) && concrete(args.scope_id))
+  );
   const unsafeRuleSet = tool === "memory_rule_set" && (
     concrete(args.rule_id)
     || (concrete(args.scope_kind) && args.scope_kind !== "subject" && !(args.scope_kind === "session" && confirmedOwn && args.scope_id === confirmedOwn))
+    || (args.scope_kind === "subject" && concrete(args.scope_id))
     || (!concrete(args.scope_kind) && concrete(args.scope_id))
   );
-  if (PERSONAL_TOOLS.has(tool) && !projectScope && !unsafeSearch && !unsafeRawRead && !unsafeRuleSet) return undefined;
+  if (PERSONAL_TOOLS.has(tool) && !projectScope && !unsafeSearch && !unsafeRead && !unsafeRawRead && !unsafeRule && !unsafeRuleSet) return undefined;
   return { deny: `EverOS: this session is in personal mode. Project/team board and Collab tools, project overrides, rule listings, and arbitrary-id memory or session access are not allowed. Start a new session to work in a project.` };
 });

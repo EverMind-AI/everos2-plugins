@@ -22,10 +22,10 @@ In the examples below, `id` is that project ID.
 ## Read it in this order
 
 1. Start from the `<everos_project_overview>` injected at session start (it lists
-   each topic page, its short description, and when to open it). If you need the
-   full landing page, quick verification commands, people/slang aliases, or the
-   compile baseline, call `everos_read(project_id=id, ref="wiki:index.md")` once (or refresh
-   the overview with `everos_project_context(project_id=id)`).
+   each topic page, its short description, and when to open it), or call
+   `everos_project_context(project_id=id)` if no overview block was injected.
+   If you need the full landing page, quick verification commands, people/slang
+   aliases, or the compile baseline, call `everos_read(project_id=id, ref="wiki:index.md")` once.
 2. Open at most 2-4 topic pages with `everos_read(project_id=id, ref="wiki:<path>")` (e.g.
    `wiki:architecture.md`, `wiki:decisions.md`, `wiki:rules.md`,
    `wiki:pitfalls.md`), or assemble live state for one module/requirement with

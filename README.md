@@ -51,7 +51,7 @@ tool is missing after installation, use the installed adapter locally
 | **OpenCode** | `opencode` | `git clone --depth 1 https://github.com/EverMind-AI/everos2-plugins ~/.everos2/plugins-repo`<br>Add `"plugin": ["file://{env:HOME}/.everos2/plugins-repo"]` to `opencode.json` | Native ESM plugin (`chat.message`, `experimental.chat.system.transform`, `tool.execute.before`, `session.idle`/`session.deleted`) + `everos_*` tools. (OpenCode treats non-`file://` plugin specs as npm packages, so use a local git clone + `file://` without npm.) |
 | **Pi** | `pi` | `pi install https://github.com/EverMind-AI/everos2-plugins` | Native Pi extension (`before_agent_start`, `tool_call`, `agent_end`, `session_shutdown`, `/everos` command, `registerTool`). |
 | **DSH** | `dsh` | `dsh plugin --profile web add https://github.com/EverMind-AI/everos2-plugins` (or local `dsh` path) | Native Cordis bundle (`dsh.bundle` + `cordis.patch.yml`, `agent/created`, `agent/pre-step`, `tools/pre-execute`, `session/event`, `session/flush`, `agent/disposed`, `ctx.tools.register`). |
-| **Hermes** | `hermes` | `hermes plugins install EverMind-AI/everos2-plugins/hermes --enable` | Zero-dependency Python `MemoryProvider` (`prefetch`, `sync_turn`, `on_pre_compress`, `on_session_end`, `shutdown`, plus `everos_join`, `everos_status`, `everos_memory_search`, `everos_project_context`, `everos_read`). |
+| **Hermes** | `hermes` | `hermes plugins install EverMind-AI/everos2-plugins/hermes --enable` | Zero-dependency Python `MemoryProvider` (`prefetch`, `sync_turn`, `on_pre_compress`, `on_session_end`, `shutdown`, plus the full consolidated `everos_*` native toolset). |
 
 **Cursor interactive CLI project installation:** Copy the complete
 `cursor/` directory into the project's `.cursor/`, merging with
@@ -83,7 +83,7 @@ Each gives its host memory backed by an EverOS 2.0 engine:
 | Every finished turn | opens the session (agent `claude-code` / `codex`, anchors from the repository) and saves the turn with its tool calls; then, for a session in a project, reports what it works on: its branch, the files changed since the branch left its upstream (untracked included), and its first request; the engine answers with the live sessions changing the same files and, while the session holds no board task, the tasks it looks like | `POST /sessions`, `POST /memories/add`, `POST /collab/projects/{id}/activity` |
 | Session end, before a compaction | ends the session so it is extracted now, and, at session end, its live activity | `POST /memories/add {messages: [], end_of_session: true}`, `POST /collab/projects/{id}/activity/end` |
 | A command (below) | switches upload, reports status, or explicitly syncs full local history; answered by the hook, never by the model | none (on/status), `POST /memories/add {end_of_session: true}` (off); `GET /me`, `GET /sessions/{id}`, `POST /sessions`, `POST /memories/add` (sync) |
-| Any time, by the agent | the engine's MCP tools (`memory_search`, `read`, `memory_correct`, `memory_correct_batch`, `memory_purge`, `memory_rules`, `memory_rule_set`, `memory_rule_revoke`, `raw_read`), but not `session_open` and `session_append`: they are for hosts without hooks, and here the hooks save the conversation already; `mcp.js` leaves them out of `tools/list` and answers a call of either with an error saying so | `POST /mcp` through `mcp.js` |
+| Any time, by the agent | the engine's consolidated MCP tools (`memory_search`, `memory_audit`, `read`, `memory_correct`, `memory_purge`, `memory_rule`), but not `session_open` and `session_append`: they are for hosts without hooks, and here the hooks save the conversation already; `mcp.js` leaves them out of `tools/list` and answers a call of either with an error saying so (OpenCode, Pi, DSH, and Hermes expose the matching `everos_*` native tools directly) | `POST /mcp` through `mcp.js` (or native tool calls) |
 | Any time, by the agent, in a collab project with the tools on | the collab tools (below) | `POST /mcp` through `mcp.js`, with the project directory's anchors |
 
 - **Who and where.** A new connection normally uses an assistant-specific
@@ -281,8 +281,8 @@ these tools. Check `tools/list` for the current input schemas.
 | `board` | Inspect tasks, disputes or inbox entries |
 | `decide` | Act on a card or inbox entry upon explicit request |
 | `push` | Submit or retract a team item |
-| `task_create` | Create or propose a task |
-| `task_update` | Update fields or status after checking the task ID on the intended board |
+| `wiki_create` | Request or reuse a detailed Wiki article on an explicit topic |
+| `task` | Create (`action="create"`) or update/claim (`action="update"`) a task after checking the task ID on the intended board |
 | `task_handoff` | Record a checkpoint, release a session where supported, or transfer a task to a named member |
 | `task_deliver` | Submit work for review |
 
@@ -525,7 +525,7 @@ explicitly when renaming a module.
 | Cursor, Antigravity, OpenCode, Pi and DSH only | `hooks/scripts/lib/generic-*.js`, `native-tools.js`, `tool-guard-core.js` |
 | Host-specific events and transcripts | Local entry points, `hook-io.js`, `transcript.js` and Codex's `native-memory.js` |
 | Identity and command prefix | Host fields in `hooks/scripts/lib/constants.js` are preserved during sync |
-| Other shared files | `skills/project-memory/SKILL.md` syncs separately for native tools (OpenCode, Pi, DSH) and MCP (Claude Code, Codex, Cursor, Antigravity). All except Pi share `mcp.js` and `hooks/node.sh` |
+| Other shared files | `skills/everos-manage/SKILL.md`, `skills/handoff/SKILL.md`, and `skills/project-memory/SKILL.md` sync separately for native tools (OpenCode, Pi, DSH, plus Hermes copy) and MCP (Claude Code, Codex, Cursor, Antigravity). All except Pi share `mcp.js` and `hooks/node.sh` |
 
 Hermes maintains its Python implementation in `hermes/`.
 

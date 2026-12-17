@@ -24,6 +24,8 @@
       "./pi/index.js"
     ],
     "skills": [
+      "./pi/skills/everos-manage/SKILL.md",
+      "./pi/skills/handoff/SKILL.md",
       "./pi/skills/project-memory/SKILL.md",
       "./pi/skills/import-history/SKILL.md"
     ]

@@ -727,7 +727,7 @@ export function renderLive(live) {
       lines.push(`- "${oneLine(c.name, 120)}" (task ${oneLine(c.id, 60)}, status ${oneLine(c.status, 20)}${c.assignee ? `, assigned to ${oneLine(c.assignee, 60)}` : ""}${held})`);
     }
     lines.push(
-      `For changes only, verify the match on the board and read its task brief before taking it: the task_update tool with {id, status: "in_progress", session: "${oneLine(live.session, 80)}"}. ` +
+      `For changes only, verify the match on the board and read its task brief before taking it: the task tool with {action: "update", id, status: "in_progress", session: "${oneLine(live.session, 80)}"}. ` +
         "If someone else is working on it now, tell the user who, and ask before starting; if none matches, check the board before creating a new task.",
     );
   }
