@@ -4,7 +4,7 @@ import { isConnected, isLoopback, normalizeUrl, resolveLang } from "./config.js"
 import { createClient, deadline } from "./everos.js";
 import { cloudSettings } from "./connection.js";
 import { readStateDetail } from "./state.js";
-import { COMMAND_DEADLINE_MS } from "./constants.js";
+import { AGENT_NAME, COMMAND_DEADLINE_MS } from "./constants.js";
 
 function open(url) {
   if (process.env.SSH_CONNECTION || process.env.SSH_TTY) return;
@@ -33,7 +33,7 @@ export async function webLogin(command, input, { config }) {
     "\u8bf7\u4f7f\u7528\u56e2\u961f\u7684 HTTPS \u5730\u5740\u767b\u5f55 EverOS \u7f51\u9875\u7248\u3002" :
     "Use the team's HTTPS address for browser sign-in.";
   if (!command.code) {
-    const link = url + "/#web-login";
+    const link = url + "/#web-login/" + AGENT_NAME;
     open(link);
     const note = isLoopback(url) ? (zh ? "\uff08\u4ec5\u9650\u672c\u673a\uff09" : " (this computer only)") : "";
     return (zh ? "\u6253\u5f00 EverOS \u7f51\u9875\u7248" : "Open EverOS") + note + "\n" + link;

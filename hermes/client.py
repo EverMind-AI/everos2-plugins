@@ -1342,7 +1342,7 @@ class Everos2Client:
             return "Use the team's HTTPS address for browser sign-in."
         if not code:
             note = " (this computer only)" if local else ""
-            return f"Open EverOS{note}\n{self.url}/#web-login"
+            return f"Open EverOS{note}\n{self.url}/#web-login/hermes"
         if not re.fullmatch(r"[0-9]{6}", code):
             return "Use /everos:web with the six digits from your own browser."
         try:
