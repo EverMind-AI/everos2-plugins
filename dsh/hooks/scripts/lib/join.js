@@ -489,8 +489,8 @@ async function redeemCode({ recovering = false, targetUrl, activation, decision,
   const recovery = savedName && (config.independent || (savedName !== config.profile && savedProfile))
     ? (zh ? " 仅此助手使用。若要设为默认连接，请输入 everos profile default " + savedName
       : " Only this assistant changed. To share this connection, type everos profile default " + savedName + ".") : "";
-  const hint = zh ? "如需导入历史，可先预览最近 5 天的对话，确认后再上传。"
-    : "You can preview the last 5 days of conversations. No history is uploaded until you confirm.";
+  const hint = zh ? "要批量筛选当前工作区最近 5 天的会话吗？本助手的模型可能在云端运行，将看到项目简介、标题、预览和每条会话最多 4 段过滤后的提问。导入前会另行确认。"
+    : "Review the last 5 days of workspace history in one batch? This agent’s model may run in the cloud and see project context, titles, previews and up to four filtered questions per session. Import requires separate confirmation.";
   return {
     ok: true,
     data: { subject_id: data.subject_id, project_id: data.project_id, status: data.status, access: data.access, automatic_memory: scope, key_reused: Boolean(data.key_reused), kind: data.kind ?? (isDevice ? "device" : "named") },

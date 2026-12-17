@@ -121,15 +121,17 @@ async function metadata(host, file, recent = false) {
   return found ? { ...found, time: last ? new Date(last).toISOString() : null } : null;
 }
 
-function agyCatalog(root, workspace, add, missing, recent = false) {
+function agyCatalog(root, workspace, add, missing, recent, agentReview) {
   const dbPath = path.join(root, "conversation_summaries.db");
   if (!fs.existsSync(dbPath)) return;
   const { DatabaseSync } = process.getBuiltinModule?.("node:sqlite") ?? {};
   if (!DatabaseSync) throw new Error("SQLite unavailable");
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
+    const snippet = agentReview && db.prepare("PRAGMA table_info(conversation_summaries)").all()
+      .some(col => col.name === "preview") ? ", CASE WHEN length(preview) <= 512 THEN preview END AS snippet" : "";
     const query = db.prepare(
-      "SELECT conversation_id, workspace_uris, last_modified_time, title FROM conversation_summaries " +
+      "SELECT conversation_id, workspace_uris, last_modified_time, title" + snippet + " FROM conversation_summaries " +
       "WHERE coalesce(parent_conversation_id, '') = ''",
     );
     for (const row of query.iterate()) {
@@ -143,7 +145,8 @@ function agyCatalog(root, workspace, add, missing, recent = false) {
       const log = path.join(root, "brain", id, ".system_generated", "logs");
       const file = ["transcript.jsonl", "transcript_full.jsonl"].map(name => path.join(log, name))
         .find(f => fs.lstatSync(f, { throwIfNoEntry: false })?.isFile());
-      if (file) add("antigravity", file, { id, cwd: dirs.find(dir => within(workspace, dir)), workspaces: dirs, time: row.last_modified_time, title: row.title });
+      if (file) add("antigravity", file, { id, cwd: dirs.find(dir => within(workspace, dir)), workspaces: dirs, time: row.last_modified_time, title: row.title,
+        ...(typeof row.snippet === "string" ? { snippet: row.snippet } : {}) });
       else missing.add("antigravity:" + id);
     }
   } finally { db.close(); }
@@ -177,7 +180,7 @@ function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : (value ? [value] : []);
 }
 
-export async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts } = {}) {
+export async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts, agentReview = false } = {}) {
   const found = new Map();
   const missing = new Set();
   const warnings = [];
@@ -214,7 +217,7 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
         const resolved = fs.realpathSync(root);
         if (seen.has(resolved)) continue;
         seen.add(resolved);
-        try { agyCatalog(root, workspace, add, missing, recent); }
+        try { agyCatalog(root, workspace, add, missing, recent, agentReview); }
         catch { warnings.push("Cannot read an Antigravity index. Check permissions and Node.js SQLite support."); }
       }
       continue;

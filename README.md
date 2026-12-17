@@ -134,6 +134,22 @@ its initial destination. A session-level control cannot expand that grant.
 
 For a new connection or invitation, follow the [agent guide](CONNECT.md).
 
+### Review recent sessions with your agent
+
+After joining a project, you can ask your agent to screen the last five days
+in the current workspace, or choose one to seven days. A rules-only preview
+keeps message excerpts out of the agent's context. With your permission, the
+current agent can also review titles, available previews and up to four short
+user questions per candidate (300 characters combined), plus a short project
+profile or README excerpt. The host model may run in the cloud.
+
+The agent proposes a single batch. Short questions, research and unfinished
+work can qualify. Ask to see skipped items or change the selection by number.
+Review does not import history. Confirm the destination and selection before
+uploading. Time filtering uses the last activity date. The import includes
+whole sessions at scan time, including earlier messages and original paths.
+Separate server-side model review is optional and requires its own consent.
+
 ### Sync a workspace from the terminal
 
 Run `everos sync --list` in a workspace to preview local sessions. Use

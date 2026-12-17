@@ -40,8 +40,8 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 // clients/plugins/claude-code/hooks/scripts/lib/profile-store.cjs
 var require_profile_store = __commonJS({
   "clients/plugins/claude-code/hooks/scripts/lib/profile-store.cjs"(exports, module) {
-    var fs20 = __require("node:fs");
-    var path15 = __require("node:path");
+    var fs21 = __require("node:fs");
+    var path16 = __require("node:path");
     var { createHash: createHash22, randomBytes } = __require("node:crypto");
     var text = (v) => typeof v === "string" && v.trim();
     var object = (v) => v && typeof v === "object" && !Array.isArray(v);
@@ -58,7 +58,7 @@ var require_profile_store = __commonJS({
     function load(file) {
       let d = {};
       try {
-        d = JSON.parse(fs20.readFileSync(file, "utf8"));
+        d = JSON.parse(fs21.readFileSync(file, "utf8"));
       } catch (error) {
         if (error.code !== "ENOENT") throw new Error("Unreadable client configuration.");
       }
@@ -86,25 +86,25 @@ var require_profile_store = __commonJS({
       return { ...d, default: selected, profiles, assistants };
     }
     function atomic(file, value) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
+      fs21.mkdirSync(path16.dirname(file), { recursive: true, mode: 448 });
       const tmp = file + "." + randomBytes(10).toString("hex") + ".tmp";
-      const fd = fs20.openSync(tmp, "wx", 384);
+      const fd = fs21.openSync(tmp, "wx", 384);
       try {
         try {
-          fs20.writeFileSync(fd, value);
-          fs20.fsyncSync(fd);
+          fs21.writeFileSync(fd, value);
+          fs21.fsyncSync(fd);
         } finally {
-          fs20.closeSync(fd);
+          fs21.closeSync(fd);
         }
-        fs20.renameSync(tmp, file);
+        fs21.renameSync(tmp, file);
       } finally {
-        fs20.rmSync(tmp, { force: true });
+        fs21.rmSync(tmp, { force: true });
       }
     }
     function recoverBindings(file, profiles, current, assistants) {
       let hosts2;
       try {
-        hosts2 = fs20.readdirSync(file + ".approvals");
+        hosts2 = fs21.readdirSync(file + ".approvals");
       } catch (error) {
         if (error.code === "ENOENT") return;
         throw new Error("Cannot read previous EverOS connections.");
@@ -128,9 +128,9 @@ var require_profile_store = __commonJS({
     }
     function reap(lock) {
       try {
-        const st = fs20.lstatSync(lock);
+        const st = fs21.lstatSync(lock);
         if (!st.isDirectory()) return;
-        const names = fs20.readdirSync(lock);
+        const names = fs21.readdirSync(lock);
         if (names.length === 0) {
           if (Date.now() - st.mtimeMs < 6e4) return;
         } else {
@@ -142,34 +142,34 @@ var require_profile_store = __commonJS({
           } catch (e) {
             if (e.code !== "ESRCH") return;
           }
-          fs20.unlinkSync(path15.join(lock, names[0]));
+          fs21.unlinkSync(path16.join(lock, names[0]));
         }
-        fs20.rmdirSync(lock);
+        fs21.rmdirSync(lock);
       } catch {
       }
     }
     function acquire2(lock) {
       try {
-        fs20.mkdirSync(lock, { mode: 448 });
+        fs21.mkdirSync(lock, { mode: 448 });
       } catch (e) {
         if (e.code !== "EEXIST") throw e;
         reap(lock);
         return null;
       }
-      const owner = path15.join(lock, process.pid + "-" + randomBytes(12).toString("hex"));
+      const owner = path16.join(lock, process.pid + "-" + randomBytes(12).toString("hex"));
       try {
-        fs20.writeFileSync(owner, "", { mode: 384, flag: "wx" });
+        fs21.writeFileSync(owner, "", { mode: 384, flag: "wx" });
       } catch (e) {
-        fs20.rmdirSync(lock);
+        fs21.rmdirSync(lock);
         throw e;
       }
       return () => {
-        fs20.unlinkSync(owner);
-        fs20.rmdirSync(lock);
+        fs21.unlinkSync(owner);
+        fs21.rmdirSync(lock);
       };
     }
     async function withJoinLock(file, signal, run2) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
+      fs21.mkdirSync(path16.dirname(file), { recursive: true, mode: 448 });
       const until = Date.now() + 15e3;
       while (!signal?.aborted && Date.now() < until) {
         const release = acquire2(file + ".join-lock");
@@ -185,7 +185,7 @@ var require_profile_store = __commonJS({
       throw new Error("A connection is in progress. Check EverOS status before retrying.");
     }
     function withProfiles(file, run2) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
+      fs21.mkdirSync(path16.dirname(file), { recursive: true, mode: 448 });
       let release;
       for (let tries = 0; !(release = acquire2(file + ".profiles-lock")); tries++) {
         if (tries >= 100) throw new Error("Client configuration busy. Retry later.");
@@ -225,11 +225,11 @@ var require_profile_store = __commonJS({
     }
     function receipt(file, host) {
       if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      return path15.join(file + ".approvals", host);
+      return path16.join(file + ".approvals", host);
     }
     function remembered(file, host) {
       try {
-        return fs20.readFileSync(receipt(file, host), "utf8").trim();
+        return fs21.readFileSync(receipt(file, host), "utf8").trim();
       } catch (e) {
         if (e.code === "ENOENT") return null;
         throw new Error("Cannot read the previous connection.");
@@ -237,7 +237,7 @@ var require_profile_store = __commonJS({
     }
     function approved(file, host, target) {
       try {
-        return fs20.readFileSync(receipt(file, host), "utf8").trim() === target;
+        return fs21.readFileSync(receipt(file, host), "utf8").trim() === target;
       } catch {
         return false;
       }
@@ -259,8 +259,8 @@ var require_profile_store = __commonJS({
       if (previous !== null) return previous === tag;
       const dest = receipt(file, host);
       try {
-        fs20.mkdirSync(path15.dirname(dest), { recursive: true, mode: 448 });
-        fs20.writeFileSync(dest, tag + "\n", { mode: 384, flag: "wx" });
+        fs21.mkdirSync(path16.dirname(dest), { recursive: true, mode: 448 });
+        fs21.writeFileSync(dest, tag + "\n", { mode: 384, flag: "wx" });
         return true;
       } catch (e) {
         if (e.code === "EEXIST") return remembered(file, host) === tag;
@@ -270,9 +270,9 @@ var require_profile_store = __commonJS({
     }
     function replaceReceipts(file, name, previous, entry) {
       const old = fingerprint(name, previous);
-      const dir = path15.dirname(receipt(file, "codex"));
-      if (!fs20.existsSync(dir)) return;
-      for (const host of fs20.readdirSync(dir)) {
+      const dir = path16.dirname(receipt(file, "codex"));
+      if (!fs21.existsSync(dir)) return;
+      for (const host of fs21.readdirSync(dir)) {
         if (/^[a-z][a-z0-9-]{0,63}$/.test(host) && approved(file, host, old)) {
           approve(file, host, fingerprint(name, entry));
         }
@@ -290,8 +290,8 @@ var require_profile_store = __commonJS({
       if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
       const global = load(file);
       const bound = !useDefault && global.assistants[host];
-      const old = path15.join(path15.dirname(file), "assistants", host, "client.json");
-      const legacy = !useDefault && !override && !pinned && !bound && !independent && fs20.existsSync(old) && remembered(file, host) === null;
+      const old = path16.join(path16.dirname(file), "assistants", host, "client.json");
+      const legacy = !useDefault && !override && !pinned && !bound && !independent && fs21.existsSync(old) && remembered(file, host) === null;
       if (legacy) {
         const prior = load(old);
         const item = prior.profiles[prior.default];
@@ -392,12 +392,15 @@ var require_profile_store = __commonJS({
 });
 
 // clients/plugins/scripts/history/worker.mjs
-import fs19 from "node:fs";
-import path14 from "node:path";
+import fs20 from "node:fs";
+import path15 from "node:path";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { parseArgs } from "node:util";
+
+// clients/plugins/scripts/history/review.mjs
+import { statSync } from "node:fs";
 
 // clients/plugins/claude-code/hooks/scripts/lib/transcript.js
 var transcript_exports = {};
@@ -1253,20 +1256,20 @@ function compactionMessage(compaction, { empty = false } = {}) {
   };
 }
 function scanTranscript(entries, { baseIndex = 0, initialTurnId = null } = {}) {
-  const clean = (entries ?? []).filter((e) => e?.isSidechain !== true);
+  const clean2 = (entries ?? []).filter((e) => e?.isSidechain !== true);
   const compactions = [];
   const events = [];
   const turnOrder = [];
   const turnStart = /* @__PURE__ */ new Map();
   const turnEnd = /* @__PURE__ */ new Map();
   const messageIndex = /* @__PURE__ */ new Map();
-  let previousTs = firstMillis(clean);
+  let previousTs = firstMillis(clean2);
   let activeTurnId = initialTurnId;
   let currentSeg = null;
   let pendingCompaction = null;
   let lastTurn = initialTurnId;
-  for (let i = 0; i < clean.length; i += 1) {
-    const entry = clean[i];
+  for (let i = 0; i < clean2.length; i += 1) {
+    const entry = clean2[i];
     const idx = baseIndex + i;
     const ts = millis(entry, previousTs);
     previousTs = ts;
@@ -1333,7 +1336,7 @@ function scanTranscript(entries, { baseIndex = 0, initialTurnId = null } = {}) {
       if (currentSeg.turnId) turnEnd.set(currentSeg.turnId, idx);
     }
   }
-  const lastEntryIndex = clean.length > 0 ? baseIndex + clean.length - 1 : baseIndex - 1;
+  const lastEntryIndex = clean2.length > 0 ? baseIndex + clean2.length - 1 : baseIndex - 1;
   return { compactions, events, turnOrder, turnStart, turnEnd, messageIndex, lastEntryIndex };
 }
 var CURSOR_TAIL_TURNS = 16;
@@ -3468,11 +3471,11 @@ function truncateMiddle3(text, maxChars = TOOL_RESULT_MAX_CHARS3) {
 ${s.slice(-keep)}`;
 }
 function stableMessageId(prefix, seed) {
-  const clean = redactInviteCodes(String(seed ?? "")).trim();
-  if (clean && clean.length <= MESSAGE_ID_MAX_LEN3 && /^[A-Za-z0-9._:-]+$/.test(clean)) {
-    return clean;
+  const clean2 = redactInviteCodes(String(seed ?? "")).trim();
+  if (clean2 && clean2.length <= MESSAGE_ID_MAX_LEN3 && /^[A-Za-z0-9._:-]+$/.test(clean2)) {
+    return clean2;
   }
-  const digest = crypto.createHash("sha256").update(`${prefix}:${clean}`).digest("hex").slice(0, 32);
+  const digest = crypto.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
   return `${prefix}_${digest}`.slice(0, MESSAGE_ID_MAX_LEN3);
 }
 function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
@@ -5618,11 +5621,11 @@ function truncateMiddle4(text, maxChars = TOOL_RESULT_MAX_CHARS4) {
 ${s.slice(-keep)}`;
 }
 function stableMessageId2(prefix, seed) {
-  const clean = redactInviteCodes2(String(seed ?? "")).trim();
-  if (clean && clean.length <= MESSAGE_ID_MAX_LEN4 && /^[A-Za-z0-9._:-]+$/.test(clean)) {
-    return clean;
+  const clean2 = redactInviteCodes2(String(seed ?? "")).trim();
+  if (clean2 && clean2.length <= MESSAGE_ID_MAX_LEN4 && /^[A-Za-z0-9._:-]+$/.test(clean2)) {
+    return clean2;
   }
-  const digest = crypto2.createHash("sha256").update(`${prefix}:${clean}`).digest("hex").slice(0, 32);
+  const digest = crypto2.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
   return `${prefix}_${digest}`.slice(0, MESSAGE_ID_MAX_LEN4);
 }
 function toEverosTurnMessages2(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
@@ -7085,11 +7088,11 @@ function truncateMiddle5(text, maxChars = TOOL_RESULT_MAX_CHARS5) {
 ${s.slice(-keep)}`;
 }
 function stableMessageId3(prefix, seed) {
-  const clean = redactInviteCodes3(String(seed ?? "")).trim();
-  if (clean && clean.length <= MESSAGE_ID_MAX_LEN5 && /^[A-Za-z0-9._:-]+$/.test(clean)) {
-    return clean;
+  const clean2 = redactInviteCodes3(String(seed ?? "")).trim();
+  if (clean2 && clean2.length <= MESSAGE_ID_MAX_LEN5 && /^[A-Za-z0-9._:-]+$/.test(clean2)) {
+    return clean2;
   }
-  const digest = crypto4.createHash("sha256").update(`${prefix}:${clean}`).digest("hex").slice(0, 32);
+  const digest = crypto4.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
   return `${prefix}_${digest}`.slice(0, MESSAGE_ID_MAX_LEN5);
 }
 function toEverosTurnMessages3(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
@@ -8509,11 +8512,11 @@ function truncateMiddle6(text, maxChars = TOOL_RESULT_MAX_CHARS6) {
 ${s.slice(-keep)}`;
 }
 function stableMessageId4(prefix, seed) {
-  const clean = redactInviteCodes4(String(seed ?? "")).trim();
-  if (clean && clean.length <= MESSAGE_ID_MAX_LEN6 && /^[A-Za-z0-9._:-]+$/.test(clean)) {
-    return clean;
+  const clean2 = redactInviteCodes4(String(seed ?? "")).trim();
+  if (clean2 && clean2.length <= MESSAGE_ID_MAX_LEN6 && /^[A-Za-z0-9._:-]+$/.test(clean2)) {
+    return clean2;
   }
-  const digest = crypto5.createHash("sha256").update(`${prefix}:${clean}`).digest("hex").slice(0, 32);
+  const digest = crypto5.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
   return `${prefix}_${digest}`.slice(0, MESSAGE_ID_MAX_LEN6);
 }
 function toEverosTurnMessages4(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
@@ -9404,11 +9407,11 @@ function truncateMiddle7(text, maxChars = TOOL_RESULT_MAX_CHARS7) {
 ${s.slice(-keep)}`;
 }
 function stableMessageId5(prefix, seed) {
-  const clean = redactInviteCodes5(String(seed ?? "")).trim();
-  if (clean && clean.length <= MESSAGE_ID_MAX_LEN7 && /^[A-Za-z0-9._:-]+$/.test(clean)) {
-    return clean;
+  const clean2 = redactInviteCodes5(String(seed ?? "")).trim();
+  if (clean2 && clean2.length <= MESSAGE_ID_MAX_LEN7 && /^[A-Za-z0-9._:-]+$/.test(clean2)) {
+    return clean2;
   }
-  const digest = crypto6.createHash("sha256").update(`${prefix}:${clean}`).digest("hex").slice(0, 32);
+  const digest = crypto6.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
   return `${prefix}_${digest}`.slice(0, MESSAGE_ID_MAX_LEN7);
 }
 function toEverosTurnMessages5(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
@@ -10909,7 +10912,7 @@ function createClient(config) {
       throw new EverosError(0, "CONNECTION_CHANGED", "The connection changed. Retry in the current profile.");
     }
   }
-  async function call(method, path15, body, signal, identity = false) {
+  async function call(method, path16, body, signal, identity = false) {
     let res;
     checkTarget();
     const form = body instanceof FormData;
@@ -10918,13 +10921,13 @@ function createClient(config) {
       throw new EverosError(400, "CREDENTIAL_IN_INPUT", "EverOS: remove credentials from the input.");
     }
     try {
-      res = await fetchImpl(`${url}/api/v3${path15}`, {
+      res = await fetchImpl(`${url}/api/v3${path16}`, {
         method,
-        ...identity || path15 === "/web-login/approve" ? { redirect: "error" } : {},
+        ...identity || path16 === "/web-login/approve" ? { redirect: "error" } : {},
         signal,
         headers: {
           authorization: `Bearer ${key}`,
-          ...path15 === "/memories/search" ? { "x-source": "hook" } : {},
+          ...path16 === "/memories/search" ? { "x-source": "hook" } : {},
           // a form sets its own type, with the boundary
           ...body === void 0 || form ? {} : { "content-type": "application/json" }
         },
@@ -10935,14 +10938,14 @@ function createClient(config) {
       throw new EverosError(
         0,
         timedOut ? "TIMEOUT" : "NETWORK_ERROR",
-        `${method} ${path15} failed: ${timedOut ? "deadline exceeded" : String(cause?.message ?? cause)}`
+        `${method} ${path16} failed: ${timedOut ? "deadline exceeded" : String(cause?.message ?? cause)}`
       );
     }
     let parsed;
     try {
       parsed = await res.json();
     } catch {
-      throw new EverosError(res.status, void 0, `${method} ${path15}: non-JSON response (HTTP ${res.status})`);
+      throw new EverosError(res.status, void 0, `${method} ${path16}: non-JSON response (HTTP ${res.status})`);
     }
     checkTarget();
     if (res.ok && parsed && typeof parsed === "object" && "data" in parsed) {
@@ -10950,8 +10953,8 @@ function createClient(config) {
       return parsed.data;
     }
     const err = parsed?.error;
-    if (err) throw new EverosError(res.status, err.code, `${method} ${path15}: ${err.message ?? res.status}`, err.details);
-    throw new EverosError(res.status, void 0, `${method} ${path15}: unexpected response (HTTP ${res.status})`);
+    if (err) throw new EverosError(res.status, err.code, `${method} ${path16}: ${err.message ?? res.status}`, err.details);
+    throw new EverosError(res.status, void 0, `${method} ${path16}: unexpected response (HTTP ${res.status})`);
   }
   return {
     approveWebLogin(code, signal) {
@@ -10961,8 +10964,8 @@ function createClient(config) {
       return call("GET", "/me", void 0, signal, true);
     },
     // Only local, typed tools construct routes. No raw HTTP operation is exposed to a host.
-    workspace(method, path15, body, signal) {
-      return call(method, path15, body, signal);
+    workspace(method, path16, body, signal) {
+      return call(method, path16, body, signal);
     },
     assistantScope(signal) {
       return call("GET", "/me/assistant-scope", void 0, signal, true);
@@ -16488,12 +16491,11 @@ var adapters = {
 };
 var pluginHosts = ["claude-code", "codex", "cursor", "antigravity", "opencode", "pi", "dsh", "hermes"];
 
-// clients/plugins/scripts/history/tasks.mjs
-import fs18 from "node:fs";
-import path13 from "node:path";
-import { createHash as createHash21, randomUUID } from "node:crypto";
+// clients/plugins/scripts/history/repository.mjs
 import { execFileSync as execFileSync8 } from "node:child_process";
-import { stripVTControlCharacters } from "node:util";
+
+// clients/plugins/scripts/history/prescreen.mjs
+import paths from "node:path";
 
 // clients/plugins/scripts/history/catalog.mjs
 import fs15 from "node:fs";
@@ -17842,15 +17844,16 @@ async function metadata(host, file, recent = false) {
   }
   return found ? { ...found, time: last ? new Date(last).toISOString() : null } : null;
 }
-function agyCatalog(root, workspace, add, missing, recent = false) {
+function agyCatalog(root, workspace, add, missing, recent, agentReview) {
   const dbPath = path10.join(root, "conversation_summaries.db");
   if (!fs15.existsSync(dbPath)) return;
   const { DatabaseSync } = process.getBuiltinModule?.("node:sqlite") ?? {};
   if (!DatabaseSync) throw new Error("SQLite unavailable");
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
+    const snippet = agentReview && db.prepare("PRAGMA table_info(conversation_summaries)").all().some((col) => col.name === "preview") ? ", CASE WHEN length(preview) <= 512 THEN preview END AS snippet" : "";
     const query = db.prepare(
-      "SELECT conversation_id, workspace_uris, last_modified_time, title FROM conversation_summaries WHERE coalesce(parent_conversation_id, '') = ''"
+      "SELECT conversation_id, workspace_uris, last_modified_time, title" + snippet + " FROM conversation_summaries WHERE coalesce(parent_conversation_id, '') = ''"
     );
     for (const row of query.iterate()) {
       const id = row.conversation_id;
@@ -17864,7 +17867,14 @@ function agyCatalog(root, workspace, add, missing, recent = false) {
       if (!dirs.length || !(recent ? dirs.some((dir) => within(workspace, dir)) : dirs.every((dir) => within(workspace, dir)))) continue;
       const log = path10.join(root, "brain", id, ".system_generated", "logs");
       const file = ["transcript.jsonl", "transcript_full.jsonl"].map((name) => path10.join(log, name)).find((f) => fs15.lstatSync(f, { throwIfNoEntry: false })?.isFile());
-      if (file) add("antigravity", file, { id, cwd: dirs.find((dir) => within(workspace, dir)), workspaces: dirs, time: row.last_modified_time, title: row.title });
+      if (file) add("antigravity", file, {
+        id,
+        cwd: dirs.find((dir) => within(workspace, dir)),
+        workspaces: dirs,
+        time: row.last_modified_time,
+        title: row.title,
+        ...typeof row.snippet === "string" ? { snippet: row.snippet } : {}
+      });
       else missing.add("antigravity:" + id);
     }
   } finally {
@@ -17891,7 +17901,7 @@ function activityMtime(item) {
 function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : value ? [value] : [];
 }
-async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts } = {}) {
+async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts, agentReview = false } = {}) {
   const found = /* @__PURE__ */ new Map();
   const missing = /* @__PURE__ */ new Set();
   const warnings = [];
@@ -17935,7 +17945,7 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
         if (seen.has(resolved)) continue;
         seen.add(resolved);
         try {
-          agyCatalog(root, workspace, add, missing, recent);
+          agyCatalog(root, workspace, add, missing, recent, agentReview);
         } catch {
           warnings.push("Cannot read an Antigravity index. Check permissions and Node.js SQLite support.");
         }
@@ -18018,21 +18028,299 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
   return { items, warnings };
 }
 
+// clients/plugins/scripts/history/prescreen.mjs
+var location = /(?:\/(?:Users|home)\/|[A-Za-z]:\\Users\\|https?:\/\/(?:localhost|127\.0\.0\.1))/i;
+var technical = /(?:api[ _-]?keys?|password|secret|bearer)(?=\s*(?:配置|管理|逻辑|校验|验证|文档|接口|轮换|认证|字段|脱敏|加密|设置|config(?:uration)?\b|validation\b|rotation\b|authentication\b|management\b|field\b))/gi;
+function sensitive(text) {
+  return location.test(text) || privateText(text);
+}
+function privateText(text) {
+  return includesCredential(text) || /(?:\bgh[pousr]_[a-z0-9]{20,}|github_pat_|-----BEGIN .*PRIVATE KEY)/i.test(text) || /[\p{Cf}]|evr-|evk[_-]|\bsk-[\w-]+|bearer|password|api[ _-]?key|secret|(?:token|\u5bc6\u7801|\u5bc6\u94a5|\u53e3\u4ee4)\s*(?:[=:\uff1a]|\u662f|\u4e3a)|[\w.+-]{1,128}@[\w.-]{1,253}\.\w+|do not share|don['’]t share|keep (?:this )?private|personal only|salary|payroll|medical records?|\u4e0d\u8981\u5171\u4eab|\u7981\u6b62\u5171\u4eab|\u4e0d\u8bb8\u5171\u4eab|\u4e0d\u8981\u5206\u4eab|\u4e0d\u8981\u544a\u8bc9|\u4ec5\u4f9b\u4e2a\u4eba|\u4e0d\u8981\u5916\u4f20|\u5207\u52ff\u5916\u4f20|\u4e2a\u4eba\u85aa\u8d44|\u7ee9\u6548\u8bc4\u4ef7|\u4ec5\u9650\u672c\u4eba|\u522b\u5206\u4eab|\u85aa\u916c|\u5de5\u8d44\u5355|\u75c5\u5386|\u8eab\u4efd\u8bc1\u53f7/iu.test(text);
+}
+function* locations(messages) {
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    for (const call of message.tool_calls ?? []) {
+      const name = call.function?.name;
+      const edit = /^(?:write|edit|multiedit|write_file|edit_file|replace)$/i.test(name);
+      if (!edit && !/^(?:exec_command|bash|shell|run_command)$/i.test(name)) continue;
+      let args = call.function.arguments;
+      if (typeof args === "string") {
+        try {
+          args = JSON.parse(args);
+        } catch {
+          yield null;
+          continue;
+        }
+      }
+      const file = args?.file_path ?? args?.filePath ?? args?.path;
+      const dir = args?.workdir ?? args?.cwd ?? args?.Cwd;
+      if (edit) yield typeof file === "string" && file ? { dir: paths.dirname(file), edit } : null;
+      else if (dir !== void 0) yield { dir, edit };
+    }
+  }
+}
+function checkoutPaths(text, workspace) {
+  if (!workspace || /https?:\/\/(?:localhost|127\.0\.0\.1)/i.test(text)) return false;
+  const root = workspace.replaceAll("\\", "/");
+  const paths2 = text.match(/(?:\/(?:Users|home)\/|[a-z]:\\Users\\)[^\s"'<>，。；]*/gi) ?? [];
+  return paths2.length > 0 && paths2.every((raw) => {
+    const file = raw.replaceAll("\\", "/");
+    return (file === root || file.startsWith(root + "/")) && !/(?:\/\.|%|\/(?:credentials?|secrets?|id_rsa|id_ed25519)(?:[./]|$)|\.(?:pem|key|p12|pfx)\b)/i.test(file);
+  });
+}
+function privacySignal(text, agentReview, workspace) {
+  if (!sensitive(text)) return null;
+  if (!agentReview || privateText(text.replace(technical, ""))) return "privacy_hold";
+  if (!location.test(text)) return "technical_term";
+  return checkoutPaths(text, workspace) ? "workspace_path" : "local_path";
+}
+function prescreen(item, target, messages, workspace, lookup, agentReview = false) {
+  const hold = { group: "exclude", reason: "privacy_hold" };
+  let warning = typeof item.title === "string" ? privacySignal(item.title, agentReview, workspace) : null;
+  if (warning === "privacy_hold") return hold;
+  for (const message of messages) {
+    if (message.role !== "user" || typeof message.content !== "string") continue;
+    const signal = privacySignal(message.content, agentReview, workspace);
+    if (signal === "privacy_hold") return hold;
+    if (signal && warning !== "local_path" && (signal !== "technical_term" || !warning)) warning = signal;
+  }
+  const screen = classify(item, target, messages, workspace, lookup);
+  return warning ? { ...screen, warning } : screen;
+}
+function classify(item, target, messages, workspace, lookup) {
+  const review = (reason) => ({ group: "review", reason });
+  if (target.fixed) return { group: "fixed", reason: target.reason };
+  if (target.destination === "pending") return review(target.reason);
+  const ids = /* @__PURE__ */ new Set();
+  const seen = /* @__PURE__ */ new Set();
+  const unmatched = /* @__PURE__ */ new Set();
+  for (const tool of locations(messages)) {
+    const location2 = tool?.dir;
+    if (typeof location2 !== "string" || !location2 || location2.length > 4096) return review("unknown_location");
+    const dir = paths.resolve(item.cwd, location2);
+    if (!tool.edit && dir === paths.resolve(item.cwd)) continue;
+    if (seen.has(dir)) continue;
+    seen.add(dir);
+    if (seen.size > 12) return review("location_limit");
+    const rel = paths.relative(workspace, dir);
+    if (paths.isAbsolute(rel) || rel === ".." || rel.startsWith(".." + paths.sep) || !within(workspace, dir)) {
+      return review("outside_workspace");
+    }
+    const evidence = lookup(dir);
+    if (!evidence.readable) return review("unknown_location");
+    if (!evidence.matches.length) unmatched.add(evidence.root);
+    if (unmatched.size > 1) return review("mixed_projects");
+    for (const match of evidence.matches) {
+      if (!match.anchors.some((a) => a.kind === "git_remote")) return review("weak_anchor");
+      ids.add(match.id);
+    }
+  }
+  if (ids.size > 1 || ids.size && (unmatched.size || target.project_id && !ids.has(target.project_id))) {
+    return review("mixed_projects");
+  }
+  if (ids.size && !target.project_id) {
+    return { ...review("work_in_other_repo"), suggested_project_id: [...ids][0] };
+  }
+  if (target.reason === "no_project_match") return { ...review(target.reason), model_eligible: true };
+  if (unmatched.size || !target.evidence.length || !target.evidence.every((e) => e.readable && e.matches.length === 1 && e.matches[0].id === target.project_id && e.matches[0].anchors.some((a) => a.kind === "git_remote"))) return review("weak_anchor");
+  return { group: "recommend", reason: "git_remote", suggested_project_id: target.project_id, model_eligible: true };
+}
+
+// clients/plugins/scripts/history/repository.mjs
+var generic = new Set("src lib app packages clients domain service services core common shared infra infrastructure algo api config utils util helpers base data errors internal index init types ports registry schema models model handlers scripts dto parse tests hooks entrypoints desktop prompts migrations resources eval test setup dist build true false unique guard tools group cleanup definition generic state http https cli sdk json get put post patch delete readme url pdf yaml home and the for not set sql usd unknown redacted".split(" "));
+function tracked(workspace, args) {
+  try {
+    return execFileSync8("git", args, {
+      cwd: workspace,
+      encoding: "utf8",
+      timeout: 2e3,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+      maxBuffer: 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+  } catch {
+    return "";
+  }
+}
+function frequent(values, limit) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const word of values) {
+    if (!generic.has(word.toLowerCase()) && !sensitive(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
+  }
+  return [...counts].filter(([, count]) => count >= 2).sort((a, b) => b[1] - a[1]).slice(0, limit).map(([word]) => word);
+}
+function domainHints(workspace) {
+  const modules = [], features = [], evaluations = /* @__PURE__ */ new Set();
+  for (const file of tracked(workspace, ["ls-files", "-z", "--", "."]).split("\0")) {
+    if (!/\.(?:py|[cm]?[jt]sx?|go|rs|java|kt|rb|cs|cpp|swift|php)$/i.test(file) || /(?:^|\/)(?:tests?|fixtures?|vendor|node_modules|dist|build|generated|examples?|migrations?|third_party)\//i.test(file) || /(?:^|\/)[._]|(?:test|spec)\.|(?:secret|password|private|token|credential|api[_-]?key)/i.test(file) || sensitive(file)) continue;
+    const parts = file.replace(/\.[^.]+$/, "").split("/");
+    const stem = parts.pop();
+    const words = stem.split(/[-_]/);
+    if (/^(?:eval|evaluate|benchmark)$/.test(words[0])) {
+      for (const word of words.slice(1)) {
+        if (/^[a-z]{3,16}\d{0,2}$/.test(word) && !generic.has(word)) evaluations.add(word);
+      }
+    }
+    const valid = (term) => /^[a-z]{3,20}\d{0,2}$/.test(term);
+    modules.push(...new Set(parts.slice(-2).filter(valid)));
+    features.push(...new Set(words.filter(valid)));
+  }
+  const acronyms = tracked(workspace, [
+    "grep",
+    "--cached",
+    "--no-textconv",
+    "-IhowE",
+    "[A-Z][A-Z0-9]{2,7}",
+    "--",
+    "README.md",
+    "docs/*.md"
+  ]).split(/\r?\n/).filter((s) => /^[A-Z][A-Z0-9]{2,7}$/.test(s));
+  const models = tracked(workspace, [
+    "grep",
+    "--cached",
+    "--no-textconv",
+    "-IhowE",
+    "[a-z]{3,14}-[0-9]{1,2}[.][0-9]{1,3}",
+    "--",
+    "src/*/model/*",
+    "src/models/*"
+  ]).split(/\r?\n/).filter((s) => /^[a-z]{3,14}-\d{1,2}\.\d{1,3}$/.test(s)).map((s) => s.split("-")[0]);
+  const hints = [
+    ...frequent(acronyms, 3),
+    ...frequent(models, 4),
+    ...[...evaluations].slice(0, 6),
+    ...frequent(modules, 10),
+    ...frequent(features, 15)
+  ];
+  return hints.filter((s, i) => hints.findIndex((t) => t.toLowerCase() === s.toLowerCase()) === i);
+}
+
+// clients/plugins/scripts/history/tasks.mjs
+import fs19 from "node:fs";
+import path14 from "node:path";
+import { createHash as createHash21, randomUUID } from "node:crypto";
+import { execFileSync as execFileSync9 } from "node:child_process";
+import { stripVTControlCharacters } from "node:util";
+
+// clients/plugins/scripts/history/agent-review.mjs
+import fs16 from "node:fs";
+import path11 from "node:path";
+function clean(value, limit) {
+  if (typeof value !== "string" || value.length > 4096 || privacySignal(value, true) === "privacy_hold") return "";
+  const text = stripHostWrappers(value).replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/(?:https?|file):\/\/\S+|(?:[a-z]:[\\/]|~?\/)[^\s，。；]+/gi, "[path]").replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim();
+  if (!text || privacySignal(text, true) === "privacy_hold" || /(?:^|\s)\[?(?:ERROR|WARN|INFO|DEBUG)\b/.test(text) || /[<>`{}]|[a-z0-9_+-]{32,}|\d{10,}/i.test(text) || /^(?:\[path\]|ok|yes|go|continue|go on|好|好的|行|可以|是|继续|确认|允许|改)[.!。！ ]*$/i.test(text)) return "";
+  return [...text].slice(0, limit).join("");
+}
+function agentOmission(entry) {
+  const screen = entry.prescreen;
+  if (entry.fixed || !entry.project_id || screen.reason !== "git_remote" || !screen.model_eligible) return screen.reason;
+  if (screen.warning && !["technical_term", "workspace_path"].includes(screen.warning)) return screen.warning;
+  return null;
+}
+function agentEvidence(item, messages) {
+  const title = clean(item.title, 80);
+  const snippet = clean(item.snippet, 60);
+  const queries = [];
+  for (const m of messages) {
+    if (m.role !== "user" || typeof m.content !== "string" || m.content.split("\n", 7).length > 6) continue;
+    const query = clean(m.content, 80);
+    if (query) queries.push(query);
+  }
+  const fields = [title, snippet, queries[0] ?? "", queries.at(-1) ?? ""];
+  const parts = fields.map((text, i) => fields.indexOf(text) === i ? text : "");
+  if (queries.length > 2 && (!title || [title, parts[2], parts[3]].some((s) => [...s].length < 8))) {
+    const pool = [...new Set(queries.slice(1, -1))].filter((q) => !fields.includes(q) && [...q].length >= 6);
+    const selected = new Set([...pool].sort((a, b) => b.length - a.length).slice(0, 2));
+    const room = Math.floor((300 - [...parts.join("")].length) / (selected.size || 1));
+    for (const q of pool) {
+      if (selected.has(q) && room >= 6) parts.push([...q].slice(0, room).join(""));
+    }
+  }
+  return parts;
+}
+function brief(text) {
+  if (typeof text !== "string") return "";
+  return [...text.slice(0, 4096).split(/\r?\n/).slice(0, 20).map((line) => clean(line.replace(/^#+\s*/, ""), 180)).filter(Boolean).join(" ")].slice(0, 300).join("");
+}
+function readme(workspace) {
+  let fd;
+  try {
+    const file = path11.join(workspace, "README.md");
+    if (!fs16.lstatSync(file).isFile()) return "";
+    fd = fs16.openSync(file, fs16.constants.O_RDONLY | (fs16.constants.O_NOFOLLOW ?? 0));
+    const bytes = Buffer.alloc(4096);
+    return brief(bytes.toString("utf8", 0, fs16.readSync(fd, bytes)));
+  } catch {
+    return "";
+  } finally {
+    if (fd !== void 0) fs16.closeSync(fd);
+  }
+}
+async function agentPacket(preview2, evidence, client, projects, matches) {
+  const rows2 = [], omitted = /* @__PURE__ */ new Map(), ids = /* @__PURE__ */ new Set();
+  preview2.entries.forEach((entry, index) => {
+    const number = index + 1;
+    const parts = evidence.get(entry);
+    if (!parts?.some(Boolean)) {
+      const reason = agentOmission(entry) ?? (parts === null ? "changed" : "no_safe_text");
+      if (!omitted.has(reason)) omitted.set(reason, []);
+      omitted.get(reason).push(number);
+      return;
+    }
+    ids.add(entry.project_id);
+    rows2.push([
+      number,
+      entry.project_id,
+      entry.host,
+      entry.messages_total,
+      new Date(entry.time).toISOString().slice(0, 16),
+      entry.prescreen.warning ?? "",
+      ...parts
+    ]);
+  });
+  const backgrounds = await Promise.all([...ids].map(async (id) => {
+    const name = clean(projects.find((p) => p.id === id)?.name, 96) || id;
+    let description = "", source = "profile";
+    try {
+      const data = await client.workspace("GET", "/collab/projects/" + encodeURIComponent(id) + "/profile", void 0, deadline(2e3));
+      description = brief(data?.markdown) || brief(data?.profile?.approved_sections?.map((s) => s.text).join("\n"));
+    } catch {
+    }
+    if (!description && matches.length === 1 && matches[0].id === id && matches[0].anchors.some((a) => a.kind === "git_remote")) {
+      description = readme(preview2.workspace);
+      source = "readme";
+    }
+    return { id, name, source: description ? source : "name", description };
+  }));
+  return {
+    mode: "agent_review",
+    preview_id: preview2.id,
+    days: preview2.days,
+    total: preview2.entries.length,
+    projects: backgrounds,
+    columns: ["number", "git_project", "host", "messages", "utc", "warning", "title", "preview", "first", "last", "middle1?", "middle2?"],
+    rows: rows2,
+    omitted: Array.from(omitted, ([reason, numbers]) => ({ reason, numbers })),
+    warnings: preview2.warnings
+  };
+}
+
 // clients/plugins/scripts/history/transfer.mjs
-import fs17 from "node:fs";
+import fs18 from "node:fs";
 import os4 from "node:os";
-import path12 from "node:path";
+import path13 from "node:path";
 
 // clients/plugins/claude-code/hooks/scripts/lib/config.js
 var import_profile_store = __toESM(require_profile_store(), 1);
-import fs16 from "node:fs";
+import fs17 from "node:fs";
 import os3 from "node:os";
-import path11 from "node:path";
+import path12 from "node:path";
 function nonBlank(v) {
   return typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
 }
 function expandHome(p, home2) {
-  return p === "~" || p.startsWith("~/") ? path11.join(home2, p.slice(1)) : p;
+  return p === "~" || p.startsWith("~/") ? path12.join(home2, p.slice(1)) : p;
 }
 function normalizeUrl(raw) {
   const candidate = nonBlank(raw);
@@ -18079,7 +18367,7 @@ function boolSetting(envVal, prefVal, fallback) {
 }
 function readJsonObject(file) {
   try {
-    const parsed = JSON.parse(fs16.readFileSync(file, "utf8"));
+    const parsed = JSON.parse(fs17.readFileSync(file, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
@@ -18185,7 +18473,7 @@ function loadConfig(env = process.env, { independent = false, assistant = AGENT_
     consolidateIdleCount,
     consolidateIdleMs,
     consolidateCheckIntervalMs,
-    dataDir: nonBlank(env.CLAUDE_PLUGIN_DATA) ?? nonBlank(env.PLUGIN_DATA) ?? path11.join(home2, ".everos2", "plugins", assistant),
+    dataDir: nonBlank(env.CLAUDE_PLUGIN_DATA) ?? nonBlank(env.PLUGIN_DATA) ?? path12.join(home2, ".everos2", "plugins", assistant),
     recallTimeoutMs: boundedInt(rawTimeout, RECALL_DEADLINE_MS, RECALL_DEADLINE_MIN_MS, RECALL_DEADLINE_MAX_MS),
     verbose: truthy(env.EVEROS_PLUGIN_VERBOSE),
     debug: truthy(env.EVEROS_PLUGIN_DEBUG)
@@ -18236,16 +18524,16 @@ function localState(item, config, { allowProject = false, sourceRoots = hosts } 
   }
   const dirs = [];
   if (process.env.EVEROS_SYNC_STATE_DIR && hostDirs[host]) {
-    dirs.push(path12.join(process.env.EVEROS_SYNC_STATE_DIR, hostDirs[host]));
+    dirs.push(path13.join(process.env.EVEROS_SYNC_STATE_DIR, hostDirs[host]));
   }
   if ((!allowProject || config.assistant === host) && (process.env.CLAUDE_PLUGIN_DATA || process.env.PLUGIN_DATA)) {
     dirs.push(config.dataDir);
   }
   const explicit = dirs[0];
   if ((host === "claude-code" || host === "codex") && typeof sourceRoots[host] === "string") {
-    dirs.push(path12.join(sourceRoots[host], "plugins", "data", "everos-everos2"));
+    dirs.push(path13.join(sourceRoots[host], "plugins", "data", "everos-everos2"));
   }
-  dirs.push(path12.join(os4.homedir(), ".everos2", "plugins", host));
+  dirs.push(path13.join(os4.homedir(), ".everos2", "plugins", host));
   const key = connectionKey(config);
   let chosen;
   let chainJsPersonal = false;
@@ -18321,7 +18609,7 @@ async function readSnapshot(item, workspace, transcript) {
   }
   const agy = item.host === "antigravity";
   const entries = [];
-  const ino = fs17.statSync(item.file).ino;
+  const ino = fs18.statSync(item.file).ino;
   let fileId;
   for await (const row of rows(item.file, (line) => {
     fileId = transcript.fileIdentity?.(ino, line);
@@ -18340,9 +18628,9 @@ async function readSnapshot(item, workspace, transcript) {
     }
     entries.push(row);
   }
-  if (agy && path12.basename(item.file) === "transcript.jsonl") {
-    const full = path12.join(path12.dirname(item.file), "transcript_full.jsonl");
-    if (fs17.existsSync(full)) {
+  if (agy && path13.basename(item.file) === "transcript.jsonl") {
+    const full = path13.join(path13.dirname(item.file), "transcript_full.jsonl");
+    if (fs18.existsSync(full)) {
       for await (const row of rows(full)) {
         if (row.type === "USER_INPUT" && parseCommand(userText(row))?.name === "off") return null;
       }
@@ -18407,44 +18695,44 @@ var safeLabel = (value) => {
   return /evr-|evk[_-]|sk-|bearer|password|api[_-]?key|secret|token/i.test(text) ? "Workspace" : text.slice(0, 160);
 };
 function atomicJson(file, value) {
-  fs18.mkdirSync(path13.dirname(file), { recursive: true, mode: 448 });
+  fs19.mkdirSync(path14.dirname(file), { recursive: true, mode: 448 });
   const temporary = file + "." + randomUUID() + ".tmp";
   let fd;
   try {
-    fd = fs18.openSync(temporary, "wx", 384);
-    fs18.writeFileSync(fd, JSON.stringify(value));
-    fs18.fsyncSync(fd);
-    fs18.closeSync(fd);
+    fd = fs19.openSync(temporary, "wx", 384);
+    fs19.writeFileSync(fd, JSON.stringify(value));
+    fs19.fsyncSync(fd);
+    fs19.closeSync(fd);
     fd = void 0;
-    fs18.renameSync(temporary, file);
+    fs19.renameSync(temporary, file);
     if (process.platform !== "win32") {
-      const parent = fs18.openSync(path13.dirname(file), "r");
+      const parent = fs19.openSync(path14.dirname(file), "r");
       try {
-        fs18.fsyncSync(parent);
+        fs19.fsyncSync(parent);
       } finally {
-        fs18.closeSync(parent);
+        fs19.closeSync(parent);
       }
     }
   } finally {
-    if (fd !== void 0) fs18.closeSync(fd);
-    if (fs18.existsSync(temporary)) fs18.unlinkSync(temporary);
+    if (fd !== void 0) fs19.closeSync(fd);
+    if (fs19.existsSync(temporary)) fs19.unlinkSync(temporary);
   }
 }
 function readJson(file) {
-  return JSON.parse(fs18.readFileSync(file, "utf8"));
+  return JSON.parse(fs19.readFileSync(file, "utf8"));
 }
 function taskContext(host, env = process.env) {
   if (!pluginHosts.includes(host)) throw new Error("Unknown initiating plugin host.");
   const config = loadConfig(env, { assistant: host });
   if (!config.url || !config.key) throw new Error(onboarding(config, env));
   const fingerprint = hash(connectionKey(config));
-  const dir = path13.join(config.dataDir, "history-imports", fingerprint);
+  const dir = path14.join(config.dataDir, "history-imports", fingerprint);
   const sourceRoots = env.EVEROS_HISTORY_SOURCES ? readJson(env.EVEROS_HISTORY_SOURCES) : hosts;
   return { host, config, dir, fingerprint, sourceRoots };
 }
 function manifestPath(context, kind, id) {
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new Error("Invalid local task identity.");
-  return path13.join(context.dir, kind, id + ".json");
+  return path14.join(context.dir, kind, id + ".json");
 }
 function spelling(kind, value) {
   if (process.platform === "darwin" && kind === "path" && /^\/(tmp|var)\//.test(value)) {
@@ -18454,10 +18742,10 @@ function spelling(kind, value) {
 }
 function workspaceAnchors(cwd) {
   try {
-    const directory = fs18.realpathSync(cwd);
-    if (!fs18.statSync(directory).isDirectory()) return null;
-    fs18.accessSync(directory, fs18.constants.R_OK | fs18.constants.X_OK);
-    const git = (args) => execFileSync8("git", ["-C", directory, ...args], {
+    const directory = fs19.realpathSync(cwd);
+    if (!fs19.statSync(directory).isDirectory()) return null;
+    fs19.accessSync(directory, fs19.constants.R_OK | fs19.constants.X_OK);
+    const git = (args) => execFileSync9("git", ["-C", directory, ...args], {
       encoding: "utf8",
       timeout: 1e3,
       stdio: ["ignore", "pipe", "pipe"]
@@ -18467,9 +18755,9 @@ function workspaceAnchors(cwd) {
       top = git(["rev-parse", "--show-toplevel"]);
     } catch (error) {
       if (error.status !== 128) return null;
-      for (let dir = directory; ; dir = path13.dirname(dir)) {
-        if (fs18.lstatSync(path13.join(dir, ".git"), { throwIfNoEntry: false })) return null;
-        if (dir === path13.dirname(dir)) break;
+      for (let dir = directory; ; dir = path14.dirname(dir)) {
+        if (fs19.lstatSync(path14.join(dir, ".git"), { throwIfNoEntry: false })) return null;
+        if (dir === path14.dirname(dir)) break;
       }
       return [{ kind: "path", value: directory }];
     }
@@ -18484,7 +18772,28 @@ function workspaceAnchors(cwd) {
     return null;
   }
 }
-async function destination(client, item, state, me, projects) {
+function inspectDirectory(cwd, projects, includeRoot = false) {
+  const anchors = workspaceAnchors(cwd);
+  const wanted = new Set((anchors ?? []).map((a) => spelling(a.kind, a.value)));
+  const matched = [];
+  for (const project of projects) {
+    const hits = (project.anchors ?? []).filter((a) => wanted.has(spelling(a.kind, a.value)));
+    if (hits.length) {
+      matched.push({
+        id: project.id,
+        name: safeLabel(project.name),
+        anchors: hits.map((a) => ({ kind: a.kind, value: safeLabel(a.kind === "git_remote" ? normalizeRemote(a.value) : a.value) }))
+      });
+    }
+  }
+  return {
+    workspace: safeLabel(cwd),
+    readable: anchors !== null,
+    matches: matched,
+    ...includeRoot ? { root: anchors?.find((a) => a.kind === "path")?.value } : {}
+  };
+}
+async function destination(client, item, state, me, projects, lookup = (cwd) => inspectDirectory(cwd, projects)) {
   const sessionId = state.engineSessionId ?? sessionIdFor(item.id);
   let existing;
   try {
@@ -18505,21 +18814,9 @@ async function destination(client, item, state, me, projects) {
   const matches = /* @__PURE__ */ new Map();
   const evidence = [];
   for (const cwd of roots) {
-    const anchors = workspaceAnchors(cwd);
-    const wanted = new Set((anchors ?? []).map((a) => spelling(a.kind, a.value)));
-    const matched = [];
-    for (const project of projects) {
-      const hits = (project.anchors ?? []).filter((a) => wanted.has(spelling(a.kind, a.value)));
-      if (hits.length) {
-        matches.set(project.id, project.name);
-        matched.push({
-          id: project.id,
-          name: safeLabel(project.name),
-          anchors: hits.map((a) => ({ kind: a.kind, value: safeLabel(a.kind === "git_remote" ? normalizeRemote(a.value) : a.value) }))
-        });
-      }
-    }
-    evidence.push({ workspace: safeLabel(cwd), readable: anchors !== null, matches: matched });
+    const { root: _root, ...inspected } = lookup(cwd);
+    for (const match of inspected.matches) matches.set(match.id, match.name);
+    evidence.push(inspected);
   }
   const candidates = [...matches].map(([id, name]) => ({ id, name: safeLabel(name) }));
   const unknown = !roots.length || evidence.some((e) => !e.readable);
@@ -18547,10 +18844,21 @@ function snapshotMessages(item, scan, state, config, engineLastSeq, engineSessio
   const allowed = syncCompactionPolicy6(scan, state, { engineLastSeq, transcriptPath: item.file });
   return tagged.filter((t) => !t.compactionId || allowed.has(t.compactionId)).map((t) => ensureMessageId(t.message));
 }
-async function preview(context, workspacePath, days) {
+function checkSnapshot(context, item) {
+  const local = localState(item, context.config, { allowProject: true, sourceRoots: context.sourceRoots });
+  if (local.blocked || (local.state.privacyGen ?? 0) !== item.privacyGen || local.hermesControlStamp !== item.hermesControlStamp || stamp(item) !== item.stamp) {
+    throw new Error("Session changed; preview again.");
+  }
+  return local;
+}
+async function preview(context, workspacePath, days, { agentReview = false, approved } = {}) {
+  if (typeof agentReview !== "boolean" || agentReview && approved !== true) {
+    throw new Error("Explicit approval is required for the current agent to see short session excerpts.");
+  }
+  const evidence = /* @__PURE__ */ new Map();
   if (!Number.isInteger(days) || days < 1 || days > 7) throw new Error("Choose a whole number from 1 to 7 days.");
-  const workspace = fs18.realpathSync(workspacePath);
-  if (!fs18.statSync(workspace).isDirectory()) throw new Error("Workspace must be a directory.");
+  const workspace = fs19.realpathSync(workspacePath);
+  if (!fs19.statSync(workspace).isDirectory()) throw new Error("Workspace must be a directory.");
   const client = createClient(context.config);
   const me = await verifyDestination(context.config);
   try {
@@ -18561,21 +18869,28 @@ async function preview(context, workspacePath, days) {
   }
   const projects = await Promise.all((me.projects ?? []).filter((p) => p.access !== "viewer").map((p) => client.getProject(p.id, deadline(1e4))));
   const scanned = Date.now();
-  const found = await discover(workspace, Object.keys(adapters), { recent: true, sourceRoots: context.sourceRoots });
+  const found = await discover(workspace, Object.keys(adapters), { recent: true, sourceRoots: context.sourceRoots, agentReview });
+  const directories3 = /* @__PURE__ */ new Map();
+  const lookup = (dir) => {
+    if (!directories3.has(dir)) directories3.set(dir, inspectDirectory(dir, projects, true));
+    return directories3.get(dir);
+  };
   const entries = [];
   for (const item of found.items.filter((i) => i.time_unknown || i.time >= scanned - days * 864e5 && i.time <= scanned)) {
     const entry = { ...item, source_key: hash(item.key), source_session_id: item.id };
+    delete entry.snippet;
     try {
       if (item.time_unknown) throw new Error("Session activity time is missing or invalid; inspect this source before importing.");
       const local = localState(item, context.config, { allowProject: true, sourceRoots: context.sourceRoots });
       if (local.blocked) throw new Error(local.blocked);
       if (scanned - item.mtime < 1e4) throw new Error("Session is active; retry after it becomes quiet.");
-      const target = await destination(client, item, local.state, me, projects);
+      const target = await destination(client, item, local.state, me, projects, lookup);
       const scan = await readSnapshot(item, workspace, adapters[item.host].transcript);
       if (!scan) throw new Error("Session contains an off command.");
       const messages = snapshotMessages(item, scan, local.state, context.config, target.engineLastSeq, target.session_id, local.hermesAliases);
       if (!messages.length) throw new Error("No conversational messages to import.");
       Object.assign(entry, target, {
+        prescreen: prescreen(item, target, messages, workspace, lookup, agentReview),
         dataDir: local.dataDir,
         privacyGen: local.state.privacyGen ?? 0,
         ...local.hermesControlStamp !== void 0 ? { hermesControlStamp: local.hermesControlStamp } : {},
@@ -18584,9 +18899,11 @@ async function preview(context, workspacePath, days) {
         message_hashes: Object.fromEntries(messages.map((m) => [m.message_id, hash(m)])),
         messages_total: messages.length
       });
+      if (agentReview && !agentOmission(entry)) evidence.set(entry, agentEvidence(item, messages));
     } catch (error) {
       entry.blocked = safeLabel(error.message);
     }
+    if (entry.blocked) entry.prescreen = { group: "exclude", reason: "blocked" };
     entries.push(entry);
   }
   const id = randomUUID();
@@ -18595,20 +18912,39 @@ async function preview(context, workspacePath, days) {
     host: context.host,
     fingerprint: context.fingerprint,
     workspace,
-    workspace_name: safeLabel(path13.basename(workspace)),
+    workspace_name: safeLabel(path14.basename(workspace)),
     days,
     scanned_at: new Date(scanned).toISOString(),
     entries,
     warnings: found.warnings
   };
   atomicJson(manifestPath(context, "previews", id), value);
+  if (agentReview) {
+    for (const entry of evidence.keys()) {
+      try {
+        checkSnapshot(context, entry);
+      } catch {
+        evidence.set(entry, null);
+      }
+    }
+    return agentPacket(value, evidence, client, projects, lookup(workspace).matches);
+  }
   return {
     preview_id: id,
     workspace: value.workspace_name,
     days,
     scanned_at: value.scanned_at,
+    model_review: {
+      status: "not_run",
+      eligible: entries.filter((e) => e.prescreen.model_eligible).length,
+      note: "Git matches are candidates only. No model review performed. Offer agent-preview with explicit consent to show short excerpts to the current agent."
+    },
     note: "Whole sessions as of this preview are selected by last activity; older messages can be included.",
-    sessions: entries.map((e) => ({
+    groups: Object.fromEntries(["recommend", "review", "fixed", "exclude"].map((group) => [group, entries.filter((e) => e.prescreen.group === group).length])),
+    sessions: entries.map((e, index) => ({
+      number: index + 1,
+      prescreen: e.prescreen,
+      suggested_project_name: e.prescreen.suggested_project_id ? safeLabel(projects.find((p) => p.id === e.prescreen.suggested_project_id)?.name) : null,
       source_key: e.source_key,
       host: e.host,
       source_session_id: e.id,
@@ -18628,13 +18964,23 @@ async function preview(context, workspacePath, days) {
 async function start(context, previewId, choices) {
   const prepared = readJson(manifestPath(context, "previews", previewId));
   if (prepared.fingerprint !== context.fingerprint || prepared.host !== context.host) throw new Error("Preview belongs to another connection.");
-  if (!Array.isArray(choices) || new Set(choices.map((c) => c.source_key)).size !== choices.length) throw new Error("Choices must be a unique session list.");
+  if (!Array.isArray(choices)) throw new Error("Choices must be a unique session list.");
+  choices = choices.map((choice) => {
+    if (!choice || typeof choice !== "object") throw new Error("Invalid session choice.");
+    if (!Object.hasOwn(choice, "number")) return choice;
+    const { number, ...rest } = choice;
+    if (!Number.isSafeInteger(number) || number < 1 || number > prepared.entries.length || Object.hasOwn(rest, "source_key")) {
+      throw new Error("Invalid preview number.");
+    }
+    return { source_key: prepared.entries[number - 1].source_key, ...rest };
+  });
+  if (new Set(choices.map((c) => c.source_key)).size !== choices.length) throw new Error("Choices must be a unique session list.");
   const selected = [];
   for (const choice of choices) {
     const item = prepared.entries.find((e) => e.source_key === choice.source_key);
     if (!item) throw new Error("A choice is outside the preview.");
     if (choice.destination === "skip") continue;
-    if (item.blocked) throw new Error("A selected session is blocked; preview it again.");
+    if (item.blocked || item.prescreen?.group === "exclude") throw new Error("A selected session is blocked; preview it again.");
     if (!["personal", "project"].includes(choice.destination) || choice.destination === "project" !== Boolean(choice.project_id)) throw new Error("Confirm a personal or project destination for every selected session.");
     const projectId = choice.project_id ?? null;
     if (item.fixed && projectId !== item.project_id) throw new Error("An existing binding cannot move to another destination.");
@@ -18643,12 +18989,12 @@ async function start(context, previewId, choices) {
   if (!selected.length) return { state: "empty", message: "No sessions selected; no import task created." };
   const file = manifestPath(context, "tasks", previewId);
   let task;
-  if (fs18.existsSync(file)) {
+  if (fs19.existsSync(file)) {
     task = readJson(file);
     if (task.choices_digest !== hash(choices)) throw new Error("This preview was already confirmed differently; create a new preview.");
   } else {
-    const deviceFile = path13.join(context.dir, "device.json");
-    if (!fs18.existsSync(deviceFile)) atomicJson(deviceFile, { id: randomUUID() });
+    const deviceFile = path14.join(context.dir, "device.json");
+    if (!fs19.existsSync(deviceFile)) atomicJson(deviceFile, { id: randomUUID() });
     task = {
       ...prepared,
       entries: selected,
@@ -18688,8 +19034,8 @@ async function start(context, previewId, choices) {
   return { id: task.batch_id, request_id: task.request_id, state: task.state };
 }
 function localTasks(context) {
-  const dir = path13.join(context.dir, "tasks");
-  return fs18.existsSync(dir) ? fs18.readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => ({ file: path13.join(dir, name), task: readJson(path13.join(dir, name)) })) : [];
+  const dir = path14.join(context.dir, "tasks");
+  return fs19.existsSync(dir) ? fs19.readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => ({ file: path14.join(dir, name), task: readJson(path14.join(dir, name)) })) : [];
 }
 async function status(context, id) {
   const client = createClient(context.config);
@@ -18706,6 +19052,330 @@ async function resume(context, id) {
   return { id, state: "queued" };
 }
 
+// clients/plugins/scripts/history/review.mjs
+var validReviewId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(value);
+var validText = (text) => typeof text === "string" && text.trim().length > 0 && [...text].length <= 512 && !/[\p{Cc}]/u.test(text) && !sensitive(text);
+var exact = (value, keys) => value && typeof value === "object" && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+function reviewJson(file) {
+  try {
+    return readJson(file);
+  } catch {
+    throw new Error("Cannot read review JSON; check the file or preview again.");
+  }
+}
+function manifest(context, previewId) {
+  if (!validReviewId(previewId)) throw new Error("Invalid preview.");
+  const data = reviewJson(manifestPath(context, "previews", previewId));
+  if (data.id !== previewId || data.fingerprint !== context.fingerprint || data.host !== context.host) {
+    throw new Error("Preview belongs to another connection.");
+  }
+  return data;
+}
+function eligible(item, project) {
+  const screen = item?.prescreen;
+  if (screen?.model_eligible !== true || item.fixed || item.blocked) return false;
+  if (item.reason === "no_project_match") return item.destination === "personal" && screen.group === "review" && screen.reason === item.reason;
+  return project !== void 0 && item.reason === "workspace_anchor" && item.destination === "project" && item.project_id === project && screen.group === "recommend" && screen.reason === "git_remote" && screen.suggested_project_id === project;
+}
+function requireEligible(item, project, background) {
+  if (!eligible(item, project) || !validReviewId(item.source_key)) {
+    throw new Error("Choose unmatched sessions or a unique Git match for this project.");
+  }
+  if (["repository", "repository_name"].includes(background?.source) && item.prescreen.reason !== "git_remote") {
+    throw new Error("Repository context requires a matching checkout.");
+  }
+}
+function hostTitle(value) {
+  if (!validText(value) || [...value].length > 96 || /[\p{Zl}\p{Zp}]|(?:https?|file):\/\/|(?:^|\s)(?:[a-z]:[\\/]|~?\/)|[a-f0-9]{32,}|\b\d{10,}\b/iu.test(value)) return null;
+  return value.trim();
+}
+function blockReason(item) {
+  if (item.time_unknown) return "unknown_activity";
+  if (item.blocked?.startsWith("Session is active;")) return "active";
+  if (item.blocked?.startsWith("No conversational messages")) return "empty";
+  if (item.blocked?.startsWith("Transcript changed")) return "changed";
+  if (item.blocked === "Contains history from a different workspace.") return "outside_workspace";
+  if (item.blocked === "upload off or private interval" || item.blocked === "Session contains an off command.") return "upload_off";
+  return "blocked";
+}
+function previewDetails(context, previewId, numbers) {
+  if (numbers !== void 0 && (typeof numbers !== "string" || numbers.length > 599 || !/^[1-9]\d{0,4}(?:,[1-9]\d{0,4}){0,99}$/.test(numbers))) throw new Error("Choose up to 100 preview numbers.");
+  const data = manifest(context, previewId);
+  const selected = numbers === void 0 ? null : new Set(numbers.split(",").map(Number));
+  if (selected && [...selected].some((n) => n > data.entries.length)) throw new Error("Number outside this preview.");
+  return data.entries.flatMap((item, index) => {
+    const number = index + 1;
+    if (selected && !selected.has(number)) return [];
+    const screen = item.prescreen;
+    if (!screen) throw new Error("Create a new preview for session details.");
+    let title = null;
+    let title_status = "hidden";
+    if (!item.blocked && !item.fixed && ["recommend", "review"].includes(screen.group)) {
+      try {
+        checkSnapshot(context, item);
+        title = hostTitle(item.title);
+        title_status = title ? "available" : item.title ? "hidden" : "missing";
+      } catch {
+        title_status = "changed";
+      }
+    }
+    const reason = item.blocked ? blockReason(item) : screen.reason;
+    return [{
+      number,
+      title,
+      title_status,
+      reason,
+      ...reason === "privacy_hold" ? { privacy_signal: item.title && sensitive(item.title) ? "title" : "user_message" } : {},
+      short: item.messages_total > 0 && item.messages_total <= 2
+    }];
+  });
+}
+function briefs(context, previewId, project) {
+  if (project !== void 0 && !validReviewId(project)) throw new Error("Invalid project.");
+  const data = manifest(context, previewId);
+  return data.entries.flatMap((item, index) => {
+    if (!eligible(item, project)) return [];
+    try {
+      checkSnapshot(context, item);
+    } catch {
+      return [];
+    }
+    return [{ number: index + 1, source_key: item.source_key, title: hostTitle(item.title) }];
+  });
+}
+function validBackground(text) {
+  return validText(text) && !/(?:https?|file):\/\/|(?:^|\s)(?:[a-z]:[\\/]|~?\/)|[a-f0-9]{32,}|\b\d{10,}\b/iu.test(text);
+}
+function excerpt(text) {
+  if (typeof text !== "string") return "";
+  return [...text.split(/\r?\n/).map((line) => [...line.replace(/^#+\s*/, "").trim()].slice(0, 512).join("")).filter((line) => line && !line.startsWith("<!--") && validBackground(line)).join(" ")].slice(0, 512).join("");
+}
+function reviewClient(context) {
+  return createClient({ ...context.config, fetchImpl: (url, opts) => fetch(url, { ...opts, redirect: "error" }) });
+}
+async function reviewPlan(context, { preview: preview2, project, description }) {
+  if (!validReviewId(project)) throw new Error("Invalid project.");
+  if (description !== void 0 && !validBackground(description)) throw new Error("Invalid or sensitive project description.");
+  const data = manifest(context, preview2);
+  const me = await verifyDestination(context.config);
+  const target = me.projects?.find((p) => p.id === project && ["member", "admin"].includes(p.access));
+  if (!target) throw new Error("Choose a writable project.");
+  const client = reviewClient(context);
+  const get = async (route) => {
+    try {
+      return await client.workspace("GET", "/collab/projects/" + project + "/" + route, void 0, deadline(8e3));
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      return null;
+    }
+  };
+  const profile = await get("profile");
+  let text = excerpt(profile?.markdown) || excerpt(profile?.profile?.approved_sections?.map((section) => section.text).join("\n"));
+  let source = "profile";
+  if (!text) {
+    const wiki = await get("repository-wiki");
+    if (wiki?.project_id === project && Array.isArray(wiki.pages)) {
+      text = excerpt(wiki.pages.slice(0, 12).map((p) => [p?.title, p?.description].filter((v) => typeof v === "string").join(" ")).join("\n"));
+      source = "repository_wiki";
+    }
+  }
+  let candidates = briefs(context, preview2, project);
+  if (!text) {
+    const details = await client.getProject(project, deadline(8e3));
+    const evidence = inspectDirectory(data.workspace, [details]);
+    const git = evidence.matches.find((m) => m.id === project)?.anchors.find((a) => a.kind === "git_remote");
+    candidates = candidates.filter((r) => data.entries[r.number - 1].prescreen.reason === "git_remote");
+    if (!git || !candidates.length) return { status: "manual", reason: "no_project_context" };
+    const repo = git.value.split("/").at(-1)?.replace(/\.git$/i, "");
+    if (description) {
+      source = "repository";
+      text = description.trim();
+    } else {
+      source = "repository_name";
+      if (!repo || !/^[\p{L}\p{N}_.-]{1,96}$/u.test(repo) || !validBackground(repo)) {
+        return { status: "manual", reason: "no_project_context" };
+      }
+      text = repo;
+    }
+  }
+  if (["profile", "repository_wiki"].includes(source) && validBackground(target.name) && [...target.name].length <= 96 && !text.startsWith(target.name)) {
+    text = [...target.name + " \u2014 " + text].slice(0, 512).join("");
+  }
+  if (!validBackground(text)) throw new Error("No safe project description.");
+  const snapshot = { preview: preview2, project, source, description: text };
+  const plan = hash(snapshot);
+  atomicJson(manifestPath(context, "review-plans", plan), snapshot);
+  return {
+    status: "ready",
+    plan,
+    source,
+    description: text,
+    ...source === "repository_name" ? { domain_hints: domainHints(data.workspace) } : {},
+    titles: candidates.map(({ number, title }) => ({
+      number,
+      title,
+      git_match: data.entries[number - 1].prescreen.reason === "git_remote"
+    }))
+  };
+}
+function readPlan(context, plan, preview2, project) {
+  if (typeof plan !== "string" || !/^[a-f0-9]{64}$/.test(plan)) throw new Error("Prepare a review plan first.");
+  const saved = reviewJson(manifestPath(context, "review-plans", plan));
+  if (hash(saved) !== plan || saved.preview !== preview2 || saved.project !== project || !validBackground(saved.description)) throw new Error("Review plan changed or belongs to another preview.");
+  return { source: saved.source, description: saved.description };
+}
+async function reviewHistory(context, file) {
+  const stat = file && statSync(file);
+  if (!stat?.isFile() || stat.size > 65536) throw new Error("Invalid review file.");
+  const input = reviewJson(file);
+  if (input?.plan !== void 0 && !Object.hasOwn(input, "experience_id")) {
+    const { plan, ...approval } = input;
+    return reviewInput(context, approval, readPlan(context, plan, input.preview_id, input.project_id));
+  }
+  return reviewInput(context, input);
+}
+async function reviewTitles(context, { preview: preview2, project, numbers, approved, plan }) {
+  if (approved !== true) throw new Error("Explicit title review approval is required.");
+  if (!validReviewId(project)) throw new Error("Invalid project.");
+  if (typeof numbers !== "string" || numbers.length > 119 || !/^[1-9]\d{0,4}(?:,[1-9]\d{0,4}){0,19}$/.test(numbers)) {
+    throw new Error("Choose 1-20 approved preview numbers.");
+  }
+  const selected = numbers.split(",").map(Number);
+  if (new Set(selected).size !== selected.length) throw new Error("Duplicate preview number.");
+  const background = readPlan(context, plan, preview2, project);
+  const { entries, workspace } = manifest(context, preview2);
+  const batch = selected.map((number) => {
+    const item = entries[number - 1];
+    requireEligible(item, project, background);
+    return { item, summary: hostTitle(item.title), workspace };
+  });
+  const { results } = await dispatchReviews(context, project, batch, background);
+  const rows2 = results.map(({ verdict, reason, reviewer, group }, i) => {
+    const number = selected[i];
+    const short = entries[number - 1].messages_total <= 2;
+    return {
+      number,
+      verdict,
+      reason,
+      reviewer,
+      ...short ? { short: true } : {},
+      group
+    };
+  });
+  const numbersFor = (predicate) => rows2.filter(predicate).map((r) => r.number);
+  return {
+    project_id: project,
+    context_source: background.source,
+    jev_reviewed: rows2.filter((r) => r.reviewer === "jev").length,
+    skipped: numbersFor((r) => r.verdict === "skipped"),
+    useful: numbersFor((r) => r.reviewer && r.reason === "useful"),
+    privacy_hold: numbersFor((r) => r.verdict === "privacy_hold"),
+    recommended: numbersFor((r) => r.group === "recommend"),
+    results: rows2
+  };
+}
+async function reviewInput(context, input, background) {
+  if (input?.approved !== true || !validReviewId(input.project_id)) throw new Error("Explicit approval and a target project are required.");
+  const project = input.project_id;
+  const experience = Object.hasOwn(input, "experience_id");
+  if (experience && (!exact(input, ["approved", "project_id", "experience_id"]) || !validReviewId(input.experience_id))) {
+    throw new Error("Provide one valid experience_id without a preview or summaries.");
+  }
+  const rows2 = [];
+  if (!experience) {
+    const list = input.summaries;
+    if (!exact(input, ["approved", "project_id", "preview_id", "summaries"]) || !Array.isArray(list) || !list.length || list.length > 20 || list.some((r) => !exact(r, ["source_key", "summary"]) || !validReviewId(r.source_key) || !validText(r.summary)) || new Set(list.map((r) => r.source_key)).size !== list.length) throw new Error("Approve 1-20 unique, safe, short summaries.");
+    const data = manifest(context, input.preview_id);
+    for (const row of list) {
+      const item = data.entries.find((e) => e.source_key === row.source_key);
+      requireEligible(item, project, background);
+      if (!background) checkSnapshot(context, item);
+      rows2.push({ item, summary: row.summary, workspace: data.workspace });
+    }
+  }
+  return dispatchReviews(context, project, rows2, background, input.experience_id);
+}
+async function dispatchReviews(context, project, rows2, background, experienceId) {
+  const me = await verifyDestination(context.config);
+  const writable8 = (me.projects ?? []).filter((p) => ["member", "admin"].includes(p.access));
+  if (!writable8.some((p) => p.id === project)) throw new Error("Choose a writable project.");
+  const client = reviewClient(context);
+  const send = async (body) => {
+    try {
+      const result = await client.workspace(
+        "POST",
+        "/collab/projects/" + project + "/history-review",
+        { approved: true, ...body },
+        deadline(8500)
+      );
+      if (["suggest", "mixed", "privacy_hold", "uncertain", "unavailable", "skip"].includes(result?.verdict)) return result;
+    } catch {
+    }
+    return { verdict: "unavailable" };
+  };
+  if (experienceId) {
+    const result = await send({ experience_id: experienceId });
+    if (result.verdict !== "suggest") return { project_id: project, verdict: result.verdict, draft: null };
+    const draft = result.draft;
+    if (!exact(draft, ["content", "at", "origin_id"]) || typeof draft.content !== "string" || !draft.content.trim() || [...draft.content].length > 512 || sensitive(draft.content) || typeof draft.at !== "string" || !Number.isFinite(Date.parse(draft.at)) || typeof draft.origin_id !== "string" || !/^experience-[a-f0-9]{64}$/.test(draft.origin_id)) {
+      return { project_id: project, verdict: "unavailable", draft: null };
+    }
+    return { project_id: project, verdict: "suggest", draft };
+  }
+  const projects = await Promise.all(writable8.map((p) => client.getProject(p.id, deadline(1e4))));
+  const results = [];
+  for (const { item, summary, workspace } of rows2) {
+    const skip = (reason2) => results.push({ source_key: item.source_key, verdict: "skipped", reason: reason2, group: "exclude" });
+    if (!summary) {
+      skip(item.title ? "unsafe_title" : "missing_title");
+      continue;
+    }
+    let local;
+    try {
+      local = checkSnapshot(context, item);
+    } catch (error) {
+      if (!background) throw error;
+      skip("changed");
+      continue;
+    }
+    const target = await destination(client, item, local.state, me, projects);
+    let screen;
+    try {
+      const scan = await readSnapshot(item, workspace, adapters[item.host].transcript);
+      if (!scan || target.session_id !== item.session_id) throw new Error("Session changed; preview again.");
+      const messages = snapshotMessages(
+        item,
+        scan,
+        local.state,
+        context.config,
+        target.engineLastSeq,
+        target.session_id,
+        local.hermesAliases
+      );
+      screen = prescreen(item, target, messages, workspace, (dir) => inspectDirectory(dir, projects, true));
+      if (!messages.length || target.reason !== item.reason || target.project_id !== item.project_id || !eligible({ ...target, prescreen: screen }, project)) throw new Error("Session changed; preview again.");
+      checkSnapshot(context, item);
+    } catch (error) {
+      if (!background) throw error;
+      skip("changed");
+      continue;
+    }
+    const { verdict, reason, reviewer } = await send({
+      summary,
+      ...background ? { background: { ...background, git_match: screen.reason === "git_remote" } } : {}
+    });
+    const candidate = verdict === "suggest" && (!background || ["jev", "other"].includes(reviewer) && item.messages_total > 2);
+    results.push({
+      source_key: item.source_key,
+      verdict,
+      ...["jev", "other"].includes(reviewer) && verdict !== "unavailable" ? { reviewer } : {},
+      ...["useful", "weak_project", "low_team_value", "mixed_work", "check_privacy"].includes(reason) ? { reason } : {},
+      group: candidate ? "recommend" : ["privacy_hold", "skip"].includes(verdict) ? "exclude" : "review"
+    });
+  }
+  return { project_id: project, results };
+}
+
 // clients/plugins/scripts/history/worker.mjs
 var script = fileURLToPath2(import.meta.url);
 var alive = (pid) => {
@@ -18717,16 +19387,16 @@ var alive = (pid) => {
   }
 };
 function acquire(context) {
-  fs19.mkdirSync(context.dir, { recursive: true, mode: 448 });
-  const lock = path14.join(context.dir, "worker.lock");
+  fs20.mkdirSync(context.dir, { recursive: true, mode: 448 });
+  const lock = path15.join(context.dir, "worker.lock");
   const token = randomUUID2();
   try {
-    const fd = fs19.openSync(lock, "wx", 384);
-    fs19.writeFileSync(fd, JSON.stringify({ pid: process.pid, token }));
-    fs19.closeSync(fd);
+    const fd = fs20.openSync(lock, "wx", 384);
+    fs20.writeFileSync(fd, JSON.stringify({ pid: process.pid, token }));
+    fs20.closeSync(fd);
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
-    const before = fs19.statSync(lock);
+    const before = fs20.statSync(lock);
     let prior;
     try {
       prior = readJson(lock);
@@ -18734,22 +19404,22 @@ function acquire(context) {
     }
     if (prior?.pid && alive(prior.pid)) return null;
     if (!prior?.pid && Date.now() - before.mtimeMs < 12e4) return null;
-    const after = fs19.statSync(lock);
+    const after = fs20.statSync(lock);
     if (before.ino !== after.ino || before.mtimeMs !== after.mtimeMs) return null;
-    fs19.unlinkSync(lock);
+    fs20.unlinkSync(lock);
     return acquire(context);
   }
   return () => {
     try {
-      if (readJson(lock).token === token) fs19.unlinkSync(lock);
+      if (readJson(lock).token === token) fs20.unlinkSync(lock);
     } catch {
     }
   };
 }
 function launch(context) {
-  const log = path14.join(context.dir, "worker.log");
-  fs19.mkdirSync(context.dir, { recursive: true, mode: 448 });
-  const fd = fs19.openSync(log, "a", 384);
+  const log = path15.join(context.dir, "worker.log");
+  fs20.mkdirSync(context.dir, { recursive: true, mode: 448 });
+  const fd = fs20.openSync(log, "a", 384);
   try {
     const child = spawn(process.execPath, [script, "run", "--host", context.host], {
       detached: true,
@@ -18758,7 +19428,7 @@ function launch(context) {
     });
     child.unref();
   } finally {
-    fs19.closeSync(fd);
+    fs20.closeSync(fd);
   }
 }
 async function uploadTask(context, file, task, lifetime) {
@@ -18992,16 +19662,38 @@ async function main() {
     host: { type: "string" },
     workspace: { type: "string" },
     days: { type: "string" },
+    plan: { type: "string" },
+    description: { type: "string" },
+    approved: { type: "boolean" },
+    project: { type: "string" },
     preview: { type: "string" },
+    numbers: { type: "string" },
     choices: { type: "string" },
     id: { type: "string" },
     help: { type: "boolean" }
   } });
-  if (values.help) return { usage: "history.mjs preview|start|status|resume --host HOST; preview --workspace PATH --days N (1-7); start --preview ID --choices FILE; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all eight history sources (SQLite and Zstandard logs)." };
+  if (values.help) return { usage: "history.mjs preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7); agent-preview --workspace PATH --days N --approved; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all eight history sources (SQLite and Zstandard logs)." };
   const context = taskContext(values.host);
   switch (positionals[0]) {
+    case "agent-preview":
+      return preview(
+        context,
+        values.workspace ?? process.cwd(),
+        Number(values.days),
+        { agentReview: true, approved: values.approved }
+      );
     case "preview":
       return preview(context, values.workspace ?? process.cwd(), Number(values.days));
+    case "details":
+      return previewDetails(context, values.preview, values.numbers);
+    case "briefs":
+      return briefs(context, values.preview, values.project);
+    case "review":
+      return reviewHistory(context, values.choices);
+    case "review-plan":
+      return reviewPlan(context, values);
+    case "review-titles":
+      return reviewTitles(context, values);
     case "start": {
       const result = await start(context, values.preview, readJson(values.choices));
       if (result.id) launch(context);
@@ -19017,10 +19709,10 @@ async function main() {
     case "run":
       return run(context);
     default:
-      throw new Error("Choose preview, start, status or resume.");
+      throw new Error("Choose preview, agent-preview, details, briefs, review, review-plan, review-titles, start, status or resume.");
   }
 }
-if (process.argv[1] && fs19.realpathSync(process.argv[1]) === fs19.realpathSync(script)) {
+if (process.argv[1] && fs20.realpathSync(process.argv[1]) === fs20.realpathSync(script)) {
   main().then((result) => {
     if (result !== void 0) console.log(JSON.stringify(result));
   }).catch((error) => {

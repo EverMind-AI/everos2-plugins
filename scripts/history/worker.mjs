@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { briefs, previewDetails, reviewHistory, reviewPlan, reviewTitles } from "./review.mjs";
 import { adapters } from "./adapters.mjs";
 import { atomicJson, hash, localTasks, preview, readJson, resume, start, status, taskContext } from "./tasks.mjs";
 import { localState, readSnapshot } from "./transfer.mjs";
@@ -230,12 +231,19 @@ export async function run(context) {
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     host: { type: "string" }, workspace: { type: "string" }, days: { type: "string" },
-    preview: { type: "string" }, choices: { type: "string" }, id: { type: "string" }, help: { type: "boolean" },
+    plan: { type: "string" }, description: { type: "string" }, approved: { type: "boolean" }, project: { type: "string" }, preview: { type: "string" }, numbers: { type: "string" }, choices: { type: "string" }, id: { type: "string" }, help: { type: "boolean" },
   } });
-  if (values.help) return { usage: "history.mjs preview|start|status|resume --host HOST; preview --workspace PATH --days N (1-7); start --preview ID --choices FILE; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all eight history sources (SQLite and Zstandard logs)." };
+  if (values.help) return { usage: "history.mjs preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7); agent-preview --workspace PATH --days N --approved; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all eight history sources (SQLite and Zstandard logs)." };
   const context = taskContext(values.host);
   switch (positionals[0]) {
+    case "agent-preview": return preview(context, values.workspace ?? process.cwd(), Number(values.days),
+      { agentReview: true, approved: values.approved });
     case "preview": return preview(context, values.workspace ?? process.cwd(), Number(values.days));
+    case "details": return previewDetails(context, values.preview, values.numbers);
+    case "briefs": return briefs(context, values.preview, values.project);
+    case "review": return reviewHistory(context, values.choices);
+    case "review-plan": return reviewPlan(context, values);
+    case "review-titles": return reviewTitles(context, values);
     case "start": {
       const result = await start(context, values.preview, readJson(values.choices));
       if (result.id) launch(context);
@@ -246,7 +254,7 @@ async function main() {
       const result = await resume(context, values.id); launch(context); return result;
     }
     case "run": return run(context);
-    default: throw new Error("Choose preview, start, status or resume.");
+    default: throw new Error("Choose preview, agent-preview, details, briefs, review, review-plan, review-titles, start, status or resume.");
   }
 }
 

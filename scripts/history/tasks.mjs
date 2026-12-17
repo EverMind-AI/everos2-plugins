@@ -5,7 +5,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
 import { adapters, pluginHosts } from "./adapters.mjs";
-import { discover, hosts } from "./catalog.mjs";
+import { agentEvidence, agentOmission, agentPacket } from "./agent-review.mjs";
+import { prescreen } from "./prescreen.mjs";
+import { discover, hosts, stamp } from "./catalog.mjs";
 import { localState, readSnapshot, verifyDestination } from "./transfer.mjs";
 import { onboarding } from "../../claude-code/hooks/scripts/lib/connection.js";
 import { loadConfig } from "../../claude-code/hooks/scripts/lib/config.js";
@@ -99,7 +101,22 @@ function workspaceAnchors(cwd) {
   } catch { return null; }
 }
 
-export async function destination(client, item, state, me, projects) {
+export function inspectDirectory(cwd, projects, includeRoot = false) {
+  const anchors = workspaceAnchors(cwd);
+  const wanted = new Set((anchors ?? []).map(a => spelling(a.kind, a.value)));
+  const matched = [];
+  for (const project of projects) {
+    const hits = (project.anchors ?? []).filter(a => wanted.has(spelling(a.kind, a.value)));
+    if (hits.length) {
+      matched.push({ id: project.id, name: safeLabel(project.name),
+        anchors: hits.map(a => ({ kind: a.kind, value: safeLabel(a.kind === "git_remote" ? normalizeRemote(a.value) : a.value) })) });
+    }
+  }
+  return { workspace: safeLabel(cwd), readable: anchors !== null, matches: matched,
+    ...(includeRoot ? { root: anchors?.find(a => a.kind === "path")?.value } : {}) };
+}
+
+export async function destination(client, item, state, me, projects, lookup = cwd => inspectDirectory(cwd, projects)) {
   const sessionId = state.engineSessionId ?? sessionIdFor(item.id);
   let existing;
   try { existing = await client.getSession(sessionId, deadline(10000)); }
@@ -118,18 +135,9 @@ export async function destination(client, item, state, me, projects) {
   const matches = new Map();
   const evidence = [];
   for (const cwd of roots) {
-    const anchors = workspaceAnchors(cwd);
-    const wanted = new Set((anchors ?? []).map(a => spelling(a.kind, a.value)));
-    const matched = [];
-    for (const project of projects) {
-      const hits = (project.anchors ?? []).filter(a => wanted.has(spelling(a.kind, a.value)));
-      if (hits.length) {
-        matches.set(project.id, project.name);
-        matched.push({ id: project.id, name: safeLabel(project.name),
-          anchors: hits.map(a => ({ kind: a.kind, value: safeLabel(a.kind === "git_remote" ? normalizeRemote(a.value) : a.value) })) });
-      }
-    }
-    evidence.push({ workspace: safeLabel(cwd), readable: anchors !== null, matches: matched });
+    const { root: _root, ...inspected } = lookup(cwd);
+    for (const match of inspected.matches) matches.set(match.id, match.name);
+    evidence.push(inspected);
   }
   const candidates = [...matches].map(([id, name]) => ({ id, name: safeLabel(name) }));
   const unknown = !roots.length || evidence.some(e => !e.readable);
@@ -153,7 +161,20 @@ export function snapshotMessages(item, scan, state, config, engineLastSeq, engin
   return tagged.filter(t => !t.compactionId || allowed.has(t.compactionId)).map(t => ensureMessageId(t.message));
 }
 
-export async function preview(context, workspacePath, days) {
+export function checkSnapshot(context, item) {
+  const local = localState(item, context.config, { allowProject: true, sourceRoots: context.sourceRoots });
+  if (local.blocked || (local.state.privacyGen ?? 0) !== item.privacyGen ||
+      local.hermesControlStamp !== item.hermesControlStamp || stamp(item) !== item.stamp) {
+    throw new Error("Session changed; preview again.");
+  }
+  return local;
+}
+
+export async function preview(context, workspacePath, days, { agentReview = false, approved } = {}) {
+  if (typeof agentReview !== "boolean" || (agentReview && approved !== true)) {
+    throw new Error("Explicit approval is required for the current agent to see short session excerpts.");
+  }
+  const evidence = new Map();
   if (!Number.isInteger(days) || days < 1 || days > 7) throw new Error("Choose a whole number from 1 to 7 days.");
   const workspace = fs.realpathSync(workspacePath);
   if (!fs.statSync(workspace).isDirectory()) throw new Error("Workspace must be a directory.");
@@ -166,21 +187,28 @@ export async function preview(context, workspacePath, days) {
   const projects = await Promise.all((me.projects ?? []).filter(p => p.access !== "viewer")
     .map(p => client.getProject(p.id, deadline(10000))));
   const scanned = Date.now();
-  const found = await discover(workspace, Object.keys(adapters), { recent: true, sourceRoots: context.sourceRoots });
+  const found = await discover(workspace, Object.keys(adapters), { recent: true, sourceRoots: context.sourceRoots, agentReview });
+  const directories = new Map();
+  const lookup = dir => {
+    if (!directories.has(dir)) directories.set(dir, inspectDirectory(dir, projects, true));
+    return directories.get(dir);
+  };
   const entries = [];
   for (const item of found.items.filter(i => i.time_unknown || (i.time >= scanned - days * 86400000 && i.time <= scanned))) {
     const entry = { ...item, source_key: hash(item.key), source_session_id: item.id };
+    delete entry.snippet;
     try {
       if (item.time_unknown) throw new Error("Session activity time is missing or invalid; inspect this source before importing.");
       const local = localState(item, context.config, { allowProject: true, sourceRoots: context.sourceRoots });
       if (local.blocked) throw new Error(local.blocked);
       if (scanned - item.mtime < 10000) throw new Error("Session is active; retry after it becomes quiet.");
-      const target = await destination(client, item, local.state, me, projects);
+      const target = await destination(client, item, local.state, me, projects, lookup);
       const scan = await readSnapshot(item, workspace, adapters[item.host].transcript);
       if (!scan) throw new Error("Session contains an off command.");
       const messages = snapshotMessages(item, scan, local.state, context.config, target.engineLastSeq, target.session_id, local.hermesAliases);
       if (!messages.length) throw new Error("No conversational messages to import.");
       Object.assign(entry, target, {
+        prescreen: prescreen(item, target, messages, workspace, lookup, agentReview),
         dataDir: local.dataDir, privacyGen: local.state.privacyGen ?? 0,
         ...(local.hermesControlStamp !== undefined ? { hermesControlStamp: local.hermesControlStamp } : {}),
         ...(local.hermesAliases ? { hermesAliases: local.hermesAliases } : {}),
@@ -188,7 +216,9 @@ export async function preview(context, workspacePath, days) {
         message_hashes: Object.fromEntries(messages.map(m => [m.message_id, hash(m)])),
         messages_total: messages.length,
       });
+      if (agentReview && !agentOmission(entry)) evidence.set(entry, agentEvidence(item, messages));
     } catch (error) { entry.blocked = safeLabel(error.message); }
+    if (entry.blocked) entry.prescreen = { group: "exclude", reason: "blocked" };
     entries.push(entry);
   }
   const id = randomUUID();
@@ -196,10 +226,24 @@ export async function preview(context, workspacePath, days) {
     workspace_name: safeLabel(path.basename(workspace)), days, scanned_at: new Date(scanned).toISOString(),
     entries, warnings: found.warnings };
   atomicJson(manifestPath(context, "previews", id), value);
+  if (agentReview) {
+    for (const entry of evidence.keys()) {
+      try { checkSnapshot(context, entry); }
+      catch { evidence.set(entry, null); }
+    }
+    return agentPacket(value, evidence, client, projects, lookup(workspace).matches);
+  }
   return {
     preview_id: id, workspace: value.workspace_name, days, scanned_at: value.scanned_at,
+    model_review: { status: "not_run", eligible: entries.filter(e => e.prescreen.model_eligible).length,
+      note: "Git matches are candidates only. No model review performed. Offer agent-preview with explicit consent to show short excerpts to the current agent." },
     note: "Whole sessions as of this preview are selected by last activity; older messages can be included.",
-    sessions: entries.map(e => ({ source_key: e.source_key, host: e.host, source_session_id: e.id,
+    groups: Object.fromEntries(["recommend", "review", "fixed", "exclude"].map(group =>
+      [group, entries.filter(e => e.prescreen.group === group).length])),
+    sessions: entries.map((e, index) => ({ number: index + 1, prescreen: e.prescreen,
+      suggested_project_name: e.prescreen.suggested_project_id ?
+        safeLabel(projects.find(p => p.id === e.prescreen.suggested_project_id)?.name) : null,
+      source_key: e.source_key, host: e.host, source_session_id: e.id,
       last_active_at: Number.isFinite(e.time) && Math.abs(e.time) <= 8.64e15 ? new Date(e.time).toISOString() : null,
       destination: e.destination ?? "blocked", project_id: e.project_id ?? null, reason: e.reason,
       project_name: e.project_id ? safeLabel(projects.find(p => p.id === e.project_id)?.name || e.project_id) : null,
@@ -211,13 +255,23 @@ export async function preview(context, workspacePath, days) {
 export async function start(context, previewId, choices) {
   const prepared = readJson(manifestPath(context, "previews", previewId));
   if (prepared.fingerprint !== context.fingerprint || prepared.host !== context.host) throw new Error("Preview belongs to another connection.");
-  if (!Array.isArray(choices) || new Set(choices.map(c => c.source_key)).size !== choices.length) throw new Error("Choices must be a unique session list.");
+  if (!Array.isArray(choices)) throw new Error("Choices must be a unique session list.");
+  choices = choices.map(choice => {
+    if (!choice || typeof choice !== "object") throw new Error("Invalid session choice.");
+    if (!Object.hasOwn(choice, "number")) return choice;
+    const { number, ...rest } = choice;
+    if (!Number.isSafeInteger(number) || number < 1 || number > prepared.entries.length || Object.hasOwn(rest, "source_key")) {
+      throw new Error("Invalid preview number.");
+    }
+    return { source_key: prepared.entries[number - 1].source_key, ...rest };
+  });
+  if (new Set(choices.map(c => c.source_key)).size !== choices.length) throw new Error("Choices must be a unique session list.");
   const selected = [];
   for (const choice of choices) {
     const item = prepared.entries.find(e => e.source_key === choice.source_key);
     if (!item) throw new Error("A choice is outside the preview.");
     if (choice.destination === "skip") continue;
-    if (item.blocked) throw new Error("A selected session is blocked; preview it again.");
+    if (item.blocked || item.prescreen?.group === "exclude") throw new Error("A selected session is blocked; preview it again.");
     if (!["personal", "project"].includes(choice.destination) || (choice.destination === "project") !== Boolean(choice.project_id)) throw new Error("Confirm a personal or project destination for every selected session.");
     const projectId = choice.project_id ?? null;
     if (item.fixed && projectId !== item.project_id) throw new Error("An existing binding cannot move to another destination.");

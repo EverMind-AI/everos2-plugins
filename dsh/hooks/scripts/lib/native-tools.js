@@ -51,7 +51,7 @@ export const NATIVE_TOOLS = [
     label: "EverOS Join",
     description:
       "Use the original invitation or connection code. With no invitation, use connect to sign in. Show the private review link and matching code only to the user. Never select personal memory or submit on their behalf. " +
-      "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, give one example and stop. Never start an import on join." +
+      "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, relay the offer once including the cloud model and excerpt scope. Wait for consent before following the import-history skill for agent-preview. Never start an import on join." +
       setupHint(),
     parameters: {
       type: "object",

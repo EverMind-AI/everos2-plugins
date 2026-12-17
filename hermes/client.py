@@ -1016,13 +1016,21 @@ def _after_join(
             if zh
             else "Identity and memory settings could not be verified. Check status later without resubmitting."
         )
-    return connection_details(
+    scope, message = connection_details(
         client,
         identity,
         zh=zh,
         reused=data is None or bool(data.get("key_reused")),
         joined_project=data.get("project_id") if data else None,
-    )[1]
+    )
+    if scope and data and not data.get("key_reused"):
+        hint = (
+            "要批量筛选当前工作区最近 5 天的会话吗？本助手的模型可能在云端运行，将看到项目简介、标题、预览和每条会话最多 4 段过滤后的提问。导入前会另行确认。"
+            if zh
+            else "Review the last 5 days of workspace history in one batch? This agent’s model may run in the cloud and see project context, titles, previews and up to four filtered questions per session. Import requires separate confirmation."
+        )
+        message += "\n" + hint
+    return message
 
 
 def _hash(value: str) -> str:
