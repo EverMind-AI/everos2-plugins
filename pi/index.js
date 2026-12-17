@@ -95,7 +95,7 @@ export default function everosPiExtension(pi) {
 
   if (typeof pi.registerCommand === "function") {
     pi.registerCommand("everos", {
-      description: "EverOS memory controls: /everos status | off | on | personal | sync | web [code]",
+      description: "EverOS memory controls: /everos status | confirm <code> | off | on | personal | sync | web [code]",
       async handler(args, ctx) {
         const config = loadConfig();
         const sessionId = sessionIdOf(ctx);

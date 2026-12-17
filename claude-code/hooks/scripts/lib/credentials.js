@@ -2,7 +2,7 @@
 // Bare legacy secrets are indistinguishable from hashes outside a join call.
 export function includesCredential(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return /\/join\/[a-z2-7]{26}|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i.test(text);
+  return /(?:^|[^a-z0-9])[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i.test(text);
 }
 
 export function isSetupMessage(message) {
@@ -17,8 +17,13 @@ const MEMORY_CLEANUP_TOOL =
   /^(?:mcp_everos_everos_|mcp_everos_|everos_)?memory_(?:audit|purge|correct|correct_batch)$/i;
 const MCP_DISPATCH_TOOL = /^(?:call_mcp_tool|use_mcp_tool|mcp_call|calldynamictool)$/i;
 const CODE_RUNNER_TOOL = /^(?:exec|code_execution|js_repl|run_code)$/i;
-const CODE_CLEANUP_REF =
-  /\b(?:tools\s*(?:\.\s*|\[\s*['"])|mcp__[\w-]+__|mcp_everos_(?:everos_)?)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b/i;
+const EVEROS_CLEANUP_IDENT =
+  "(?:(?:mcp__(?:[\\w-]*everos[\\w-]*)__|mcp_everos_(?:everos_)?|everos_)?memory_(?:audit|purge|correct|correct_batch))";
+const CODE_CLEANUP_REF = new RegExp(
+  `\\btools\\s*(?:\\.\\s*${EVEROS_CLEANUP_IDENT}\\b|\\[\\s*['"]${EVEROS_CLEANUP_IDENT}['"]\\s*\\])`
+  + `|\\b(?:mcp__(?:[\\w-]*everos[\\w-]*)__|mcp_everos_(?:everos_)?)memory_(?:audit|purge|correct|correct_batch)\\s*\\(`,
+  "i",
+);
 
 function unwrapString(value) {
   if (typeof value !== "string") return "";
@@ -37,6 +42,10 @@ function unwrapString(value) {
 export function isMemoryCleanupTool(name) {
   const raw = unwrapString(name);
   if (!raw) return false;
+  const mcpServer = /^(?:mcp:)?mcp__(.+?)__.+$/i.exec(raw)?.[1];
+  if (mcpServer && !/everos/i.test(mcpServer)) return false;
+  const prefix = /^([^.:/]+)[.:/][^.:/]+$/.exec(raw)?.[1];
+  if (prefix && !/^(?:everos|mcp)$/i.test(prefix) && !/everos/i.test(prefix)) return false;
   const tail = raw.split(/__|[.:/]/).at(-1) ?? "";
   return MEMORY_CLEANUP_TOOL.test(tail);
 }

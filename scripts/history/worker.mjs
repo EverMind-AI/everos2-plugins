@@ -9,9 +9,9 @@ import { parseArgs } from "node:util";
 import { adapters } from "./adapters.mjs";
 import { atomicJson, hash, localTasks, preview, readJson, resume, start, status, taskContext } from "./tasks.mjs";
 import { localState, readSnapshot } from "./transfer.mjs";
-import { stamp } from "./catalog.mjs";
+import { activityMtime, stamp } from "./catalog.mjs";
 import { createClient, deadline, describeError } from "../../claude-code/hooks/scripts/lib/everos.js";
-import { applyConnectionScope, connectionKey, mutateState, sessionIdFor } from "../../claude-code/hooks/scripts/lib/state.js";
+import { applyConnectionScope, connectionKey, mutateState, readStateDetail, sessionIdFor } from "../../claude-code/hooks/scripts/lib/state.js";
 
 const script = fileURLToPath(import.meta.url);
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
@@ -103,6 +103,12 @@ async function uploadTask(context, file, task, lifetime) {
           if (taskContext(context.host).fingerprint !== context.fingerprint) throw new Error("Plugin connection changed.");
           const local = localState(item, context.config, { allowProject: true, sourceRoots: context.sourceRoots });
           if (local.blocked || local.dataDir !== item.dataDir) throw new Error("Session privacy state changed.");
+          if ((local.hermesControlStamp ?? null) !== (item.hermesControlStamp ?? null)) {
+            throw new Error("Session upload switch changed; preview again.");
+          }
+          if (local.state.destination === "personal" && item.destination !== "personal") {
+            throw new Error("Session destination changed; preview again.");
+          }
           const gen = local.state.privacyGen ?? 0;
           if (item.bindingGeneration === gen && local.state.engineSessionId === item.session_id &&
               local.state.destination === item.destination &&
@@ -113,8 +119,8 @@ async function uploadTask(context, file, task, lifetime) {
           return local.state;
         };
         let state = check();
-        if (Date.now() - fs.statSync(item.file).mtimeMs < 10000) throw new Error("Session is still active; resume after it becomes quiet.");
-        const snapshotItem = { ...item, stamp: stamp(item.file) };
+        if (Date.now() - activityMtime(item) < 10000) throw new Error("Session is still active; resume after it becomes quiet.");
+        const snapshotItem = { ...item, stamp: stamp(item) };
         const scan = await readSnapshot(snapshotItem, task.workspace, adapters[item.host].transcript);
         if (!scan) throw new Error("Session contains an off command.");
         const opened = await client.openSession({ id: item.session_id,
@@ -122,8 +128,10 @@ async function uploadTask(context, file, task, lifetime) {
           ...(state.writeMode ? { mode: state.writeMode } : {}) }, deadline(60000));
         if (opened.project_id !== item.project_id || opened.id !== item.session_id) throw new Error("Session destination changed.");
         let generation = item.privacyGen;
-        const bound = state.destination === item.destination &&
-          (state.boundProject?.id ?? state.project?.id ?? null) === item.project_id;
+        const diskState = applyConnectionScope(readStateDetail(item.dataDir, item.id).state, connectionKey(context.config)).state;
+        const bound = diskState.destination === item.destination &&
+          (diskState.boundProject?.id ?? diskState.project?.id ?? null) === item.project_id &&
+          (diskState.engineSessionId ?? sessionIdFor(item.id)) === item.session_id;
         if (!bound) {
           item.bindingGeneration = generation + 1; save();
           const saved = mutateState(item.dataDir, item.id, cur => {
@@ -169,12 +177,13 @@ async function uploadTask(context, file, task, lifetime) {
         const result = await adapters[item.host].syncHistory(writer, item.id,
           { cwd: item.cwd, transcript_path: item.file }, {
             config: active, debug: () => {}, snapshot: scan, messageIds: item.message_ids,
+            hermesAliases: item.hermesAliases,
             onPrepared(messages) {
               if (messages.some(m => hash(m) !== item.message_hashes[m.message_id])) throw new Error("Confirmed message content changed; preview this session again.");
             }, onSynced: n => { sent = n; },
           }, lifetime, generation, item.engineLastSeq);
         if (sent !== item.messages_total) throw new Error(result);
-        if (stamp(item.file) !== snapshotItem.stamp) throw new Error("Session became active; resume after it becomes quiet.");
+        if (stamp(item) !== snapshotItem.stamp) throw new Error("Session became active; resume after it becomes quiet.");
         check();
         const closed = await writer.add({ session_id: item.session_id, messages: [], end_of_session: true }, deadline(60000));
         await send("seal", { source_key: item.source_key, task_id: closed.task_id ?? null });
@@ -223,7 +232,7 @@ async function main() {
     host: { type: "string" }, workspace: { type: "string" }, days: { type: "string" },
     preview: { type: "string" }, choices: { type: "string" }, id: { type: "string" }, help: { type: "boolean" },
   } });
-  if (values.help) return { usage: "history.mjs preview|start|status|resume --host HOST; preview --workspace PATH --days N (1-7); start --preview ID --choices FILE; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all three history sources." };
+  if (values.help) return { usage: "history.mjs preview|start|status|resume --host HOST; preview --workspace PATH --days N (1-7); start --preview ID --choices FILE; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all eight history sources (SQLite and Zstandard logs)." };
   const context = taskContext(values.host);
   switch (positionals[0]) {
     case "preview": return preview(context, values.workspace ?? process.cwd(), Number(values.days));

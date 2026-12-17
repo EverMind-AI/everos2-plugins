@@ -37,7 +37,12 @@ class SessionControls:
             raise ControlBlockedError("EverOS: the host did not identify this session.")
         self.session_id = session_id
         self.connection = connection_key(config)
-        root = config.client_config.parent / "hermes-session-state"
+        base = (config.global_file or config.client_config).parent
+        root = base / "hermes-session-state"
+        # Migration must not reactivate a session the user already paused.
+        previous = base / "assistants" / "hermes" / "hermes-session-state"
+        if previous.exists():
+            root = previous
         self.path = root / (hashlib.sha256(session_id.encode()).hexdigest() + ".json")
 
     def default(self) -> dict[str, Any]:
@@ -105,7 +110,8 @@ class SessionControls:
     def _file_lock(self, suffix: str):
         import fcntl
 
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.path.parent.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.path.parent.mkdir(exist_ok=True, mode=0o700)
         fd = os.open(self.path.with_suffix(suffix), os.O_CREAT | os.O_RDWR, 0o600)
         try:
             deadline = time.monotonic() + 30
@@ -290,6 +296,7 @@ class GuardedClient:
                             current["sent"], current["pending"] = {}, {}
                             current.pop("aliases", None)
                             current.pop("history_reconciled", None)
+                            current["rebaseline"] = True
                         current["engine_id"] = opened_id
                         current["project_id"] = project
                         self._controls.save(current)

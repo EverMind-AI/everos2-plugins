@@ -1,5 +1,5 @@
 import { PROJECT_TOOLS, runWorkspaceTool } from "./workspace.js";
-import { onboarding } from "./connection.js";
+import { joinInstructions } from "./connection.js";
 import { includesCredential } from "./credentials.js";
 import { resolveAnchors } from "./anchors.js";
 import { isConnected, loadConfig } from "./config.js";
@@ -14,7 +14,7 @@ const MCP_CALL_TIMEOUT_MS = 30_000;
 
 function setupHint() {
   const config = loadConfig();
-  return isConnected(config) ? "" : ` ${onboarding(config)}`;
+  return isConnected(config) ? "" : ` ${joinInstructions(config)}`;
 }
 
 export const NATIVE_TOOLS = [
@@ -26,13 +26,13 @@ export const NATIVE_TOOLS = [
     name: "everos_join",
     label: "EverOS Join",
     description:
-      "Join with the full original Cloud team/project invitation URL or legacy invite code (evr-inv-...). For a new Cloud connection use code cloud. Show the private authorization link and matching number only to the user. " +
-      "The plugin saves credentials locally after verification. The secret key is never returned." +
+      "Join with a 26-character Cloud team code, the full original Cloud team/project invitation URL or legacy invite code (evr-inv-...). For a new Cloud connection use code cloud. Show the private authorization link and matching number only to the user. " +
+      "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, give one example and stop. Never start an import on join." +
       setupHint(),
     parameters: {
       type: "object",
       properties: {
-        code: { type: "string", description: "Full original Cloud invitation URL, cloud, invite code (evr-inv-...) or full invitation message." },
+        code: { type: "string", description: "Cloud team code, full original Cloud invitation URL, cloud, invite code (evr-inv-...) or full invitation message." },
         name: { type: "string", description: "Optional display name (defaults to git config user.name)." },
         email: { type: "string", description: "Optional email address (defaults to git config user.email)." },
       },

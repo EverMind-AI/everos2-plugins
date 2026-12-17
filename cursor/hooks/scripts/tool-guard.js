@@ -17,7 +17,12 @@ runHook("preToolUse", async (input, { config }) => {
   if (scope.deny) return scope;
   if (scope.updatedInput && input.hook_event_name === "beforeMCPExecution") {
     const { project_id, session, caller_session_id } = scope.updatedInput;
-    return { deny: `EverOS: retry with project_id=${project_id} and ${session ? "session" : "caller_session_id"}=${session ?? caller_session_id} for this conversation.` };
+    const sessionPart = session
+      ? ` and session=${session}`
+      : caller_session_id
+        ? ` and caller_session_id=${caller_session_id}`
+        : "";
+    return { deny: `EverOS: retry with project_id=${project_id}${sessionPart} for this conversation.` };
   }
   const updatedInput = scope.updatedInput ?? joinUpdatedInput(normalizeToolName(name), input.tool_input, input.explicit_cwd, PLUGIN_ROOT);
   return updatedInput ? { updatedInput } : undefined;

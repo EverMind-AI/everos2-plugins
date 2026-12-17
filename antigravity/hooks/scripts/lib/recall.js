@@ -298,7 +298,7 @@ export async function recall(input, { config, debug }) {
     debug("session state is unreadable; pausing search (run /everos:off or /everos:on to reset)");
     return undefined;
   }
-  if (!initialDetail.state.upload) {
+  if (!initialDetail.state.upload || config.needsApproval || config.profileError) {
     if (turnId) {
       const deniedRes = recordTurnAuth(config.dataDir, sessionId, turnId, {
         privacyGen: initialDetail.state.privacyGen ?? 0,

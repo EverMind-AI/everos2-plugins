@@ -141,9 +141,11 @@ before confirming. Existing bindings stay in place. A project invitation
 does not determine where other sessions go.
 
 The import-history skill uses a bundled Node.js script. All eight adapters
-can start the workflow. Local history can come from Claude Code, Codex and
-Antigravity. Use Node.js 24 or later for all formats. The selected sessions
-are uploaded in full, including earlier messages.
+can start the workflow. Local history can come from Claude Code, Codex,
+Antigravity, Pi, OpenCode, DSH, Hermes and Cursor CLI (Cursor IDE desktop
+`state.vscdb` and Cursor CLI tool results are not included). Use Node.js 24 or
+later for compressed Codex/DSH logs and SQLite indexes (Antigravity, OpenCode,
+Hermes). The selected sessions are uploaded in full, including earlier messages.
 
 Ask your agent for progress or open **Me → Sessions → Import history** in
 a compatible web or desktop app. Resume an interrupted upload on the
@@ -165,11 +167,19 @@ run appends missing messages without duplicating those already stored.
 Discovery uses the recorded working directory under the selected root.
 It reads Claude Code project logs under `CLAUDE_CONFIG_DIR` (default
 `~/.claude`), Codex rollouts including archived `.jsonl.zst` files under
-`CODEX_HOME` (default `~/.codex`), and Antigravity CLI workspace URIs
-from its local conversation index, including AMUX profiles. Only sessions
-with a local transcript and an identifiable workspace are eligible.
-Subagents are excluded. Use Node.js 24+ for all three hosts. With Node.js
-20, ordinary JSONL files work and unsupported formats produce a warning.
+`CODEX_HOME` (default `~/.codex`), Antigravity CLI workspace URIs from its
+local conversation index (including AMUX profiles), Pi session JSONL under
+`PI_CODING_AGENT_DIR` (default `~/.pi/agent`), OpenCode SQLite (`opencode.db`)
+under `XDG_DATA_HOME` (default `~/.local/share/opencode`), DSH plain and
+multi-frame `.jsonl.zstd` logs under `DSH_HOME` (default `~/.dsh`), Hermes
+SQLite (`state.db`) segments under `HERMES_HOME` (default `~/.hermes`), and
+Cursor CLI sessions (`meta.json` + `agent-transcripts/*.jsonl`) under
+`~/.cursor` (CLI only; Cursor IDE desktop `state.vscdb` and Cursor CLI tool
+results are not included). Only sessions with a local transcript and an
+identifiable workspace are eligible. Subagents are excluded. Use Node.js 24+
+for compressed Codex/DSH logs and SQLite indexes (Antigravity, OpenCode,
+Hermes). With Node.js 20, ordinary JSONL files work and unsupported formats
+produce a warning.
 
 ### Commands inside a session
 

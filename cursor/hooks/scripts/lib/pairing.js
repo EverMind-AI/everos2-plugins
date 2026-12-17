@@ -15,7 +15,7 @@ const claimPath = "/console/everos2/assistant-claims";
 const failure = message => ({ ok: false, message: "EverOS: " + message });
 const paused = "Existing credentials were kept. Use a separate profile or reconnect explicitly.";
 const fileFor = cfg => cfg.clientConfig + "." + AGENT_NAME + "." + hash(cfg.profile).slice(0, 12) + ".pair";
-const baseline = cfg => hash(JSON.stringify([cfg.clientConfig, cfg.profile, cfg.url, cfg.key]));
+const baseline = cfg => hash(JSON.stringify([cfg.clientConfig, cfg.profile, cfg.url, cfg.key, cfg.profileSnapshot]));
 const fixed = env => ["EVEROS_AUTH__CLIENT_CONFIG", "EVEROS_PROFILE", "EVEROS_KEY", "EVEROS_URL"].some(k => env[k]?.trim());
 
 function save(file, state) {
@@ -57,9 +57,14 @@ export function resumePairing(env = process.env) {
 // Only locally configured Cloud origins can start browser pairing. Old code-only
 // and self-hosted invitations continue down the original redemption path.
 export function cloudInvite(raw, config, env) {
-  const { web } = cloudSettings(config, env);
+  const { web, gateway } = cloudSettings(config, env);
   const text = String(raw ?? "").trim();
   if (text === "cloud") return "cloud";
+  if (/^[a-z2-7]{26}$/i.test(text)) {
+    // Preserve a legacy hexadecimal secret on a configured OSS connection.
+    if (/^[a-f2-7]+$/i.test(text) && config.url && normalizeUrl(config.url) !== gateway) return null;
+    return gateway && web ? text.toUpperCase() : false;
+  }
   const urls = text.match(/https?:\/\/[^\s<>"']+\/join\/[^\s<>"']+/gi) ?? [];
   if (!urls.length) return null;
   if (urls.length !== 1 || !web) return false;
@@ -100,7 +105,7 @@ export async function startPairing(code, config, env, fetchImpl, signal) {
       state.gateway !== gateway || state.web !== web) {
     state = { verifier: randomBytes(32).toString("hex"), context, gateway, web,
       baseline: baseline(config), until: Date.now() + 600000,
-      independent: loadConfig(env).clientConfig !== config.clientConfig };
+      independent: Boolean(config.independent) };
   }
   if (!running(state.pid)) launch(file, state, env);
   const challenge = hash(state.verifier);
@@ -146,9 +151,9 @@ async function watch() {
           fetchImpl: fetch, signal: AbortSignal.timeout(15000) });
         if (!valid || !mine()) break;
         if (!data.key_reused) {
-          const dest = switched ? loadConfig(process.env, { independent: true }) : cfg;
-          const profile = switched ? "cloud-" + data.space_id + "-" + randomBytes(4).toString("hex") : cfg.profile;
-          writeClientConfig(dest.clientConfig, { url: gateway, key, subject: data.subject_id, profile });
+          writeClientConfig(cfg.clientConfig, { url: gateway, key, subject: data.subject_id,
+            profile: cfg.profile, spaceId: data.space_id, assistant: AGENT_NAME,
+            independent: Boolean(switched || cfg.independent), expected: cfg.profileSnapshot, authorized: true, globalFile: cfg.globalFile });
         }
         break;
       }

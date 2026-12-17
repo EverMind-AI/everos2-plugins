@@ -95,47 +95,63 @@ runHook("Stop", async (input, ctx) => {
   const userPrompt = stateBefore.prompts[turnId];
   if (!userPrompt) debug(`no recorded prompt for ${turnId}; falling back to shape matching`);
 
-  const client = createClient(config);
-  const captureSignal = deadline(CAPTURE_DEADLINE_MS);
-  let sessionOpened = false;
-  let onlyMidTurnComps = false;
-
-  if (!hasTrustedFrontier(stateBefore, scan, transcriptPath)) {
-    const recheck = readStateDetail(config.dataDir, sessionId);
-    if (!recheck.ok || !recheck.state.upload || (recheck.state.privacyGen ?? 0) !== captureGen) {
-      debug("upload/privacy changed before verifying engine session; aborting capture");
-      return undefined;
-    }
-    const info = await ensureSessionDetail(client, {
-      hostSessionId: sessionId,
-      dataDir: config.dataDir,
-      cwd: input.cwd ?? process.cwd(),
-      memory: config.memory,
-      signal: captureSignal,
-      debug,
-    });
-    sessionOpened = true;
-    if (info.lastSeq > 0) {
-      onlyMidTurnComps = true;
-      mutateState(config.dataDir, sessionId, (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== captureGen || (cur.connKey && cur.connKey !== connKey)) {
-          return null;
-        }
-        const next = { ...cur, hasEngineTurns: true };
-        delete next.pendingCompactions;
-        return next;
-      });
-    }
+  const turnPreview = turnToTaggedMessages(scan, turnId, {
+    userId: config.subject ?? "user",
+    agentId: AGENT_NAME,
+    prompts: stateBefore.prompts,
+  });
+  if (!turnPreview.some((t) => !t.compactionId)) {
+    debug(`nothing to capture for ${turnId}`);
+    return undefined;
   }
 
-  const eligibleComps = compactionsForTurn(scan, turnId, stateBefore, transcriptPath, {
+  const client = createClient(config);
+  const captureSignal = deadline(CAPTURE_DEADLINE_MS);
+  let onlyMidTurnComps = false;
+  const trustedBeforeOpen = hasTrustedFrontier(stateBefore, scan, transcriptPath);
+
+  const recheckBeforeOpen = readStateDetail(config.dataDir, sessionId);
+  if (!recheckBeforeOpen.ok || !recheckBeforeOpen.state.upload || (recheckBeforeOpen.state.privacyGen ?? 0) !== captureGen) {
+    debug("upload/privacy changed before verifying engine session; aborting capture");
+    return undefined;
+  }
+
+  const info = await ensureSessionDetail(client, {
+    hostSessionId: sessionId,
+    dataDir: config.dataDir,
+    cwd: input.cwd ?? process.cwd(),
+    memory: config.memory,
+    signal: captureSignal,
+    debug,
+  });
+  const sessionOpened = true;
+  if (!trustedBeforeOpen && info.lastSeq > 0) {
+    onlyMidTurnComps = true;
+    mutateState(config.dataDir, sessionId, (cur) => {
+      if (!cur.upload || (cur.privacyGen ?? 0) !== captureGen || (cur.connKey && cur.connKey !== connKey)) {
+        return null;
+      }
+      const next = { ...cur, hasEngineTurns: true };
+      delete next.pendingCompactions;
+      return next;
+    });
+  }
+
+  const afterDetail = readStateDetail(config.dataDir, sessionId);
+  if (!afterDetail.ok || !afterDetail.state.upload || (afterDetail.state.privacyGen ?? 0) !== captureGen) {
+    debug("upload/privacy changed while opening engine session; aborting capture");
+    return undefined;
+  }
+  const stateAfter = afterDetail.state;
+
+  const eligibleComps = compactionsForTurn(scan, turnId, stateAfter, transcriptPath, {
     onlyMidTurn: onlyMidTurnComps,
   });
   const allowedCompIds = new Set(eligibleComps.map((c) => c.id));
   const tagged = turnToTaggedMessages(scan, turnId, {
     userId: config.subject ?? "user",
     agentId: AGENT_NAME,
-    prompts: stateBefore.prompts,
+    prompts: stateAfter.prompts,
     allowedCompactions: allowedCompIds,
   });
   const hasTurnMsg = tagged.some((t) => !t.compactionId);

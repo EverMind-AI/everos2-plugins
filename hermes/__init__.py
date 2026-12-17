@@ -45,7 +45,9 @@ from .client import (
     ClientConfig,
     Everos2Client,
     EverosError,
+    confirm_shared,
     includes_credential,
+    join_instructions,
     load_client_config,
     next_engine_session_id,
     onboarding,
@@ -126,7 +128,8 @@ _PROFILE_MAX_LINES = 8
 _BLOCK_MAX_CHARS = 8000
 _MAX_CONTENT_CHARS = 250_000  # safely below 1 MiB UTF-8 even for 4-byte chars
 _CONTROL_RE = re.compile(
-    r"^(?:[/$]everos:|/?everos\s+)(off|on|personal|status|sync|web)(?:\s|$)", re.I
+    r"^(?:[/$]everos:|/?everos\s+)(off|on|personal|status|sync|web|confirm)(?:\s|$)",
+    re.I,
 )
 
 
@@ -236,7 +239,10 @@ def _with_pictures(item):
     content = item.get("content")
     if not isinstance(content, str):
         return content
-    if item.get("type") == "collab.item" and (item.get("data") or {}).get("current") is False:
+    if (
+        item.get("type") == "collab.item"
+        and (item.get("data") or {}).get("current") is False
+    ):
         content = "[not current] " + content
     captions = [
         "[Picture] " + p["content"]
@@ -781,17 +787,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "everos_join",
         "description": (
-            "Use the full original Cloud team/project URL, or cloud to authorize this assistant. "
+            "Use a 26-character Cloud team code, the full Cloud team/project URL, or cloud to authorize this assistant. "
             "Keep the confirmation link private. Legacy invite code "
             "(evr-inv-...) or pasted invitation message, saving credentials locally so "
-            "EverOS memory activates immediately. The secret key is never returned."
+            "the connection can be reused. The secret key is never returned. "
+            "Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, give one example and stop. Never start an import on join."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": "Full Cloud invitation link, cloud, invite code (evr-inv-...) or full invitation message.",
+                    "description": "Cloud team code, original Cloud invitation link, cloud, invite code (evr-inv-...) or full invitation message.",
                 },
                 "name": {
                     "type": "string",
@@ -1120,9 +1127,13 @@ class EverosMemoryProvider(MemoryProvider):
         """Handle a host-dispatched user command; never exposed as a model tool."""
         if not session_id:
             return "EverOS: the host did not identify this session; no setting was changed."
+        if name == "confirm":
+            return confirm_shared(load_client_config(), raw_args)
         if name not in ("sync", "web") and raw_args.strip():
             return f"EverOS: /everos:{name} takes no arguments."
         cfg = load_client_config()
+        if name == "status" and (cfg.needs_approval or cfg.profile_error):
+            return onboarding(cfg)
         controls = self._controls(session_id, cfg)
         try:
             if name in {"off", "on"}:
@@ -1275,6 +1286,7 @@ class EverosMemoryProvider(MemoryProvider):
                 return "EverOS: sync cancelled because privacy settings changed; history may be partially uploaded."
             current.pop("resume_at", None)
             current.pop("await_next", None)
+            current.pop("rebaseline", None)
             controls.save(current)
         uploaded = sum(
             reconciled.get("aliases", {}).get(row["message_id"], row["message_id"])
@@ -1435,6 +1447,7 @@ class EverosMemoryProvider(MemoryProvider):
             attempt_num = int(m.group(1)) + 1
         else:
             attempt_num = 2
+        ever_rotated = False
         for _probe in range(16):
             if (
                 deadline_monotonic is not None
@@ -1484,6 +1497,7 @@ class EverosMemoryProvider(MemoryProvider):
                         esid = next_engine_session_id(base, attempt_num)
                         attempt_num += 1
                         rotated = True
+                        ever_rotated = True
                         break
                     raise
             if not rotated:
@@ -1503,6 +1517,8 @@ class EverosMemoryProvider(MemoryProvider):
                 self._engine_session_ids[host_session_id] = esid
                 self._opened_sessions.add(host_session_id)
                 self._project_by_session[host_session_id] = project_id
+                if ever_rotated:
+                    self._rebaseline_sessions.add(host_session_id)
         return esid, project_id
 
     def system_prompt_block(self) -> str:
@@ -1510,7 +1526,7 @@ class EverosMemoryProvider(MemoryProvider):
         if not cfg.connected:
             return (
                 "EverOS memory plugin is installed but not connected yet. "
-                + onboarding()
+                + join_instructions(cfg)
             )
         history_skill = Path(__file__).parent / "skills" / "import-history" / "SKILL.md"
         history_hint = (
@@ -1736,7 +1752,9 @@ class EverosMemoryProvider(MemoryProvider):
                 return
             prev_idx = self._synced_counts.get(sid, 0)
             prev_fps = self._synced_prefix_fps.get(sid)
-            rebaseline = sid in self._rebaseline_sessions
+            rebaseline = sid in self._rebaseline_sessions or (
+                prev_idx == 0 and bool(control_state.get("rebaseline"))
+            )
 
         new_synced_len: int | None = None
         slice_start_index = 0
@@ -1815,7 +1833,19 @@ class EverosMemoryProvider(MemoryProvider):
                 with self._lock:
                     if self._cfg_gen != gen:
                         return
+                    rotated_now = sid in self._rebaseline_sessions
                     cached = self._pending_batch.get(sid)
+                if rotated_now and isinstance(messages, list) and messages:
+                    last_start = _last_user_turn_start(messages)
+                    if last_start > slice_start_index:
+                        slice_start_index = last_start
+                        slice_msgs = messages[last_start:]
+                        slice_fps = _prefix_fingerprints(slice_msgs)
+                        cached = None
+                        with self._lock:
+                            if self._cfg_gen != gen:
+                                return
+                            self._pending_batch.pop(sid, None)
                 if (
                     cached is not None
                     and cached[0] == esid
@@ -1924,9 +1954,16 @@ class EverosMemoryProvider(MemoryProvider):
                             self._opened_sessions.discard(sid)
                             self._wrote_sessions.discard(sid)
                             self._pending_batch.pop(sid, None)
+                            self._rebaseline_sessions.add(sid)
                             self._engine_session_ids[sid] = next_engine_session_id(
                                 base, next_num
                             )
+                        if isinstance(messages, list) and messages:
+                            last_start = _last_user_turn_start(messages)
+                            if last_start > slice_start_index:
+                                slice_start_index = last_start
+                                slice_msgs = messages[last_start:]
+                                slice_fps = _prefix_fingerprints(slice_msgs)
                         continue
                     if (
                         err.status == 409
@@ -2195,10 +2232,11 @@ class EverosMemoryProvider(MemoryProvider):
             self._seal(sid, ending=True, drain=False)
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
-        if load_client_config().connected:
+        cfg = load_client_config()
+        if cfg.connected:
             return [*TOOL_SCHEMAS, *PROJECT_TOOLS]
         return [
-            {**tool, "description": tool["description"] + " " + onboarding()}
+            {**tool, "description": tool["description"] + " " + join_instructions(cfg)}
             if tool.get("name") == "everos_join"
             else tool
             for tool in TOOL_SCHEMAS
@@ -2339,7 +2377,9 @@ class EverosMemoryProvider(MemoryProvider):
                     {
                         "ok": True,
                         "connected": False,
-                        "message": f"Not connected yet (no profile in {cfg.client_config}). Call everos_join with your invite code.",
+                        "message": onboarding(cfg)
+                        if cfg.needs_approval or cfg.profile_error
+                        else f"Not connected yet (no profile in {cfg.client_config}). Call everos_join with your invite code.",
                     },
                     ensure_ascii=False,
                 )
@@ -2449,6 +2489,7 @@ def register(ctx: Any) -> None:
         "status": "Show this session's EverOS upload and destination settings.",
         "sync": "Explicitly upload the full local Hermes conversation history.",
         "web": "Open EverOS or confirm a browser sign-in with six digits.",
+        "confirm": "Confirm this assistant may use the shared default connection.",
     }
     for name, description in descriptions.items():
 

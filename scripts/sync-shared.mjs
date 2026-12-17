@@ -12,7 +12,7 @@ const lib = "hooks/scripts/lib";
 const local = new Set(["hook-io.js", "transcript.js", "native-memory.js", "history-ids.js"]);
 const common = [
   "activity.js", "agent-memory.js", "agent-query.js", "anchors.js", "command-input.js",
-  "commands.js", "compaction.js", "config.js", "consolidate.js", "credentials.js", "connection.js", "constants.js",
+  "commands.js", "compaction.js", "config.js", "profile-store.cjs", "consolidate.js", "credentials.js", "connection.js", "constants.js",
   "engine-status.js", "everos.js", "workspace.js", "project-init.js", "connectors.js", "join.js", "pairing.js", "notice.js", "progress.js", "project-tools.js", "query.js",
   "recall.js", "render.js", "session.js", "state-data.js", "state.js", "sync-history.js",
   "tokens.js", "web-login.js",

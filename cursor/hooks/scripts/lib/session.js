@@ -285,10 +285,14 @@ export async function writeTurn(
   if (!sessionOpened) {
     await ensureSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug });
   }
+  const rotated = engineSessionIdFor(dataDir, hostSessionId) !== sessionIdFor(hostSessionId);
+  const effectiveMessages = rotated
+    ? messages.map((m) => (m?.role === "compaction" && m.content ? { ...m, content: "" } : m))
+    : messages;
   const written = await addMessages(client, {
     hostSessionId,
     dataDir,
-    messages,
+    messages: effectiveMessages,
     signal,
     debug,
     expectedPrivacyGen,

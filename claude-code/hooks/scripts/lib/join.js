@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import fs from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { cloudSettings, onboarding, redemptionRoute, verifyConnection } from "./connection.js";
@@ -7,7 +8,8 @@ import { includesCredential } from "./credentials.js";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig, normalizeUrl, readJsonObject } from "./config.js";
+import store from "./profile-store.cjs";
+import { loadConfig, normalizeUrl } from "./config.js";
 
 const INVITE_PREFIX = "evr-inv-";
 const CODE_LOWER_RE = /evr-inv-[a-z2-7]+/g;
@@ -109,6 +111,7 @@ export function joinUpdatedInput(toolName, rawArgs, rawCwd, pluginRoot = null) {
   if (toolName !== "everos_join") return null;
   const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs : {};
   // These codes never require a Git identity. Avoid copying them into hook output.
+  if (/^(?:cloud|[a-z2-7]{26})$/i.test(String(args.code || "").trim()) || /\/join\//.test(args.code)) return null;
   const kind = decodeInvitePayload(extractInviteCode(args.code))?.k;
   if (kind === "device" || kind === "project") return null;
   if (typeof args.cwd === "string" && args.cwd.trim()) return null;
@@ -160,56 +163,37 @@ export function gitUserEmail(cwd, env = process.env) {
 }
 
 export function readProfiles(file) {
-  const existing = readJsonObject(file);
-  const hasFlat = Boolean(!existing.profiles && existing.url && existing.key);
-  const current = typeof existing.current === "string" && existing.current.trim()
-    ? existing.current.trim()
-    : (hasFlat ? "default" : null);
-  const profiles = existing.profiles && typeof existing.profiles === "object" && !Array.isArray(existing.profiles)
-    ? { ...existing.profiles }
-    : (hasFlat ? { default: { url: existing.url, key: existing.key, subject: existing.subject ?? null } } : {});
-  return { current, profiles };
+  const data = store.load(file);
+  return { current: data.default, profiles: data.profiles };
 }
 
-/**
- * Persist `{url, key, subject}` into the multi-profile client.json (owner-only 0600),
- * preserving other saved profiles. When `EVEROS_PROFILE` targets a non-current profile
- * and another `current` profile already exists, keeps `current` unchanged for other sessions.
- */
-export function writeClientConfig(file, { url, key, subject, profile, env = process.env }) {
-  const { current: prevCurrent, profiles } = readProfiles(file);
-  const envProfile = typeof env.EVEROS_PROFILE === "string" && env.EVEROS_PROFILE.trim() ? env.EVEROS_PROFILE.trim() : null;
-  const name = profile || envProfile || prevCurrent || "default";
-  const entry = { url, key, subject: subject ?? null };
-  profiles[name] = entry;
-  const keepCurrent = Boolean(envProfile && prevCurrent && envProfile !== prevCurrent && profiles[prevCurrent]);
-  const activeName = keepCurrent ? prevCurrent : name;
-  const activeEntry = profiles[activeName];
-  const payload = `${JSON.stringify({ current: activeName, profiles, ...activeEntry }, null, 2)}\n`;
-  const dir = path.dirname(file);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  try {
-    fs.chmodSync(dir, 0o700);
-  } catch {
-    // Windows filesystems or restricted parent dirs do not support POSIX chmod bits.
-  }
-  const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
-  try {
-    fs.writeFileSync(tmp, payload, { mode: 0o600 });
+export const writeClientConfig = store.write;
+
+// A local receipt can identify the same one-time code, never authorize a key.
+function deviceReceipt(key, code) {
+  return createHmac("sha256", key).update(code).digest("hex");
+}
+
+const pendingApproval = "EverOS: waiting for admin approval. Your existing request is still pending. This code was not redeemed.";
+
+async function checkOssIdentity(config, target, fetchImpl, signal) {
+  let subject = config.subject;
+  // Flat client.json files and environment keys may not carry a subject.
+  if (!subject) {
     try {
-      fs.chmodSync(tmp, 0o600);
+      const response = await fetchImpl(target + "/api/v3/me", {
+        headers: { authorization: "Bearer " + config.key }, redirect: "error", signal,
+      });
+      const body = await response.json();
+      if (response.status === 403 && body?.error?.code === "pending_approval") return pendingApproval;
+      if (response.ok) subject = body?.data?.subject?.id;
     } catch {
-      // Windows filesystems do not support POSIX chmod bits.
+      // An unavailable identity check cannot authorize a switch.
     }
-    fs.renameSync(tmp, file);
-  } catch (error) {
-    try {
-      fs.unlinkSync(tmp);
-    } catch {
-      // ignore cleanup error
-    }
-    throw error;
   }
+  if (!subject) return "EverOS: unable to verify your current identity. Nothing was redeemed. Check the connection and retry.";
+  if (subject === "default") return "EverOS: this invitation may change your OSS identity. Nothing was redeemed. Keep this connection or explicitly choose an independent connection (--independent).";
+  return null;
 }
 
 /**
@@ -230,7 +214,9 @@ export async function redeemInvite({
   env = process.env,
   fetchImpl = globalThis.fetch,
   signal = AbortSignal.timeout(JOIN_TIMEOUT_MS),
+  activation = "EverOS will remember new work starting with your next message.",
 }) {
+  if (config.needsApproval || config.profileError) return { ok: false, message: onboarding(config, env) };
   let invitation;
   try { invitation = cloudInvite(rawCode, config, env); } catch { invitation = false; }
   if (invitation === false || (invitation && url && normalizeUrl(url) !== cloudSettings(config, env).gateway)) {
@@ -276,6 +262,18 @@ export async function redeemInvite({
   const route = redemptionRoute(targetUrl, gateway, device);
   if (!route) return { ok: false, message: "EverOS: check your local Cloud settings before connecting." };
   const cloud = targetUrl === gateway;
+  if (!cloud && !device && config.key && normalizeUrl(config.url) === targetUrl) {
+    const problem = await checkOssIdentity(config, targetUrl, fetchImpl, signal);
+    if (problem) return { ok: false, message: problem };
+  }
+  const savedDevice = cloud && device && config.key && config.key === savedProfile?.key && savedUrl === targetUrl;
+  if (savedDevice && savedProfile.device_receipt === deviceReceipt(config.key, code)) {
+    const data = { subject_id: config.subject, space_id: config.spaceId, kind: "device", status: "joined", key_reused: true };
+    const valid = await verifyConnection({ target: targetUrl, data, device, cloud, key: config.key, fetchImpl, signal });
+    return valid
+      ? { ok: true, data, message: "EverOS: already connected. Verified and reused your existing credentials." }
+      : { ok: false, message: "EverOS: could not verify the saved connection. No credentials were changed." };
+  }
   const body = { code };
   if (!cloud || device) body.device_name = deviceName();
   if (!cloud && !device) {
@@ -332,6 +330,12 @@ export async function redeemInvite({
   }
   const payload = await res.json().catch(() => null);
   if (!res.ok) {
+    if (sentAuth && cloud && device && payload?.error?.code === "code_invalid") {
+      return { ok: false, message: "EverOS: this code is no longer valid. Your saved connection was not changed." };
+    }
+    if (res.status === 403 && sentAuth && payload?.error?.code === "pending_approval") {
+      return { ok: false, message: pendingApproval };
+    }
     if (invitation && sentAuth && payload?.error?.code === "target_mismatch") {
       return startPairing(invitation, config, env, fetchImpl, signal);
     }
@@ -356,55 +360,66 @@ export async function redeemInvite({
       return { ok: false, message: "EverOS: could not verify the subject or space. Credentials were not saved." };
     }
   }
-  if (!data.key_reused && data.key) {
+  // A new code may authorize a key we already hold. Refresh only the exact
+  // saved profile, never migrate a legacy file or persist an environment key.
+  const refresh = data.key_reused && savedDevice && config.clientConfig === config.globalFile &&
+    !env.EVEROS_KEY?.trim() && savedProfile.url === targetUrl &&
+    (!savedProfile.subject || savedProfile.subject === data.subject_id) &&
+    (!savedProfile.space_id || savedProfile.space_id === data.space_id);
+  if ((!data.key_reused && data.key) || refresh) {
+    const key = refresh ? config.key : data.key;
     try {
       writeClientConfig(config.clientConfig, {
         url: targetUrl,
-        key: data.key,
+        key,
         subject: data.subject_id ?? null,
-        profile: config.profile,
+        profile: config.profile, spaceId: data.space_id,
+        deviceReceipt: cloud && device ? deviceReceipt(key, code) : undefined,
+        assistant: config.assistant, independent: config.independent,
+        expected: config.profileSnapshot, authorized: true, globalFile: config.globalFile,
         env,
       });
     } catch (error) {
       return {
         ok: false,
-        message: `EverOS: code redeemed, but could not write ${config.clientConfig}: ${error.message}. Credentials were not saved — fix directory permissions, generate a fresh code, and retry.`,
+        message: `EverOS: code redeemed, but could not write ${config.globalFile ?? config.clientConfig}: ${error.message}. Credentials were not saved — fix directory permissions, generate a fresh code, and retry.`,
       };
     }
   }
   const envOverrideNote = (env.EVEROS_URL || env.EVEROS_KEY)
     ? " Note: EVEROS_URL/EVEROS_KEY in your environment overrides client.json until unset."
     : "";
-  const who = data.subject_id || "member";
+  const displayLabel = id => id && !/^[0-9a-f-]{24,}$/i.test(id) ? id : "";
+  const who = displayLabel(data.subject_id);
+  const account = who ? " as " + who : "";
   const isDevice = data.kind === "device";
   const hasProject = Boolean(data.project_id);
-  const project = data.project_id || "";
+  const project = displayLabel(data.project_id);
+  const where = project ? "project " + project : "the project";
   if (data.status === "pending_approval") {
-    const pendingDetail = hasProject
-      ? (data.key_reused
-        ? `Your existing credentials stay active; project ${project} will appear once approved.`
-        : `Your credentials were saved locally to ${config.clientConfig}, and memory/workspace access stays inactive until an admin approves your request for project ${project}.`)
-      : (data.key_reused
-        ? "Your existing credentials stay active; workspace access will update once a team admin approves."
-        : `Your credentials were saved locally to ${config.clientConfig}, and memory/workspace access stays inactive until a team admin approves your request.`);
+    const pendingDetail = data.key_reused
+      ? "Your current connection still works."
+      : "Memory stays off until an admin approves your request.";
     return {
       ok: true,
       data: { subject_id: data.subject_id, project_id: data.project_id, status: data.status, key_reused: Boolean(data.key_reused), kind: data.kind ?? "team_link" },
-      message: `EverOS: invite redeemed for ${targetUrl} as ${who}. Waiting for admin approval. ${pendingDetail}${envOverrideNote}`,
+      message: `EverOS: request sent${hasProject ? " for " + where : ""}. Waiting for admin approval. ${pendingDetail}${envOverrideNote}`,
     };
   }
-  const savedNote = data.key_reused ? "Your existing credentials were reused" : `Credentials saved to ${config.clientConfig}`;
+  const savedNote = data.key_reused ? " Your existing credentials were reused." : "";
   const headline = isDevice
     ? (data.key_reused
-      ? `EverOS: already connected to ${targetUrl} as ${who}.`
-      : `EverOS: connected to ${targetUrl} as ${who}.`)
+      ? `EverOS: already connected to ${targetUrl}${account}.`
+      : `EverOS: connected to ${targetUrl}${account}.`)
     : hasProject
-      ? `EverOS: joined project ${project} as ${data.access ?? "member"} (${who}) on ${targetUrl}.`
-      : `EverOS: joined workspace on ${targetUrl} as ${who}.`;
+      ? `EverOS: joined ${where}${account} (${data.access ?? "member"}).`
+      : "EverOS: joined the workspace.";
   return {
     ok: true,
     data: { subject_id: data.subject_id, project_id: data.project_id, status: data.status, access: data.access, key_reused: Boolean(data.key_reused), kind: data.kind ?? (isDevice ? "device" : "named") },
-    message: `${headline} ${savedNote}; memory is active from your next message.${envOverrideNote} You can ask later to import this workspace's recent session history (up to 7 days). No reply is required now. Preview each session's actual destination before importing; the invitation project is not the default. Use the import-history skill.`,
+    message: `${headline}${savedNote} ${activation}${envOverrideNote}` +
+      '\n\nTo pick up earlier work, ask “Preview this workspace’s last 5 days of sessions in EverOS.” ' +
+      'Choose up to 7 days. You can review where each session goes. No history is uploaded until you confirm.',
   };
 }
 

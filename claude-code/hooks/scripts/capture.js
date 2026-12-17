@@ -17,6 +17,7 @@ import {
   ensureConnectionScope,
   mutateState,
   readStateDetail,
+  sessionIdFor,
   updateState,
 } from "./lib/state.js";
 import {
@@ -99,44 +100,63 @@ runHook("Stop", async (input, ctx) => {
     return undefined;
   }
 
-  const client = createClient(config);
-  const captureSignal = deadline(CAPTURE_DEADLINE_MS);
-  let sessionOpened = false;
-  let onlyMidTurnComps = false;
-
-  // When local state has no trusted frontier (e.g. plugin upgrade or new
-  // machine resuming an existing engine session), verify the engine session
-  // first so historical compactions from before this turn are NEVER appended to
-  // the tail of an existing engine timeline.
-  if (!hasTrustedFrontier(stateBefore, scan, transcriptPath)) {
-    const recheck = readStateDetail(config.dataDir, sessionId);
-    if (!recheck.ok || !recheck.state.upload || (recheck.state.privacyGen ?? 0) !== captureGen) {
-      debug("upload/privacy changed before verifying engine session; aborting capture");
-      return undefined;
-    }
-    const info = await ensureSessionDetail(client, {
-      hostSessionId: sessionId,
-      dataDir: config.dataDir,
-      cwd: input.cwd ?? process.cwd(),
-      memory: config.memory,
-      signal: captureSignal,
-      debug,
-    });
-    sessionOpened = true;
-    if (info.lastSeq > 0) {
-      onlyMidTurnComps = true;
-      mutateState(config.dataDir, sessionId, (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== captureGen || (cur.connKey && cur.connKey !== connKey)) {
-          return null;
-        }
-        const next = { ...cur, hasEngineTurns: true };
-        delete next.pendingCompactions;
-        return next;
-      });
-    }
+  // Confirm this turn actually emits messages (not omitted as a cleanup/setup/command turn)
+  // before contacting the engine.
+  const turnPreview = turnToTaggedMessages(scan, promptId, {
+    userId: config.subject ?? "user",
+    agentId: AGENT_NAME,
+  });
+  if (!turnPreview.some((t) => !t.compactionId)) {
+    debug(`nothing to capture for ${promptId}`);
+    return undefined;
   }
 
-  const eligibleComps = compactionsForTurn(scan, promptId, stateBefore, transcriptPath, {
+  const client = createClient(config);
+  const captureSignal = deadline(CAPTURE_DEADLINE_MS);
+  let onlyMidTurnComps = false;
+  const trustedBeforeOpen = hasTrustedFrontier(stateBefore, scan, transcriptPath);
+
+  const recheckBeforeOpen = readStateDetail(config.dataDir, sessionId);
+  if (!recheckBeforeOpen.ok || !recheckBeforeOpen.state.upload || (recheckBeforeOpen.state.privacyGen ?? 0) !== captureGen) {
+    debug("upload/privacy changed before verifying engine session; aborting capture");
+    return undefined;
+  }
+
+  // Always open/verify the engine session BEFORE building compaction summaries:
+  // (1) when local state lacks a trusted frontier and `last_seq > 0`, historical
+  //     compactions from earlier turns are skipped (`onlyMidTurnComps`);
+  // (2) when the engine purged the previous session (`410 Gone` -> rotated `-r2+`),
+  //     pre-410 compaction summaries are redacted (`emptyCompactionSummary: true`).
+  const info = await ensureSessionDetail(client, {
+    hostSessionId: sessionId,
+    dataDir: config.dataDir,
+    cwd: input.cwd ?? process.cwd(),
+    memory: config.memory,
+    signal: captureSignal,
+    debug,
+  });
+  const sessionOpened = true;
+  if (!trustedBeforeOpen && info.lastSeq > 0) {
+    onlyMidTurnComps = true;
+    mutateState(config.dataDir, sessionId, (cur) => {
+      if (!cur.upload || (cur.privacyGen ?? 0) !== captureGen || (cur.connKey && cur.connKey !== connKey)) {
+        return null;
+      }
+      const next = { ...cur, hasEngineTurns: true };
+      delete next.pendingCompactions;
+      return next;
+    });
+  }
+
+  const afterDetail = readStateDetail(config.dataDir, sessionId);
+  if (!afterDetail.ok || !afterDetail.state.upload || (afterDetail.state.privacyGen ?? 0) !== captureGen) {
+    debug("upload/privacy changed while opening engine session; aborting capture");
+    return undefined;
+  }
+  const stateAfter = afterDetail.state;
+  const rotated = info.id !== sessionIdFor(sessionId);
+
+  const eligibleComps = compactionsForTurn(scan, promptId, stateAfter, transcriptPath, {
     onlyMidTurn: onlyMidTurnComps,
   });
   const allowedCompIds = new Set(eligibleComps.map((c) => c.id));
@@ -144,7 +164,7 @@ runHook("Stop", async (input, ctx) => {
     userId: config.subject ?? "user",
     agentId: AGENT_NAME,
     allowedCompactions: allowedCompIds,
-    emptyCompactionSummary: Boolean(stateBefore.hadOffGap),
+    emptyCompactionSummary: Boolean(stateAfter.hadOffGap || rotated),
   });
   const hasTurnMsg = tagged.some((t) => !t.compactionId);
   if (!hasTurnMsg) {

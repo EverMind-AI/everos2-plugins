@@ -12,6 +12,7 @@ import { createClient, deadline } from "../../claude-code/hooks/scripts/lib/ever
 import { connectionKey, sessionIdFor } from "../../claude-code/hooks/scripts/lib/state.js";
 import { normalizeRemote } from "../../claude-code/hooks/scripts/lib/anchors.js";
 import { syncCompactionPolicy } from "../../claude-code/hooks/scripts/lib/compaction.js";
+import { ensureMessageId } from "../../claude-code/hooks/scripts/lib/sync-history.js";
 import { parseCommand } from "../../claude-code/hooks/scripts/lib/command-input.js";
 
 export const hash = value => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
@@ -62,6 +63,11 @@ export function manifestPath(context, kind, id) {
 }
 
 function spelling(kind, value) {
+  // macOS resolves /tmp and /var to /private. Match these two system aliases
+  // without following arbitrary server-provided paths on the user's machine.
+  if (process.platform === "darwin" && kind === "path" && /^\/(tmp|var)\//.test(value)) {
+    return "path=/private" + value;
+  }
   return kind === "git_remote" ? `git_remote=${normalizeRemote(value)}` : `${kind}=${value}`;
 }
 
@@ -135,13 +141,15 @@ export async function destination(client, item, state, me, projects) {
   };
 }
 
-export function snapshotMessages(item, scan, state, config, engineLastSeq) {
+export function snapshotMessages(item, scan, state, config, engineLastSeq, engineSessionId, hermesAliases) {
   const tagged = adapters[item.host].transcript.scanToTaggedMessages(scan, {
     userId: config.subject ?? "user", agentId: item.host, prompts: state.prompts,
+    engineSessionId: engineSessionId ?? state.engineSessionId ?? sessionIdFor(item.id),
+    hermesAliases,
     includeCompactions: "all", emptyCompactionSummary: false,
   }).filter(t => t.message.role !== "user" || parseCommand(t.message.content) === null);
   const allowed = syncCompactionPolicy(scan, state, { engineLastSeq, transcriptPath: item.file });
-  return tagged.filter(t => !t.compactionId || allowed.has(t.compactionId)).map(t => t.message);
+  return tagged.filter(t => !t.compactionId || allowed.has(t.compactionId)).map(t => ensureMessageId(t.message));
 }
 
 export async function preview(context, workspacePath, days) {
@@ -169,10 +177,12 @@ export async function preview(context, workspacePath, days) {
       const target = await destination(client, item, local.state, me, projects);
       const scan = await readSnapshot(item, workspace, adapters[item.host].transcript);
       if (!scan) throw new Error("Session contains an off command.");
-      const messages = snapshotMessages(item, scan, local.state, context.config, target.engineLastSeq);
+      const messages = snapshotMessages(item, scan, local.state, context.config, target.engineLastSeq, target.session_id, local.hermesAliases);
       if (!messages.length) throw new Error("No conversational messages to import.");
       Object.assign(entry, target, {
         dataDir: local.dataDir, privacyGen: local.state.privacyGen ?? 0,
+        ...(local.hermesControlStamp !== undefined ? { hermesControlStamp: local.hermesControlStamp } : {}),
+        ...(local.hermesAliases ? { hermesAliases: local.hermesAliases } : {}),
         message_ids: messages.map(m => m.message_id),
         message_hashes: Object.fromEntries(messages.map(m => [m.message_id, hash(m)])),
         messages_total: messages.length,
@@ -189,7 +199,9 @@ export async function preview(context, workspacePath, days) {
     preview_id: id, workspace: value.workspace_name, days, scanned_at: value.scanned_at,
     note: "Whole sessions as of this preview are selected by last activity; older messages can be included.",
     sessions: entries.map(e => ({ source_key: e.source_key, host: e.host, source_session_id: e.id,
+      last_active_at: Number.isFinite(e.time) && Math.abs(e.time) <= 8.64e15 ? new Date(e.time).toISOString() : null,
       destination: e.destination ?? "blocked", project_id: e.project_id ?? null, reason: e.reason,
+      project_name: e.project_id ? safeLabel(projects.find(p => p.id === e.project_id)?.name || e.project_id) : null,
       candidates: e.candidates, evidence: e.evidence, messages_total: e.messages_total ?? 0, blocked: e.blocked })),
     warnings: found.warnings,
   };

@@ -10,12 +10,13 @@ import { loadConfig, localState, transfer, verifyDestination } from "./transfer.
 
 const help = `Usage: everos sync [WORKSPACE] [options]
 
-List local Claude Code, Codex and Antigravity sessions, select by number or
-range, then confirm. Only your personal space receives history. Use Node.js
-24+ for compressed Codex logs and the Antigravity workspace index.
+List local Claude Code, Codex, Antigravity, Pi, OpenCode, DSH, Hermes and
+Cursor CLI sessions, select by number or range, then confirm. Only your
+personal space receives history. Use Node.js 24+ for compressed Codex/DSH logs
+and SQLite indexes (Antigravity, OpenCode, Hermes).
 
   --workspace PATH  Directory including subdirectories (default: current directory)
-  --host NAME       claude-code, codex or antigravity (repeatable)
+  --host NAME       claude-code, codex, antigravity, pi, opencode, dsh, hermes or cursor (repeatable)
   --list            Local inventory only. No connection or state changes.
   --all             Select every eligible session in this workspace
   --session ID      Select an ID or unique prefix (repeatable, optional host: prefix)
@@ -62,7 +63,8 @@ function display(items, workspace) {
     const date = new Date(item.time).toISOString().slice(0, 16).replace("T", " ");
     const status = item.blocked ? " [skip: " + item.blocked + "]" : "";
     const location = printable(path.relative(workspace, item.cwd) || ".");
-    const size = Math.ceil(item.size / 1024) + (item.file.endsWith(".zst") ? "KiB.zst" : "KiB");
+    const suffix = item.file.endsWith(".zstd") ? "KiB.zstd" : item.file.endsWith(".zst") ? "KiB.zst" : "KiB";
+    const size = Math.ceil(item.size / 1024) + suffix;
     console.log(String(item.number).padStart(4), date, item.key, size, location + label(item) + status);
   }
 }

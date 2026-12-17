@@ -16,7 +16,7 @@ import {
   stripInjectedEverosContext,
   toEverosTurnMessages,
 } from "./generic-turn.js";
-import { hasMemoryCleanupCall, omitMemoryCleanupTurns } from "./credentials.js";
+import { hasMemoryCleanupCall } from "./credentials.js";
 import { AGENT_NAME } from "./constants.js";
 import { connectionKey, mutateState, readStateDetail } from "./state.js";
 
@@ -255,33 +255,71 @@ export function scanToTaggedMessages(
   scan,
   { userId = "user", agentId = AGENT_NAME, includeCompactions = "all", emptyCompactionSummary = false } = {},
 ) {
-  const out = [];
+  const staged = [];
   const knownByTurn = new Map();
+  const turnFirstIndex = new Map();
   const cleanupTurns = new Set();
   const turnKey = scan?.turnKey ?? "history";
+  let anonTurnId = null;
+  let anonSeq = 0;
+
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
-      if (shouldIncludeCompaction(event.compaction, includeCompactions)) {
+      staged.push({ kind: "compaction", compaction: event.compaction });
+      continue;
+    }
+    if (event.turnId) anonTurnId = null;
+    const tid = event.turnId ?? "__none__";
+    if (!knownByTurn.has(tid)) knownByTurn.set(tid, new Set());
+    const rows = convertSegmentRows(event, { userId, agentId, turnKey, knownToolCalls: knownByTurn.get(tid) });
+    if (event.turnId && !turnFirstIndex.has(event.turnId)) {
+      turnFirstIndex.set(event.turnId, scan?.turnStart?.get(event.turnId) ?? event.startIndex);
+    }
+    for (const row of rows) {
+      let logicalTurnId;
+      if (event.turnId) {
+        logicalTurnId = event.turnId;
+      } else {
+        if (row.message.role === "user" || !anonTurnId) {
+          anonSeq += 1;
+          anonTurnId = `\0anon:${anonSeq}`;
+        }
+        logicalTurnId = anonTurnId;
+      }
+      const prevFirst = turnFirstIndex.get(logicalTurnId);
+      if (prevFirst === undefined || row.entryIndex < prevFirst) {
+        turnFirstIndex.set(logicalTurnId, row.entryIndex);
+      }
+      if (hasMemoryCleanupCall(row.message)) cleanupTurns.add(logicalTurnId);
+      staged.push({ kind: "message", row, logicalTurnId });
+    }
+  }
+
+  let firstCleanupStart = Infinity;
+  for (const tid of cleanupTurns) {
+    firstCleanupStart = Math.min(firstCleanupStart, turnFirstIndex.get(tid) ?? Infinity);
+  }
+
+  const out = [];
+  for (const item of staged) {
+    if (item.kind === "compaction") {
+      if (shouldIncludeCompaction(item.compaction, includeCompactions)) {
         out.push({
-          message: compactionMessage(event.compaction, { empty: emptyCompactionSummary }),
-          entryIndex: event.compaction.entryIndex,
+          message: compactionMessage(item.compaction, {
+            empty: emptyCompactionSummary || item.compaction.entryIndex >= firstCleanupStart,
+          }),
+          entryIndex: item.compaction.entryIndex,
           turnId: null,
-          compactionId: event.compaction.id,
+          compactionId: item.compaction.id,
         });
       }
       continue;
     }
-    const tid = event.turnId ?? "__none__";
-    if (!knownByTurn.has(tid)) knownByTurn.set(tid, new Set());
-    const rows = convertSegmentRows(event, { userId, agentId, turnKey, knownToolCalls: knownByTurn.get(tid) });
-    if (event.turnId) {
-      if (rows.some((r) => hasMemoryCleanupCall(r.message))) cleanupTurns.add(event.turnId);
-      out.push(...rows);
-    } else {
-      out.push(...omitMemoryCleanupTurns(rows, (r) => r.message));
+    if (!cleanupTurns.has(item.logicalTurnId)) {
+      out.push(item.row);
     }
   }
-  return cleanupTurns.size ? out.filter((item) => !item.turnId || !cleanupTurns.has(item.turnId)) : out;
+  return out;
 }
 
 /**
@@ -293,34 +331,95 @@ export function turnToTaggedMessages(
   turnId,
   { userId = "user", agentId = AGENT_NAME, allowedCompactions = new Set(), emptyCompactionSummary = false } = {},
 ) {
-  const out = [];
-  const turnEnd = turnId ? scan?.turnEnd?.get(turnId) : undefined;
+  if (!turnId) {
+    return scanToTaggedMessages(scan, {
+      userId,
+      agentId,
+      includeCompactions: allowedCompactions,
+      emptyCompactionSummary,
+    });
+  }
+  const staged = [];
+  const turnEnd = scan?.turnEnd?.get(turnId);
   const upper = turnEnd === undefined ? Infinity : turnEnd;
   const knownToolCalls = new Set();
+  const priorKnownByTurn = new Map();
   const turnKey = scan?.turnKey ?? "history";
+  const checkCleanupBefore = Boolean(allowedCompactions?.size && !emptyCompactionSummary);
+  const turnFirstIndex = new Map();
+  const cleanupTurns = new Set();
+  let anonTurnId = null;
+  let anonSeq = 0;
   let isCleanup = false;
+
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
       if (event.compaction.entryIndex <= upper && allowedCompactions.has(event.compaction.id)) {
-        out.push({
-          message: compactionMessage(event.compaction, { empty: emptyCompactionSummary }),
-          entryIndex: event.compaction.entryIndex,
-          turnId: null,
-          compactionId: event.compaction.id,
-        });
+        staged.push({ kind: "compaction", compaction: event.compaction });
       }
       continue;
     }
-    if (turnId && event.turnId !== turnId) continue;
+    if (event.turnId) anonTurnId = null;
+    if (event.turnId !== turnId) {
+      if (checkCleanupBefore && event.startIndex <= upper) {
+        const tid = event.turnId ?? "__none__";
+        if (!priorKnownByTurn.has(tid)) priorKnownByTurn.set(tid, new Set());
+        const prior = convertSegmentRows(event, { userId, agentId, turnKey, knownToolCalls: priorKnownByTurn.get(tid) });
+        if (event.turnId && !turnFirstIndex.has(event.turnId)) {
+          turnFirstIndex.set(event.turnId, scan?.turnStart?.get(event.turnId) ?? event.startIndex);
+        }
+        for (const row of prior) {
+          let logicalTurnId;
+          if (event.turnId) {
+            logicalTurnId = event.turnId;
+          } else {
+            if (row.message.role === "user" || !anonTurnId) {
+              anonSeq += 1;
+              anonTurnId = `\0anon:${anonSeq}`;
+            }
+            logicalTurnId = anonTurnId;
+          }
+          const prevFirst = turnFirstIndex.get(logicalTurnId);
+          if (prevFirst === undefined || row.entryIndex < prevFirst) {
+            turnFirstIndex.set(logicalTurnId, row.entryIndex);
+          }
+          if (hasMemoryCleanupCall(row.message)) cleanupTurns.add(logicalTurnId);
+        }
+      }
+      continue;
+    }
     const rows = convertSegmentRows(event, { userId, agentId, turnKey, knownToolCalls });
-    if (turnId) {
-      if (rows.some((r) => hasMemoryCleanupCall(r.message))) isCleanup = true;
-      out.push(...rows);
-    } else {
-      out.push(...omitMemoryCleanupTurns(rows, (r) => r.message));
+    if (!turnFirstIndex.has(turnId)) {
+      turnFirstIndex.set(turnId, scan?.turnStart?.get(turnId) ?? event.startIndex);
+    }
+    if (rows.some((r) => hasMemoryCleanupCall(r.message))) {
+      isCleanup = true;
+      cleanupTurns.add(turnId);
+    }
+    for (const row of rows) {
+      staged.push({ kind: "message", row });
     }
   }
-  return isCleanup ? [] : out;
+  if (isCleanup) return [];
+
+  let firstCleanupStart = Infinity;
+  for (const tid of cleanupTurns) {
+    firstCleanupStart = Math.min(firstCleanupStart, turnFirstIndex.get(tid) ?? Infinity);
+  }
+
+  return staged.map((item) => {
+    if (item.kind === "compaction") {
+      return {
+        message: compactionMessage(item.compaction, {
+          empty: emptyCompactionSummary || item.compaction.entryIndex >= firstCleanupStart,
+        }),
+        entryIndex: item.compaction.entryIndex,
+        turnId: null,
+        compactionId: item.compaction.id,
+      };
+    }
+    return item.row;
+  });
 }
 
 /**

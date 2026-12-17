@@ -1,3 +1,4 @@
+import store from "./profile-store.cjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -91,40 +92,9 @@ function pickChoice(raw, allowed, fallback) {
 }
 
 /**
- * One profile of the client configuration: `EVEROS_PROFILE`, else the file's
- * `current`, else "default". The file is `{"current", "profiles": {name: {"url",
- * "key", "subject"}}}`; the earlier flat form `{"url", "key", "subject"}` is the
- * one profile "default". A profile asked for and not there is nothing.
- */
-function pickProfile(saved, wanted) {
-  const profiles = saved.profiles;
-  const name = wanted ?? nonBlank(saved.current) ?? "default";
-  if (profiles && typeof profiles === "object" && !Array.isArray(profiles)) {
-    const entry = profiles[name];
-    return { name, entry: entry && typeof entry === "object" && !Array.isArray(entry) ? entry : {} };
-  }
-  return { name, entry: name === "default" ? saved : {} };
-}
-
-// An existing shared installation stays shared until a person explicitly opts
-// in. Never shadow an explicit profile, key or location with an assistant file.
-function resolveClientFile(env, home, independent, assistant) {
-  const pinned = nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG);
-  const legacy = expandHome(pinned ?? DEFAULT_CLIENT_CONFIG, home);
-  if (pinned || nonBlank(env.EVEROS_PROFILE) || nonBlank(env.EVEROS_KEY) || nonBlank(env.EVEROS_URL)) {
-    if (independent) throw new Error("Unset the explicit EverOS profile, config, URL and key before connecting independently.");
-    return legacy;
-  }
-  const local = path.join(path.dirname(legacy), "assistants", assistant, "client.json");
-  if (independent || fs.existsSync(local)) return local;
-  const shared = readJsonObject(legacy);
-  return shared.key || shared.url || Object.keys(shared.profiles ?? {}).length ? legacy : local;
-}
-
-/**
  * Where the engine is, which key to show, and user plugin preferences:
  *
- * - Connection: explicit overrides, else assistant config or existing shared `~/.config/everos2/client.json`
+ * - Connection: explicit overrides, then a binding, legacy assistant file or shared `~/.config/everos2/client.json`
  *   (or `EVEROS_AUTH__CLIENT_CONFIG`). Read on every hook so connecting takes
  *   effect without restarting the host.
  * - Plugin preferences: `EVEROS_PLUGIN_MEMORY` / `EVEROS_PLUGIN_LANG`, else
@@ -134,12 +104,30 @@ function resolveClientFile(env, home, independent, assistant) {
  */
 export function loadConfig(env = process.env, { independent = false, assistant = AGENT_NAME } = {}) {
   const home = nonBlank(env.HOME) ?? os.homedir();
-  const clientConfig = resolveClientFile(env, home, independent, assistant);
-  const pluginConfig = expandHome(nonBlank(env.EVEROS_PLUGIN_CONFIG) ?? DEFAULT_PLUGIN_CONFIG, home);
-  const { name: profile, entry: saved } = pickProfile(readJsonObject(clientConfig), nonBlank(env.EVEROS_PROFILE));
-  const prefs = readJsonObject(pluginConfig);
+  const file = expandHome(nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG) ?? DEFAULT_CLIENT_CONFIG, home);
   const envKey = nonBlank(env.EVEROS_KEY);
-  const key = envKey ?? nonBlank(saved.key) ?? null;
+  const envUrl = nonBlank(env.EVEROS_URL);
+  const explicit = nonBlank(env.EVEROS_PROFILE);
+  if (independent && (envKey || envUrl || explicit || nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG))) {
+    throw new Error("Unset the explicit EverOS profile, config, URL and key before connecting independently.");
+  }
+  let selected, profileError;
+  try {
+    if (explicit && (envKey || envUrl)) throw new Error("Choose EVEROS_PROFILE or a URL and key.");
+    selected = store.select(file, assistant, env, independent);
+  } catch (err) {
+    profileError = err.message;
+    selected = { file, name: explicit || "default", entry: {} };
+  }
+  const { file: clientConfig, name: profile, entry: saved, pending } = selected;
+  const url = normalizeUrl(envUrl ?? saved.url);
+  if (envUrl && !envKey && saved.key && url !== normalizeUrl(saved.url)) {
+    profileError = "Set EVEROS_URL and EVEROS_KEY together to change service.";
+  }
+  if (!url && (saved.url || envUrl)) profileError = "Invalid service URL.";
+  const key = pending || profileError ? null : envKey ?? nonBlank(saved.key) ?? null;
+  const pluginConfig = expandHome(nonBlank(env.EVEROS_PLUGIN_CONFIG) ?? DEFAULT_PLUGIN_CONFIG, home);
+  const prefs = readJsonObject(pluginConfig);
 
   const memory = pickChoice(
     nonBlank(env.EVEROS_PLUGIN_MEMORY) ?? nonBlank(prefs.memory),
@@ -180,7 +168,18 @@ export function loadConfig(env = process.env, { independent = false, assistant =
 
   return {
     assistant,
-    url: normalizeUrl(nonBlank(env.EVEROS_URL) ?? nonBlank(saved.url)),
+    url, independent, profileError,
+    globalFile: selected.globalFile,
+    profileSnapshot: selected.snapshot,
+    // A captured hook or delayed result belongs only to its starting identity.
+    isCurrent() {
+      const now = loadConfig(env, { independent, assistant });
+      return !now.profileError && now.url === url && now.key === key &&
+        now.profile === profile && now.clientConfig === clientConfig &&
+        now.subject === this.subject && now.spaceId === this.spaceId;
+    },
+    needsApproval: profileError ? null : pending,
+    spaceId: envKey ? null : nonBlank(saved.space_id) ?? null,
     key,
     // The subject the saved key belongs to, used only to label the user's
     // messages; it says nothing about a key given in the environment.

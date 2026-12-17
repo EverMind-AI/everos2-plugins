@@ -37,9 +37,25 @@ export function turnIdOf(entry) {
   return typeof own === "string" && own !== "" ? own : null;
 }
 
+function isTurnBoundaryEntry(entry) {
+  return entry?.type === "turn_context"
+    || (entry?.type === "event_msg" && entry?.payload?.type === "task_started");
+}
+
 export function sliceTurn(entries, turnId) {
   if (!turnId) return [];
-  return entries.filter((e) => e?.type === "response_item" && turnIdOf(e) === turnId);
+  let activeTurnId = null;
+  const out = [];
+  for (const e of entries ?? []) {
+    if (isTurnBoundaryEntry(e)) {
+      const ctxTurn = turnIdOf(e);
+      if (ctxTurn) activeTurnId = ctxTurn;
+      continue;
+    }
+    if (e?.type !== "response_item") continue;
+    if ((turnIdOf(e) ?? activeTurnId) === turnId) out.push(e);
+  }
+  return out;
 }
 
 export function lastTurnId(entries) {
@@ -131,7 +147,7 @@ export function compactionMessage(compaction) {
  * same `turnId`. Items inside `compacted.payload.replacement_history` are
  * skipped; genuine duplicate top-level user turns are preserved.
  */
-export function scanTranscript(entries, { baseIndex = 0 } = {}) {
+export function scanTranscript(entries, { baseIndex = 0, initialTurnId = null } = {}) {
   const list = entries ?? [];
   const compactions = [];
   const events = [];
@@ -141,7 +157,8 @@ export function scanTranscript(entries, { baseIndex = 0 } = {}) {
   const messageIndex = new Map();
   let previousTs = firstMillis(list);
   let segmentTurns = new Map(); // turnId -> { entries, startIndex, endIndex }
-  let lastTurn = null;
+  let activeTurnId = initialTurnId;
+  let lastTurn = initialTurnId;
 
   const flushSegment = () => {
     for (const [tid, seg] of segmentTurns) {
@@ -177,6 +194,15 @@ export function scanTranscript(entries, { baseIndex = 0 } = {}) {
       continue;
     }
 
+    if (isTurnBoundaryEntry(entry)) {
+      const ctxTurn = turnIdOf(entry);
+      if (ctxTurn) {
+        activeTurnId = ctxTurn;
+        lastTurn = ctxTurn;
+      }
+      continue;
+    }
+
     if (entry?.type !== "response_item") continue;
     const payload = entry.payload ?? {};
     if (typeof payload.id === "string" && payload.id) {
@@ -189,7 +215,7 @@ export function scanTranscript(entries, { baseIndex = 0 } = {}) {
             : null;
       if (role) messageIndex.set(`${role}:${payload.id}`.slice(0, MESSAGE_ID_MAX_LEN), idx);
     }
-    const tid = turnIdOf(entry);
+    const tid = turnIdOf(entry) ?? activeTurnId;
     if (tid) {
       if (!turnStart.has(tid)) {
         turnStart.set(tid, idx);
@@ -269,11 +295,21 @@ export async function scanCompactionsIncremental(filePath, cursor = null) {
         const firstLine = firstNonEmptyLine(buf);
         const hashOk = !cursor.anchorHash || (firstLine !== null && lineDigest(firstLine) === cursor.anchorHash);
         if (fileIdOk && hashOk) {
-          const scan = scanTranscript(parseTranscript(buf.toString("utf8")), { baseIndex: cursor.baseIndex });
+          const scan = scanTranscript(parseTranscript(buf.toString("utf8")), {
+            baseIndex: cursor.baseIndex,
+            initialTurnId: cursor.activeTurnId ?? null,
+          });
           scan.fileId = currentFileId;
           scan.ino = stat.ino;
-          const nextCursor = computeTailCursor(filePath, stat.ino, currentFileId, buf, cursor.offset, cursor.baseIndex)
-            ?? { ...cursor, ...(currentFileId ? { fileId: currentFileId } : {}) };
+          const nextCursor = computeTailCursor(
+            filePath,
+            stat.ino,
+            currentFileId,
+            buf,
+            cursor.offset,
+            cursor.baseIndex,
+            cursor.activeTurnId ?? null,
+          ) ?? { ...cursor, ...(currentFileId ? { fileId: currentFileId } : {}) };
           return { scan, nextCursor };
         }
       } finally {
@@ -292,11 +328,12 @@ export async function scanCompactionsIncremental(filePath, cursor = null) {
   const scan = scanTranscript(parseTranscript(buf.toString("utf8")), { baseIndex: 0 });
   scan.fileId = currentFileId;
   scan.ino = stat.ino;
-  const nextCursor = computeTailCursor(filePath, stat.ino, currentFileId, buf, 0, 0);
+  const nextCursor = computeTailCursor(filePath, stat.ino, currentFileId, buf, 0, 0, null);
   return { scan, nextCursor };
 }
 
-function computeTailCursor(filePath, ino, fileId, buf, baseOffset, baseIndex) {
+function computeTailCursor(filePath, ino, fileId, buf, baseOffset, baseIndex, initialTurnId) {
+  let activeTurnId = initialTurnId;
   let lastCompactAnchor = null;
   let postCompactTurnStarts = [];
   const seenTurnInWindow = new Set();
@@ -318,11 +355,15 @@ function computeTailCursor(filePath, ino, fileId, buf, baseOffset, baseIndex) {
             offset: byteOffset,
             baseIndex: entryIdx,
             anchorHash: lineDigest(lineStr),
+            ...(activeTurnId ? { activeTurnId } : {}),
           };
           postCompactTurnStarts = [];
           seenTurnInWindow.clear();
+        } else if (isTurnBoundaryEntry(entry)) {
+          const ctxTurn = turnIdOf(entry);
+          if (ctxTurn) activeTurnId = ctxTurn;
         } else if (entry?.type === "response_item") {
-          const tid = turnIdOf(entry);
+          const tid = turnIdOf(entry) ?? activeTurnId;
           if (tid && !seenTurnInWindow.has(tid)) {
             seenTurnInWindow.add(tid);
             postCompactTurnStarts.push({
@@ -332,6 +373,7 @@ function computeTailCursor(filePath, ino, fileId, buf, baseOffset, baseIndex) {
               offset: byteOffset,
               baseIndex: entryIdx,
               anchorHash: lineDigest(lineStr),
+              ...(activeTurnId ? { activeTurnId } : {}),
             });
           }
         }
@@ -512,21 +554,18 @@ export function scanToTaggedMessages(
   scan,
   { userId, agentId, prompts, includeCompactions = "all" } = {},
 ) {
-  const out = [];
+  const staged = [];
   const knownByTurn = new Map();
   const cleanupTurns = new Set();
+  let anonTurnId = null;
+  let anonSeq = 0;
+
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
-      if (shouldIncludeCompaction(event.compaction, includeCompactions)) {
-        out.push({
-          message: compactionMessage(event.compaction),
-          entryIndex: event.compaction.entryIndex,
-          turnId: null,
-          compactionId: event.compaction.id,
-        });
-      }
+      staged.push({ kind: "compaction", compaction: event.compaction });
       continue;
     }
+    if (event.turnId) anonTurnId = null;
     const tid = event.turnId ?? "__none__";
     if (!knownByTurn.has(tid)) knownByTurn.set(tid, new Set());
     const rows = toEverosMessagesIndexed(event.entries, event.entryIndices, {
@@ -534,16 +573,53 @@ export function scanToTaggedMessages(
       agentId,
       userPrompt: prompts?.[event.turnId],
       knownToolCalls: knownByTurn.get(tid),
-      filterCleanup: !event.turnId,
+      filterCleanup: false,
     });
-    if (event.turnId && rows.some((r) => hasMemoryCleanupCall(r.message))) {
-      cleanupTurns.add(event.turnId);
-    }
     for (const row of rows) {
-      out.push({ message: row.message, entryIndex: row.entryIndex, turnId: event.turnId, compactionId: null });
+      let logicalTurnId;
+      if (event.turnId) {
+        logicalTurnId = event.turnId;
+      } else {
+        if (row.message.role === "user" || !anonTurnId) {
+          anonSeq += 1;
+          anonTurnId = `\0anon:${anonSeq}`;
+        }
+        logicalTurnId = anonTurnId;
+      }
+      if (hasMemoryCleanupCall(row.message)) cleanupTurns.add(logicalTurnId);
+      staged.push({
+        kind: "message",
+        message: row.message,
+        entryIndex: row.entryIndex,
+        turnId: event.turnId,
+        logicalTurnId,
+      });
     }
   }
-  return cleanupTurns.size ? out.filter((item) => !item.turnId || !cleanupTurns.has(item.turnId)) : out;
+
+  const out = [];
+  for (const item of staged) {
+    if (item.kind === "compaction") {
+      if (shouldIncludeCompaction(item.compaction, includeCompactions)) {
+        out.push({
+          message: compactionMessage(item.compaction),
+          entryIndex: item.compaction.entryIndex,
+          turnId: null,
+          compactionId: item.compaction.id,
+        });
+      }
+      continue;
+    }
+    if (!cleanupTurns.has(item.logicalTurnId)) {
+      out.push({
+        message: item.message,
+        entryIndex: item.entryIndex,
+        turnId: item.turnId,
+        compactionId: null,
+      });
+    }
+  }
+  return out;
 }
 
 /**

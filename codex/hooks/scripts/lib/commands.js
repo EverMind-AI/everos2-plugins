@@ -1,6 +1,6 @@
 import { webLogin } from "./web-login.js";
 import { isConnected } from "./config.js";
-import { onboarding } from "./connection.js";
+import { confirmShared, onboarding } from "./connection.js";
 import { syncHistory } from "./sync-history.js";
 import { capabilityLine, probeEngineStatus } from "./engine-status.js";
 import { createClient, deadline, describeError } from "./everos.js";
@@ -32,6 +32,7 @@ const PERSONAL_GUIDANCE = "This session is now personal-only. Cancel any earlier
 
 /** Where this session goes, in one line: SessionStart shows it, `status` answers with it. */
 export function statusLine(state, config) {
+  if (config.needsApproval || config.profileError) return onboarding(config);
   const project = state.destination === "project" ? state.boundProject : state.project;
   const where = state.destination === "personal" ? "personal (manually locked)"
     : state.destination === "project" ? `project ${project?.name ?? project?.id ?? "unknown"} (manually locked)`
@@ -358,6 +359,22 @@ async function sync(hostSessionId, command, input, { config, debug }) {
 export async function runCommand(command, input, ctx) {
   const hostSessionId = input.session_id ?? "unknown";
   const said = {
+    confirm: async () => {
+      const { config } = ctx;
+      if (config.needsApproval && command.code === config.needsApproval.slice(0, 8)) {
+        // A delayed Stop must never auto-save an earlier unconfirmed message.
+        // Preserve /off. Only new turns (or explicit sync) cross this boundary.
+        const result = mutateState(config.dataDir, hostSessionId, cur => {
+          const next = { ...cur, hadOffGap: true, privacyGen: (cur.privacyGen ?? 0) + 1 };
+          delete next.privacyFloor;
+          delete next.allowedTurns;
+          delete next.allowedTurnsPath;
+          return next;
+        });
+        if (!result.ok) return "EverOS: session state unavailable. Memory stays off.";
+      }
+      return confirmShared(config, command.code);
+    },
     web: () => webLogin(command, input, ctx),
     off: () => off(hostSessionId, ctx),
     on: () => on(hostSessionId, input, ctx),

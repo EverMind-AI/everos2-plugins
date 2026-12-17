@@ -2,13 +2,31 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { adapters } from "./adapters.mjs";
 import { hosts, rows, stamp, within } from "./catalog.mjs";
+import {
+  readCursorSnapshot,
+  readDshSnapshot,
+  readHermesControlState,
+  readHermesSnapshot,
+  readOpenCodeSnapshot,
+  readPiSnapshot,
+} from "./sources.mjs";
 import { loadConfig } from "../../claude-code/hooks/scripts/lib/config.js";
 import { createClient, deadline, describeError } from "../../claude-code/hooks/scripts/lib/everos.js";
 import { parseCommand } from "../../claude-code/hooks/scripts/lib/command-input.js";
 import { applyConnectionScope, connectionKey, readStateDetail } from "../../claude-code/hooks/scripts/lib/state.js";
 
-const hostDirs = { "claude-code": "claude", codex: "codex", antigravity: "agy" };
+const hostDirs = {
+  "claude-code": "claude",
+  codex: "codex",
+  antigravity: "agy",
+  pi: "pi",
+  opencode: "opencode",
+  dsh: "dsh",
+  hermes: "hermes",
+  cursor: "cursor",
+};
 
 /** Check the connection once before starting a potentially long batch. */
 export async function verifyDestination(config) {
@@ -27,26 +45,82 @@ export async function verifyDestination(config) {
 
 export function localState(item, config, { allowProject = false, sourceRoots = hosts } = {}) {
   const { id, host } = item;
+  let hermesBound = null;
+  let hermesControlStamp = null;
+  let hermesAliases = null;
+  let hermesChainIds = [id];
+  let hermesLineageSet = new Set([id]);
+  if (host === "hermes") {
+    const ctrl = readHermesControlState(item, config, allowProject);
+    if (ctrl.blocked) return { blocked: ctrl.blocked };
+    hermesBound = ctrl.bound;
+    hermesControlStamp = ctrl.controlStamp ?? null;
+    hermesAliases = ctrl.aliases ?? null;
+    const lin = Array.isArray(ctrl.lineage) && ctrl.lineage.length ? ctrl.lineage : [id];
+    const desc = Array.isArray(ctrl.descendants) ? ctrl.descendants : [];
+    hermesLineageSet = new Set(lin);
+    hermesChainIds = [...new Set([...lin, ...desc])];
+  }
   const dirs = [];
-  if (process.env.EVEROS_SYNC_STATE_DIR) dirs.push(path.join(process.env.EVEROS_SYNC_STATE_DIR, hostDirs[host]));
-  if ((!allowProject || config.assistant === host) && (process.env.CLAUDE_PLUGIN_DATA || process.env.PLUGIN_DATA)) dirs.push(config.dataDir);
+  if (process.env.EVEROS_SYNC_STATE_DIR && hostDirs[host]) {
+    dirs.push(path.join(process.env.EVEROS_SYNC_STATE_DIR, hostDirs[host]));
+  }
+  if ((!allowProject || config.assistant === host) && (process.env.CLAUDE_PLUGIN_DATA || process.env.PLUGIN_DATA)) {
+    dirs.push(config.dataDir);
+  }
   const explicit = dirs[0];
-  if (host !== "antigravity" && sourceRoots[host]) dirs.push(path.join(sourceRoots[host], "plugins", "data", "everos-everos2"));
+  if ((host === "claude-code" || host === "codex") && typeof sourceRoots[host] === "string") {
+    dirs.push(path.join(sourceRoots[host], "plugins", "data", "everos-everos2"));
+  }
   dirs.push(path.join(os.homedir(), ".everos2", "plugins", host));
   const key = connectionKey(config);
   let chosen;
+  let chainJsPersonal = false;
   for (const dataDir of new Set(dirs)) {
-    const detail = readStateDetail(dataDir, id);
-    if (!detail.ok) return { blocked: "unreadable privacy state" };
-    if (detail.missing) continue;
-    const { state } = applyConnectionScope(detail.state, key);
-    if (!state.upload || state.hadOffGap) return { blocked: "upload off or private interval" };
-    if (!allowProject && [state, detail.state].some(s => s.destination === "project" || s.boundProject || s.project)) {
-      return { blocked: "project session" };
+    for (const sid of hermesChainIds) {
+      const detail = readStateDetail(dataDir, sid);
+      if (!detail.ok) return { blocked: "unreadable privacy state" };
+      if (detail.missing) continue;
+      const { state } = applyConnectionScope(detail.state, key);
+      if (!state.upload || state.hadOffGap) return { blocked: "upload off or private interval" };
+      if (!allowProject && hermesLineageSet.has(sid) && [state, detail.state].some(s => s.destination === "project" || s.boundProject || s.project)) {
+        return { blocked: "project session" };
+      }
+      if (sid !== id) {
+        if ([state, detail.state].some(s => s.destination === "personal")) chainJsPersonal = true;
+        continue;
+      }
+      if (!chosen && (!explicit || explicit === dataDir)) chosen = { dataDir, state };
     }
-    if (!chosen && (!explicit || explicit === dataDir)) chosen = { dataDir, state };
   }
-  return chosen ?? { dataDir: dirs[0], state: {} };
+  const resolved = chosen ?? { dataDir: dirs[0], state: {} };
+  let mergedState = resolved.state;
+  const jsProject = mergedState.destination === "project" || Boolean(mergedState.boundProject) || Boolean(mergedState.project);
+  if (chainJsPersonal) {
+    if (jsProject || hermesBound?.destination === "project") {
+      return { blocked: "conflicting session destination" };
+    }
+    mergedState = { ...mergedState, destination: "personal" };
+  }
+  if (hermesBound) {
+    if (hermesBound.destination === "personal") {
+      if (jsProject) return { blocked: "conflicting session destination" };
+      mergedState = { ...mergedState, ...hermesBound };
+    } else if (hermesBound.destination === "project") {
+      if (mergedState.destination === "personal") return { blocked: "conflicting session destination" };
+      if (!mergedState.destination || mergedState.destination === "auto") {
+        mergedState = { ...mergedState, ...hermesBound };
+      }
+    } else if (hermesBound.engineSessionId && !mergedState.engineSessionId) {
+      mergedState = { ...mergedState, engineSessionId: hermesBound.engineSessionId };
+    }
+  }
+  return {
+    ...resolved,
+    state: mergedState,
+    ...(hermesControlStamp !== null ? { hermesControlStamp } : {}),
+    ...(hermesAliases ? { hermesAliases } : {}),
+  };
 }
 
 function userText(row) {
@@ -60,7 +134,18 @@ function userText(row) {
 }
 
 export async function readSnapshot(item, workspace, transcript) {
-  if (stamp(item.file) !== item.stamp) throw new Error("Transcript changed after preview. List it again.");
+  if (stamp(item) !== item.stamp) throw new Error("Transcript changed after preview. List it again.");
+  if (item.host === "pi" || item.host === "opencode" || item.host === "dsh" || item.host === "hermes" || item.host === "cursor") {
+    let scan;
+    if (item.host === "pi") scan = readPiSnapshot(item, workspace);
+    else if (item.host === "opencode") scan = readOpenCodeSnapshot(item, workspace);
+    else if (item.host === "dsh") scan = readDshSnapshot(item, workspace);
+    else if (item.host === "hermes") scan = readHermesSnapshot(item, workspace);
+    else scan = await readCursorSnapshot(item, workspace);
+    if (stamp(item) !== item.stamp) throw new Error("Transcript changed during sync. List it again.");
+    return scan;
+  }
+
   const agy = item.host === "antigravity";
   const entries = [];
   const ino = fs.statSync(item.file).ino;
@@ -96,17 +181,16 @@ export async function readSnapshot(item, workspace, transcript) {
   }
   const scan = agy ? await transcript.scanCompactions(item.file) : transcript.scanTranscript(entries);
   if (!agy) Object.assign(scan, { ino, fileId });
-  if (stamp(item.file) !== item.stamp) throw new Error("Transcript changed during sync. List it again.");
+  if (stamp(item) !== item.stamp) throw new Error("Transcript changed during sync. List it again.");
   return scan;
 }
 
 export async function transfer(item, workspace, config) {
   const { host, id } = item;
-  const lib = "../../" + host + "/hooks/scripts/lib/";
-  const [transcript, { lockPersonal }, { syncHistory }, { seal }] = await Promise.all(
-    ["transcript", "commands", "sync-history", "session"].map(name => import(lib + name + ".js")),
-  );
-  const { dataDir, state, blocked } = localState(item, config);
+  const adapter = adapters[host];
+  if (!adapter) throw new Error(`Unsupported host: ${host}`);
+  const { transcript, lockPersonal, syncHistory, seal } = adapter;
+  const { dataDir, state, blocked, hermesControlStamp, hermesAliases } = localState(item, config);
   if (blocked) return { skipped: blocked };
   const scan = await readSnapshot(item, workspace, transcript);
   if (!scan) return { skipped: "transcript contains an off command" };
@@ -120,7 +204,10 @@ export async function transfer(item, workspace, config) {
     ...active,
     async fetchImpl(url, options) {
       const latest = localState(item, active);
-      if (latest.blocked || latest.dataDir !== dataDir) throw new Error("Upload state changed");
+      if (latest.blocked || latest.dataDir !== dataDir ||
+          (latest.hermesControlStamp ?? null) !== (hermesControlStamp ?? null)) {
+        throw new Error("Upload state changed");
+      }
       if (url.endsWith("/memories/add")) options.headers["X-Priority"] = "low";
       const response = await fetch(url, { ...options, signal: deadline(60000), redirect: "error" });
       if (url.endsWith("/memories/add") && !response.ok) failure = "HTTP " + response.status;
@@ -130,11 +217,14 @@ export async function transfer(item, workspace, config) {
   const generation = state.privacyGen ?? 0;
   const debug = () => {};
   try {
-    const refused = await lockPersonal(client, id, active, undefined, generation);
+    const lockConfig = host === "hermes" && state.engineSessionId
+      ? { ...active, engineSessionId: state.engineSessionId }
+      : active;
+    const refused = await lockPersonal(client, id, lockConfig, undefined, generation);
     if (refused) return { skipped: refused };
     let sent;
     const result = await syncHistory(client, id, { cwd: item.cwd, transcript_path: item.file }, {
-      config: active, debug, snapshot: scan, onSynced: n => { sent = n; },
+      config: active, debug, snapshot: scan, hermesAliases, onSynced: n => { sent = n; },
     }, undefined, generation + 1, null);
     if (sent === 0) return { skipped: "no messages to sync" };
     if (!sent) throw new Error(failure ? result + " (" + failure + ")" : result);

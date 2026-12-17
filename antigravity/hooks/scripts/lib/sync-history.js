@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { parseCommand } from "./command-input.js";
 import {
   frontierIndex,
@@ -11,6 +12,38 @@ import { connectionKey, mutateState, readStateDetail } from "./state.js";
 import { scanCompactions, scanToTaggedMessages, transcriptFloor } from "./transcript.js";
 
 const SYNC_COMMAND = COMMAND_PREFIX + "sync";
+
+function pythonJson(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(pythonJson).join(", ")}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson(value[k])}`).join(", ")}}`;
+}
+
+/** Match the engine's deterministic ``gen_msg_<md5>`` fallback for ID-less messages. */
+export function ensureMessageId(message) {
+  if (typeof message?.message_id === "string" && message.message_id) return message;
+  const canonical = pythonJson({
+    attachments: (message.attachments ?? []).map((a) => ({
+      content_type: a.content_type,
+      data_base64: a.data_base64,
+      name: a.name,
+    })),
+    content: message.content ?? "",
+    role: message.role,
+    sender_id: message.sender_id,
+    sender_name: message.sender_name ?? null,
+    timestamp: message.timestamp,
+    tool_call_id: message.tool_call_id ?? null,
+    tool_calls: (message.tool_calls ?? []).map((tc) => ({
+      function: { arguments: tc.function.arguments, name: tc.function.name },
+      id: tc.id,
+      type: tc.type ?? "function",
+    })),
+  });
+  const message_id = "gen_msg_" + createHash("md5").update(canonical, "utf8").digest("hex");
+  return { ...message, message_id };
+}
 
 /** Replay a single transcript snapshot after its destination and upload switch are authorized. */
 export async function syncHistory(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
@@ -72,7 +105,9 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
   // must not silently join that selection when its original file grows.
   const selected = messageIds ? new Set(messageIds) : null;
   const tagged = selected
-    ? allTagged.filter((t) => selected.has(t.message.message_id))
+    ? allTagged
+      .map((t) => ({ ...t, message: ensureMessageId(t.message) }))
+      .filter((t) => selected.has(t.message.message_id))
     : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
   if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
   await onPrepared?.(tagged.map(t => t.message));

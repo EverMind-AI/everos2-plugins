@@ -9,7 +9,7 @@ import {
 
 export const LEDGER_KEYS = ["tasks", "lines", "states", "constraints", "experiences"];
 
-const ENGINE_HISTORY_KEYS = [
+const ENGINE_SESSION_KEYS = [
   "ledger",
   "allowedTurns",
   "allowedTurnsPath",
@@ -18,15 +18,20 @@ const ENGINE_HISTORY_KEYS = [
   "engineCompactions",
   "engineCompactionCount",
   "pendingCompactions",
+  "hasEngineTurns",
+  "syncIntent",
+];
+
+const LOCAL_FRONTIER_KEYS = [
   "lastCommittedTurnId",
   "lastCommittedEntryIndex",
   "committedTranscriptPath",
   "committedFileId",
   "committedMessageIds",
-  "hasEngineTurns",
   "transcriptCursor",
-  "syncIntent",
 ];
+
+const ENGINE_HISTORY_KEYS = [...ENGINE_SESSION_KEYS, ...LOCAL_FRONTIER_KEYS];
 
 const CONNECTION_SCOPED_KEYS = [
   "wrote",
@@ -339,10 +344,11 @@ export function applyConnectionScope(cur, nextKey) {
   return { state: next, changed: true, switched: true };
 }
 
-/** A purged identity's delivery and write checkpoints describe a different engine session. */
+/** A purged identity's delivery and write checkpoints describe a different engine session.
+ * Preserve the local transcript frontier so ordinary Stop capture never replays pre-purge compactions. */
 export function replaceEngineIdentity(state, id) {
   if (state.engineSessionId === id) return state;
   const next = { ...state, engineSessionId: id, wrote: false, compactionGen: (state.compactionGen ?? 0) + 1 };
-  for (const key of ENGINE_HISTORY_KEYS) delete next[key];
+  for (const key of ENGINE_SESSION_KEYS) delete next[key];
   return next;
 }

@@ -33,7 +33,7 @@ import { resolveAnchors } from "./hooks/scripts/lib/anchors.js";
 import { loadConfig } from "./hooks/scripts/lib/config.js";
 import { AGENT_NAME } from "./hooks/scripts/lib/constants.js";
 import { resumePairing } from "./hooks/scripts/lib/pairing.js";
-import { onboarding } from "./hooks/scripts/lib/connection.js";
+import { joinInstructions } from "./hooks/scripts/lib/connection.js";
 import { isWorkspaceTool, PROJECT_TOOLS, runWorkspaceTool, STATUS_TOOL } from "./hooks/scripts/lib/workspace.js";
 import { includesCredential } from "./hooks/scripts/lib/credentials.js";
 import { existingAbsDir, isInsideDir, redeemInvite } from "./hooks/scripts/lib/join.js";
@@ -54,12 +54,12 @@ resumePairing();
 const JOIN_TOOL = {
   name: "everos_join",
   description:
-    "Join with the full original Cloud team/project invitation URL or legacy invite code (evr-inv-...). For a new Cloud connection use code cloud. Show the private authorization link and matching number only to the user. " +
-    "The plugin saves credentials locally after verification. The secret key is never returned.",
+    "Join with a 26-character Cloud team code, the full original Cloud team/project invitation URL or legacy invite code (evr-inv-...). For a new Cloud connection use code cloud. Show the private authorization link and matching number only to the user. " +
+    "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, give one example and stop. Never start an import on join.",
   inputSchema: {
     type: "object",
     properties: {
-      code: { type: "string", description: "Full original Cloud invitation URL, cloud, invite code (evr-inv-...) or full invitation message." },
+      code: { type: "string", description: "Cloud team code, full original Cloud invitation URL, cloud, invite code (evr-inv-...) or full invitation message." },
       name: { type: "string", description: "Optional display name (defaults to git config user.name in cwd or global git config)." },
       email: { type: "string", description: "Optional email address (defaults to git config user.email in cwd or global git config)." },
       cwd: {
@@ -246,7 +246,7 @@ function watchForConnect(baseline = configSignature(), reason = null) {
 }
 
 function joinToolFor(reason = null) {
-  if (!reason) return { ...JOIN_TOOL, description: `${JOIN_TOOL.description} ${onboarding(loadConfig())}` };
+  if (!reason) return { ...JOIN_TOOL, description: `${JOIN_TOOL.description} ${joinInstructions(loadConfig())}` };
   const pendingApproval = /pending_approval|waiting for an admin to approve/i.test(reason);
   const authRejected = !pendingApproval && /\bHTTP (?:401|403)\b/i.test(reason);
   const hint = pendingApproval
@@ -325,11 +325,23 @@ function codexHooksStatus() {
   return trustedSections.size >= 6 ? "maybe_trusted" : "untrusted";
 }
 
+function codexActivation() {
+  switch (codexHooksStatus()) {
+    case "disabled":
+      return "Codex hooks are disabled. Enable hooks in Codex to recall and save work automatically.";
+    case "untrusted":
+      return "To let Codex recall and save your work, run /hooks, trust EverOS, then start a new conversation.";
+    default:
+      return "Start a new Codex session to turn on automatic recall and saving.";
+  }
+}
+
 async function handleJoinTool(args, meta = null) {
   const config = loadConfig();
   // Never let a model-supplied tool argument overwrite a different saved engine URL;
   // switching engines requires out-of-band user action (desktop app or removing client.json).
-  const result = await redeemInvite({
+  return redeemInvite({
+    activation: AGENT_NAME === "codex" ? codexActivation() : undefined,
     rawCode: args?.code ?? "",
     name: args?.name ?? null,
     email: args?.email ?? null,
@@ -337,38 +349,10 @@ async function handleJoinTool(args, meta = null) {
     config,
     cwd: resolveJoinCwd(args, meta),
   });
-  if (result.pending) return result;
-  if (result.ok && AGENT_NAME === "codex") {
-    const status = codexHooksStatus();
-    const cleaned = result.message.replace(
-      "; memory is active from your next message.",
-      ".",
-    );
-    if (status === "disabled") {
-      return {
-        ...result,
-        message:
-          `${cleaned} WARNING: Codex hooks are disabled in config.toml ([features] hooks = false), so automatic recall and turn capture will not run (only manual MCP tools will work).`,
-      };
-    }
-    if (status === "untrusted") {
-      return {
-        ...result,
-        message:
-          `${cleaned} WARNING: Codex plugin hooks are not trusted yet — run /hooks in Codex and trust the EverOS hooks (or run the EverOS plugin installer), otherwise automatic recall and turn capture will not run (only manual MCP tools will work).`,
-      };
-    }
-    return {
-      ...result,
-      message:
-        `${cleaned} Start a new Codex session (or verify EverOS hooks are trusted in /hooks if you recently updated the plugin) so automatic recall and capture run.`,
-    };
-  }
-  return result;
 }
 
-async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null) {
-  const { url, key, clientConfig } = loadConfig();
+async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null, config = loadConfig()) {
+  const { url, key, clientConfig } = config;
   if (!url || !key) {
     throw new Error(
       `not connected: no engine address and key in ${clientConfig}. Call the everos_join tool with your invite code (evr-inv-...).`,
@@ -396,6 +380,7 @@ async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null)
   let text;
   try {
     res = await fetch(`${url}/mcp`, {
+      redirect: "error",
       method: "POST",
       headers: {
         authorization: `Bearer ${key}`,
@@ -413,6 +398,7 @@ async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null)
     if (timer !== null) clearTimeout(timer);
     if (onExternalAbort) externalSignal.removeEventListener("abort", onExternalAbort);
   }
+  if (!config.isCurrent()) throw new Error("EverOS connection changed. Discarding the previous response.");
   if (res.status === 202) return null;
   if (text.trim() === "") {
     if (res.ok) return null;
@@ -526,7 +512,7 @@ input.on("line", async (line) => {
     }
   }
   const timeoutMs = HANDSHAKE_METHODS.has(message?.method) ? HANDSHAKE_TIMEOUT_MS : CALL_TIMEOUT_MS;
-  forward(line, timeoutMs)
+  forward(line, timeoutMs, null, cfg)
     .then((answer) => {
       if (degradedByFailure) {
         degradedByFailure = false;

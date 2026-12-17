@@ -8,9 +8,10 @@ const WRITES = new Set(["decide", "push", "wiki_create", "task_create", "task_up
 
 export function projectToolInput(tool, args, sid, config, { requireExplicitWrite = false } = {}) {
   const search = tool === "memory_search";
+  const audit = tool === "memory_audit";
   const setup = tool === "everos_project_init" || tool === "everos_connector";
-  if (!sid || (!setup && !search && !TEAM.has(tool))) return {};
-  if (search && (!args?.project_id || args.project_id === "*" || Array.isArray(args.project_id))) return {};
+  if (!sid || (!setup && !search && !audit && !TEAM.has(tool))) return {};
+  if ((search || audit) && (!args?.project_id || args.project_id === "*" || Array.isArray(args.project_id))) return {};
   if (tool === "read" && args?.ref?.startsWith?.("memory:")) return {};
   const detail = readStateDetail(config.dataDir, sid);
   if (!detail.ok) return { deny: "EverOS: could not verify the calling session." };
@@ -25,9 +26,16 @@ export function projectToolInput(tool, args, sid, config, { requireExplicitWrite
   }
   if (!project) return {};
   if (setup) return args?.project_id === project ? {} : { deny: "Use the current project_id=" + project + " or start a new session." };
+  const target = args?.project_id;
+  if (audit) {
+    if (target && target !== "current" && target !== project) {
+      return { deny: "EverOS: the requested project or session differs from this conversation. Check the destination." };
+    }
+    if (target === project) return {};
+    return { updatedInput: { ...args, project_id: project } };
+  }
   const session = state.engineSessionId || sessionIdFor(sid);
   const field = search ? "caller_session_id" : "session";
-  const target = args?.project_id;
   if ((target && target !== "current" && target !== project) || (args?.[field] && args[field] !== session)) {
     return { deny: "EverOS: the requested project or session differs from this conversation. Check the destination." };
   }

@@ -5,6 +5,25 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import zlib from "node:zlib";
+import {
+  cursorMtime,
+  cursorStamp,
+  discoverCursor,
+  discoverDsh,
+  discoverHermes,
+  discoverOpenCode,
+  discoverPi,
+  fileStamp,
+  hermesMtime,
+  hermesStamp,
+  opencodeMtime,
+  opencodeStamp,
+  validDbId,
+  validPathId,
+  within,
+} from "./sources.mjs";
+
+export { within };
 
 export function printable(value) {
   return stripVTControlCharacters(String(value)).replace(/[\p{Cc}\p{Cf}]/gu, " ");
@@ -15,14 +34,14 @@ export const hosts = {
   "claude-code": process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"),
   codex: process.env.CODEX_HOME || path.join(home, ".codex"),
   antigravity: path.join(home, ".gemini", "antigravity-cli"),
+  pi: process.env.PI_CODING_AGENT_DIR || path.join(home, ".pi", "agent"),
+  opencode: process.env.OPENCODE_DB || (process.env.OPENCODE_DATA
+    ? process.env.OPENCODE_DATA
+    : path.join(process.env.XDG_DATA_HOME || path.join(home, ".local", "share"), "opencode")),
+  dsh: process.env.DSH_HOME || path.join(home, ".dsh"),
+  hermes: process.env.HERMES_HOME || path.join(home, ".hermes"),
+  cursor: path.join(home, ".cursor"),
 };
-
-export function within(root, dir) {
-  if (typeof dir !== "string" || !path.isAbsolute(dir)) return false;
-  const target = fs.existsSync(dir) ? fs.realpathSync(dir) : path.resolve(dir);
-  const rel = path.relative(root, target);
-  return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
-}
 
 function directories(root) {
   if (!fs.existsSync(root)) return [];
@@ -115,7 +134,7 @@ function agyCatalog(root, workspace, add, missing, recent = false) {
     );
     for (const row of query.iterate()) {
       const id = row.conversation_id;
-      if (!validId(id)) continue;
+      if (!validPathId(id)) continue;
       let dirs;
       try {
         dirs = JSON.parse(row.workspace_uris).map(uri => fileURLToPath(uri));
@@ -130,40 +149,59 @@ function agyCatalog(root, workspace, add, missing, recent = false) {
   } finally { db.close(); }
 }
 
-function validId(value) {
-  return typeof value === "string" && /^[\w-]{1,64}$/.test(value);
+/**
+ * Snapshot identity for either a raw transcript path (backwards compatible) or
+ * a discovered session item (using session-scoped state for single-DB hosts).
+ */
+export function stamp(target) {
+  if (target && typeof target === "object") {
+    if (target.host === "opencode") return opencodeStamp(target);
+    if (target.host === "hermes") return hermesStamp(target);
+    if (target.host === "cursor") return cursorStamp(target);
+    return stamp(target.file);
+  }
+  const file = target;
+  const full = path.join(path.dirname(file), "transcript_full.jsonl");
+  return fileStamp(file) + (path.basename(file) === "transcript.jsonl" ? "+" + fileStamp(full) : "");
 }
 
-export function stamp(file) {
-  const check = name => {
-    const stat = fs.lstatSync(name, { throwIfNoEntry: false });
-    if (!stat) return "missing";
-    if (!stat.isFile()) throw new Error("Expected a regular transcript");
-    return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
-  };
-  const full = path.join(path.dirname(file), "transcript_full.jsonl");
-  return check(file) + (path.basename(file) === "transcript.jsonl" ? "+" + check(full) : "");
+/** Last modification timestamp (ms) scoped to the session itself, never sibling sessions in a shared DB. */
+export function activityMtime(item) {
+  if (item.host === "opencode") return opencodeMtime(item);
+  if (item.host === "hermes") return hermesMtime(item);
+  if (item.host === "cursor") return cursorMtime(item);
+  return fs.statSync(item.file).mtimeMs;
+}
+
+function asArray(value) {
+  return Array.isArray(value) ? value.filter(Boolean) : (value ? [value] : []);
 }
 
 export async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts } = {}) {
   const found = new Map();
   const missing = new Set();
   const warnings = [];
-  let unreadable = 0;
-  let compressed = 0;
-  function add(host, file, meta, before = stamp(file)) {
-    if (!meta || !validId(meta.id) || !within(workspace, meta.cwd)) return;
+  const counters = { unreadable: 0, compressed: 0 };
+
+  function add(host, file, meta, before) {
+    const idOk = host === "opencode" || host === "hermes" ? validDbId(meta?.id) : validPathId(meta?.id);
+    if (!meta || !idOk || !within(workspace, meta.cwd)) return;
     const key = host + ":" + meta.id;
-    const { size, mtimeMs } = fs.statSync(file);
+    const stat = fs.statSync(file);
+    const size = Number.isFinite(meta.size) ? meta.size : stat.size;
+    const mtimeMs = Number.isFinite(meta.mtime) ? meta.mtime : stat.mtimeMs;
+    const snapshotStamp = before ?? stamp({ ...meta, host, file });
     const previous = found.get(key);
-    if (previous && (previous.mtime > mtimeMs || (previous.mtime === mtimeMs && !previous.file.endsWith(".zst")))) return;
+    const prevCompressed = previous && (previous.file.endsWith(".zst") || previous.file.endsWith(".zstd"));
+    if (previous && (previous.mtime > mtimeMs || (previous.mtime === mtimeMs && !prevCompressed))) return;
     const activity = Date.parse(meta.time);
     found.set(key, {
-      ...meta, host, file, key, stamp: before, size, mtime: mtimeMs,
+      ...meta, host, file, key, stamp: snapshotStamp, size, mtime: mtimeMs,
       time: Number.isFinite(activity) ? activity : recent ? null : mtimeMs,
       ...(recent && !Number.isFinite(activity) ? { time_unknown: true } : {}),
     });
   }
+
   for (const host of selectedHosts) {
     if (host === "antigravity") {
       const profiles = sourceRoots === hosts ? directories(path.join(home, ".amux", "agy-accounts", "profiles")) : [];
@@ -181,6 +219,34 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
       }
       continue;
     }
+    if (host === "pi") {
+      const roots = [
+        ...asArray(sourceRoots.pi),
+        ...(sourceRoots === hosts && process.env.PI_CODING_AGENT_SESSION_DIR ? [process.env.PI_CODING_AGENT_SESSION_DIR] : []),
+      ];
+      if (roots.length) discoverPi(roots, workspace, add, counters, recent);
+      continue;
+    }
+    if (host === "opencode") {
+      const roots = asArray(sourceRoots.opencode);
+      if (roots.length) discoverOpenCode(roots, workspace, add, warnings, recent);
+      continue;
+    }
+    if (host === "dsh") {
+      const roots = asArray(sourceRoots.dsh);
+      if (roots.length) discoverDsh(roots, workspace, add, counters, recent);
+      continue;
+    }
+    if (host === "hermes") {
+      const roots = asArray(sourceRoots.hermes);
+      if (roots.length) discoverHermes(roots, workspace, add, warnings, recent);
+      continue;
+    }
+    if (host === "cursor") {
+      const roots = asArray(sourceRoots.cursor);
+      if (roots.length) discoverCursor(roots, workspace, add, warnings, counters, recent);
+      continue;
+    }
     const codex = host === "codex";
     if (!sourceRoots[host]) continue;
     const roots = codex ? ["sessions", "archived_sessions"].map(d => path.join(sourceRoots.codex, d))
@@ -188,13 +254,13 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
     for (const root of roots) {
       for (const file of logFiles(root, codex)) {
         if (file.endsWith(".zst") && !zlib.createZstdDecompress) {
-          compressed++;
+          counters.compressed++;
           continue;
         }
         try {
           const before = stamp(file);
           add(host, file, await metadata(host, file, recent), before);
-        } catch { unreadable++; }
+        } catch { counters.unreadable++; }
       }
     }
     const titles = path.join(sourceRoots.codex ?? "", "session_index.jsonl");
@@ -209,8 +275,8 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
   }
   for (const key of found.keys()) missing.delete(key);
   if (missing.size) warnings.push("Antigravity sessions in this workspace without a local transcript: " + missing.size);
-  if (compressed) warnings.push("Compressed logs skipped without Zstandard support: " + compressed + ". Use Node.js 24+.");
-  if (unreadable) warnings.push("Unreadable local logs across all workspaces: " + unreadable);
+  if (counters.compressed) warnings.push("Compressed logs skipped without Zstandard support: " + counters.compressed + ". Use Node.js 24+.");
+  if (counters.unreadable) warnings.push("Unreadable local logs across all workspaces: " + counters.unreadable);
   // Optional local labels only. This cache never grants workspace membership,
   // chooses a transcript path or changes the ID that the host gave us.
   const names = path.join(home, ".amux", "native-session-index.json");

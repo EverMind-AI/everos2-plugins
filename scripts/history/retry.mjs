@@ -27,11 +27,15 @@ async function inspect(client, item, config, subject) {
   while (!seen.has(id)) {
     seen.add(id);
     const task = await client.getTask(id, deadline(10000));
-    if (task.id !== id || task.op !== "memory.extract" || task.state !== "dead") {
+    if (task.id !== id || task.op !== "memory.extract" || (task.state !== "done" && task.state !== "dead")) {
       return { skipped: "no failed end to retry" };
     }
-    if (!task.next_task) return { item, ...current, task: id, chain: seen, pending: s.extraction.pending };
-    id = task.next_task;
+    if (task.next_task) {
+      id = task.next_task;
+      continue;
+    }
+    if (task.state !== "dead") return { skipped: "no failed end to retry" };
+    return { item, ...current, task: id, chain: seen, pending: s.extraction.pending };
   }
   return { skipped: "invalid task chain" };
 }
