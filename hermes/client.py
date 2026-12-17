@@ -1466,7 +1466,9 @@ class Everos2Client:
                         }
                         reasons = sorted(
                             {
-                                labels.get(r.get("reason"), "source changed")
+                                "source removed"
+                                if r.get("note") == "upstream_memory_forgotten"
+                                else labels.get(r.get("reason"), "source changed")
                                 for r in m.get("reviews") or []
                                 if isinstance(r, dict)
                             }
