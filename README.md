@@ -257,8 +257,13 @@ these tools. Check `tools/list` for the current input schemas.
 | `push` | Submit or retract a team item |
 | `task_create` | Create or propose a task |
 | `task_update` | Update fields or status after checking the task ID on the intended board |
-| `task_handoff` | Record progress before pausing |
+| `task_handoff` | Record a checkpoint, release a session where supported, or transfer a task to a named member |
 | `task_deliver` | Submit work for review |
+
+For coding handoffs in Codex, use `$everos:handoff` with the task ID or name
+and say whether to preview, continue or transfer it. A transfer shares the
+task brief. Push the relevant branch separately so a teammate can check out
+the same code. See [在 Codex 里交接编程任务](handoff.zh-CN.md).
 
 ## Plugin configuration (`plugin.json`, shared by all 8 hosts)
 

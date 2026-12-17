@@ -47,13 +47,26 @@ function isSetupMessage(message) {
     (list) => Array.isArray(list) && list.some(isJoin)
   );
 }
-var MEMORY_CLEANUP_TOOL = /^(?:everos_)?memory_(?:audit|purge|correct|correct_batch)$/i;
-var MCP_DISPATCH_TOOL = /^(?:call_mcp_tool|use_mcp_tool|mcp_call)$/i;
+var MEMORY_CLEANUP_TOOL = /^(?:mcp_everos_everos_|mcp_everos_|everos_)?memory_(?:audit|purge|correct|correct_batch)$/i;
+var MCP_DISPATCH_TOOL = /^(?:call_mcp_tool|use_mcp_tool|mcp_call|calldynamictool)$/i;
 var CODE_RUNNER_TOOL = /^(?:exec|code_execution|js_repl|run_code)$/i;
-var CODE_CLEANUP_REF = /\b(?:tools\s*(?:\.\s*|\[\s*['"])|mcp__[\w-]+__)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b/i;
+var CODE_CLEANUP_REF = /\b(?:tools\s*(?:\.\s*|\[\s*['"])|mcp__[\w-]+__|mcp_everos_(?:everos_)?)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b/i;
+function unwrapString(value) {
+  if (typeof value !== "string") return "";
+  let text = value.trim();
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    try {
+      const decoded = JSON.parse(text);
+      if (typeof decoded === "string") text = decoded.trim();
+    } catch {
+    }
+  }
+  return text;
+}
 function isMemoryCleanupTool(name) {
-  if (typeof name !== "string" || !name) return false;
-  const tail = name.split(/__|[.:/]/).at(-1) ?? "";
+  const raw = unwrapString(name);
+  if (!raw) return false;
+  const tail = raw.split(/__|[.:/]/).at(-1) ?? "";
   return MEMORY_CLEANUP_TOOL.test(tail);
 }
 function isWrappedMemoryCleanupCall(call) {
@@ -72,7 +85,10 @@ function isWrappedMemoryCleanupCall(call) {
       }
     }
     if (parsed && typeof parsed === "object") {
-      return [parsed.ToolName, parsed.tool_name, parsed.tool, parsed.name].some(isMemoryCleanupTool);
+      const rawServer = parsed.ServerName ?? parsed.server_name ?? parsed.namespace ?? parsed.server;
+      const server = unwrapString(rawServer);
+      if (server && !/everos/i.test(server)) return false;
+      return [parsed.ToolName, parsed.toolName, parsed.tool_name, parsed.tool, parsed.name].some(isMemoryCleanupTool);
     }
     return false;
   }
@@ -398,65 +414,77 @@ function replaceEngineIdentity(state, id) {
 }
 
 // clients/plugins/claude-code/hooks/scripts/lib/tokens.js
+import { inflateSync } from "node:zlib";
 var TOKEN_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af\u3000-\u303f\uff00-\uffef]|[A-Za-z]+|[0-9]+|\r?\n|[ \t]+|[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]+|[\s\S]/gu;
-function isSimpleLatinWord(tok) {
-  for (let i = 1; i < tok.length; i += 1) {
-    const c = tok.charCodeAt(i);
-    if (c < 97 || c > 122) return false;
-  }
-  return true;
-}
-function countCaseTransitions(tok) {
-  let n = 0;
-  for (let i = 1; i < tok.length; i += 1) {
-    const prev = tok.charCodeAt(i - 1);
-    const cur = tok.charCodeAt(i);
-    if (prev >= 97 && prev <= 122 && cur >= 65 && cur <= 90) n += 1;
-  }
-  return n;
-}
 function isSpaceMergeableNext(code) {
   return code >= 65 && code <= 90 || code >= 97 && code <= 122 || code >= 33 && code <= 47 || code >= 58 && code <= 64 || code >= 91 && code <= 96 || code >= 123 && code <= 126;
 }
+var BMP_COSTS = inflateSync(Buffer.from(
+  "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",
+  "base64"
+));
+var COMMON_PAIRS = [
+  67026926,
+  17188880,
+  675221,
+  1065019,
+  30326014,
+  673840,
+  147601,
+  671761,
+  45022975,
+  262161,
+  786449,
+  16804121,
+  17598489,
+  17318237,
+  33488110,
+  9357712,
+  1050624,
+  17975637,
+  5030100,
+  17752473,
+  9354623,
+  16401,
+  4219025,
+  524288,
+  307217,
+  17
+];
+function wordUnits(word) {
+  let uncommon = 0;
+  let prev = (word.charCodeAt(0) | 32) - 97;
+  for (let i = 1; i < word.length; i++) {
+    const code = word.charCodeAt(i);
+    const next = (code | 32) - 97;
+    if (code < 97 || !(COMMON_PAIRS[prev] & 1 << next)) uncommon++;
+    prev = next;
+  }
+  return Math.max(12, word.length * 3, 10 * (1 + uncommon));
+}
 function estimateTokens(text) {
-  const s = String(text ?? "");
-  if (!s) return 0;
-  const parts = s.match(TOKEN_RE);
-  if (!parts) return 0;
-  let total = 0;
-  const n = parts.length;
-  for (let i = 0; i < n; i += 1) {
+  const parts = String(text ?? "").match(TOKEN_RE) ?? [];
+  let units = 0;
+  for (let i = 0; i < parts.length; i++) {
     const tok = parts[i];
-    const o = tok.charCodeAt(0);
-    if (o >= 65 && o <= 90 || o >= 97 && o <= 122) {
-      if (tok.length <= 1 || isSimpleLatinWord(tok)) {
-        total += Math.ceil(tok.length / 2.5);
-      } else {
-        total += Math.max(Math.ceil(tok.length * 0.72), 1 + countCaseTransitions(tok));
-      }
-    } else if (o >= 48 && o <= 57) {
-      total += Math.ceil(tok.length / 2);
-    } else if (o === 10 || o === 13) {
-      total += 1;
-    } else if (o === 32 || o === 9) {
-      const nextCode = i + 1 < n ? parts[i + 1].charCodeAt(0) : 0;
-      if (tok.length === 1 && isSpaceMergeableNext(nextCode)) {
-      } else if (tok.length === 1) {
-        total += 1;
-      } else {
-        total += Math.ceil(tok.length / 3);
-      }
-    } else if (o >= 33 && o <= 126) {
-      total += Math.max(1, Math.ceil(tok.length * 0.75));
-    } else if (o >= 13312 && o <= 19903 || o >= 63744 && o <= 64255) {
-      total += 2.5;
-    } else if (o >= 12352 && o <= 12543 || o >= 19968 && o <= 40959 || o >= 44032 && o <= 55215 || o >= 12288 && o <= 12351 || o >= 65280 && o <= 65519) {
-      total += 2;
+    const c = tok.codePointAt(0);
+    if (c > 65535) {
+      units += 48;
+    } else if (c >= 128) {
+      const shift = (c & 3) * 2;
+      units += 12 * (1 + (BMP_COSTS[c >> 2] >> shift & 3));
+    } else if (c >= 65 && c <= 90 || c >= 97 && c <= 122) {
+      units += wordUnits(tok);
+    } else if (c === 32 || c === 9) {
+      if (tok.length === 1 && isSpaceMergeableNext(parts[i + 1]?.charCodeAt(0))) continue;
+      units += 12 * Math.ceil(tok.length / 3);
+    } else if (c >= 48 && c <= 57) {
+      units += 12 * Math.ceil(tok.length / 3);
     } else {
-      total += Buffer.byteLength(tok, "utf8");
+      units += c === 13 ? 12 : Math.max(12, tok.length * 9);
     }
   }
-  return Math.ceil(total);
+  return Math.ceil(units / 12);
 }
 
 // clients/plugins/claude-code/hooks/scripts/lib/query.js
@@ -492,9 +520,10 @@ function stripHostWrappers(s) {
 // clients/plugins/claude-code/hooks/scripts/lib/agent-memory.js
 var AGENT_TYPE_SET = new Set(AGENT_MEMORY_TYPES);
 function reviewNotice(item) {
-  const reasons = new Set((Array.isArray(item?.reviews) ? item.reviews : []).map((r) => r.reason));
+  const reviews = Array.isArray(item?.reviews) ? item.reviews : [];
+  const reasons = new Set(reviews.map((r) => r.note === "upstream_memory_forgotten" ? "removed" : r.reason));
   const notes = [];
-  if (reasons.has("purge")) notes.push("source removed");
+  if (reasons.has("purge") || reasons.has("removed")) notes.push("source removed");
   if (reasons.has("correct")) notes.push("source corrected");
   if (item?.needs_review || item?.tags?.needs_review || item?.tags?.stale || item?.stale_reason) notes.push("source changed");
   if (notes.length || reasons.size) return `[Needs review${notes.length ? `: ${notes.join("; ")}` : ""}]`;
@@ -1289,13 +1318,26 @@ function isSetupMessage2(message) {
     (list) => Array.isArray(list) && list.some(isJoin)
   );
 }
-var MEMORY_CLEANUP_TOOL2 = /^(?:everos_)?memory_(?:audit|purge|correct|correct_batch)$/i;
-var MCP_DISPATCH_TOOL2 = /^(?:call_mcp_tool|use_mcp_tool|mcp_call)$/i;
+var MEMORY_CLEANUP_TOOL2 = /^(?:mcp_everos_everos_|mcp_everos_|everos_)?memory_(?:audit|purge|correct|correct_batch)$/i;
+var MCP_DISPATCH_TOOL2 = /^(?:call_mcp_tool|use_mcp_tool|mcp_call|calldynamictool)$/i;
 var CODE_RUNNER_TOOL2 = /^(?:exec|code_execution|js_repl|run_code)$/i;
-var CODE_CLEANUP_REF2 = /\b(?:tools\s*(?:\.\s*|\[\s*['"])|mcp__[\w-]+__)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b/i;
+var CODE_CLEANUP_REF2 = /\b(?:tools\s*(?:\.\s*|\[\s*['"])|mcp__[\w-]+__|mcp_everos_(?:everos_)?)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b/i;
+function unwrapString2(value) {
+  if (typeof value !== "string") return "";
+  let text = value.trim();
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    try {
+      const decoded = JSON.parse(text);
+      if (typeof decoded === "string") text = decoded.trim();
+    } catch {
+    }
+  }
+  return text;
+}
 function isMemoryCleanupTool2(name) {
-  if (typeof name !== "string" || !name) return false;
-  const tail = name.split(/__|[.:/]/).at(-1) ?? "";
+  const raw = unwrapString2(name);
+  if (!raw) return false;
+  const tail = raw.split(/__|[.:/]/).at(-1) ?? "";
   return MEMORY_CLEANUP_TOOL2.test(tail);
 }
 function isWrappedMemoryCleanupCall2(call) {
@@ -1314,7 +1356,10 @@ function isWrappedMemoryCleanupCall2(call) {
       }
     }
     if (parsed && typeof parsed === "object") {
-      return [parsed.ToolName, parsed.tool_name, parsed.tool, parsed.name].some(isMemoryCleanupTool2);
+      const rawServer = parsed.ServerName ?? parsed.server_name ?? parsed.namespace ?? parsed.server;
+      const server = unwrapString2(rawServer);
+      if (server && !/everos/i.test(server)) return false;
+      return [parsed.ToolName, parsed.toolName, parsed.tool_name, parsed.tool, parsed.name].some(isMemoryCleanupTool2);
     }
     return false;
   }
@@ -1629,65 +1674,77 @@ function replaceEngineIdentity2(state, id) {
 }
 
 // clients/plugins/codex/hooks/scripts/lib/tokens.js
+import { inflateSync as inflateSync2 } from "node:zlib";
 var TOKEN_RE2 = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af\u3000-\u303f\uff00-\uffef]|[A-Za-z]+|[0-9]+|\r?\n|[ \t]+|[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]+|[\s\S]/gu;
-function isSimpleLatinWord2(tok) {
-  for (let i = 1; i < tok.length; i += 1) {
-    const c = tok.charCodeAt(i);
-    if (c < 97 || c > 122) return false;
-  }
-  return true;
-}
-function countCaseTransitions2(tok) {
-  let n = 0;
-  for (let i = 1; i < tok.length; i += 1) {
-    const prev = tok.charCodeAt(i - 1);
-    const cur = tok.charCodeAt(i);
-    if (prev >= 97 && prev <= 122 && cur >= 65 && cur <= 90) n += 1;
-  }
-  return n;
-}
 function isSpaceMergeableNext2(code) {
   return code >= 65 && code <= 90 || code >= 97 && code <= 122 || code >= 33 && code <= 47 || code >= 58 && code <= 64 || code >= 91 && code <= 96 || code >= 123 && code <= 126;
 }
+var BMP_COSTS2 = inflateSync2(Buffer.from(
+  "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",
+  "base64"
+));
+var COMMON_PAIRS2 = [
+  67026926,
+  17188880,
+  675221,
+  1065019,
+  30326014,
+  673840,
+  147601,
+  671761,
+  45022975,
+  262161,
+  786449,
+  16804121,
+  17598489,
+  17318237,
+  33488110,
+  9357712,
+  1050624,
+  17975637,
+  5030100,
+  17752473,
+  9354623,
+  16401,
+  4219025,
+  524288,
+  307217,
+  17
+];
+function wordUnits2(word) {
+  let uncommon = 0;
+  let prev = (word.charCodeAt(0) | 32) - 97;
+  for (let i = 1; i < word.length; i++) {
+    const code = word.charCodeAt(i);
+    const next = (code | 32) - 97;
+    if (code < 97 || !(COMMON_PAIRS2[prev] & 1 << next)) uncommon++;
+    prev = next;
+  }
+  return Math.max(12, word.length * 3, 10 * (1 + uncommon));
+}
 function estimateTokens2(text) {
-  const s = String(text ?? "");
-  if (!s) return 0;
-  const parts = s.match(TOKEN_RE2);
-  if (!parts) return 0;
-  let total = 0;
-  const n = parts.length;
-  for (let i = 0; i < n; i += 1) {
+  const parts = String(text ?? "").match(TOKEN_RE2) ?? [];
+  let units = 0;
+  for (let i = 0; i < parts.length; i++) {
     const tok = parts[i];
-    const o = tok.charCodeAt(0);
-    if (o >= 65 && o <= 90 || o >= 97 && o <= 122) {
-      if (tok.length <= 1 || isSimpleLatinWord2(tok)) {
-        total += Math.ceil(tok.length / 2.5);
-      } else {
-        total += Math.max(Math.ceil(tok.length * 0.72), 1 + countCaseTransitions2(tok));
-      }
-    } else if (o >= 48 && o <= 57) {
-      total += Math.ceil(tok.length / 2);
-    } else if (o === 10 || o === 13) {
-      total += 1;
-    } else if (o === 32 || o === 9) {
-      const nextCode = i + 1 < n ? parts[i + 1].charCodeAt(0) : 0;
-      if (tok.length === 1 && isSpaceMergeableNext2(nextCode)) {
-      } else if (tok.length === 1) {
-        total += 1;
-      } else {
-        total += Math.ceil(tok.length / 3);
-      }
-    } else if (o >= 33 && o <= 126) {
-      total += Math.max(1, Math.ceil(tok.length * 0.75));
-    } else if (o >= 13312 && o <= 19903 || o >= 63744 && o <= 64255) {
-      total += 2.5;
-    } else if (o >= 12352 && o <= 12543 || o >= 19968 && o <= 40959 || o >= 44032 && o <= 55215 || o >= 12288 && o <= 12351 || o >= 65280 && o <= 65519) {
-      total += 2;
+    const c = tok.codePointAt(0);
+    if (c > 65535) {
+      units += 48;
+    } else if (c >= 128) {
+      const shift = (c & 3) * 2;
+      units += 12 * (1 + (BMP_COSTS2[c >> 2] >> shift & 3));
+    } else if (c >= 65 && c <= 90 || c >= 97 && c <= 122) {
+      units += wordUnits2(tok);
+    } else if (c === 32 || c === 9) {
+      if (tok.length === 1 && isSpaceMergeableNext2(parts[i + 1]?.charCodeAt(0))) continue;
+      units += 12 * Math.ceil(tok.length / 3);
+    } else if (c >= 48 && c <= 57) {
+      units += 12 * Math.ceil(tok.length / 3);
     } else {
-      total += Buffer.byteLength(tok, "utf8");
+      units += c === 13 ? 12 : Math.max(12, tok.length * 9);
     }
   }
-  return Math.ceil(total);
+  return Math.ceil(units / 12);
 }
 
 // clients/plugins/codex/hooks/scripts/lib/query.js
@@ -2495,6 +2552,13 @@ var STATE_MAX_ALLOWED_TURNS3 = 200;
 var STATE_MAX_COMPACTIONS3 = 100;
 var STATE_MAX_LEDGER_IDS3 = 500;
 
+// clients/plugins/antigravity/hooks/scripts/lib/tokens.js
+import { inflateSync as inflateSync3 } from "node:zlib";
+var BMP_COSTS3 = inflateSync3(Buffer.from(
+  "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",
+  "base64"
+));
+
 // clients/plugins/antigravity/hooks/scripts/lib/query.js
 var NOISE_TAGS3 = [
   "system-reminder",
@@ -2556,13 +2620,26 @@ function isSetupMessage3(message) {
     (list) => Array.isArray(list) && list.some(isJoin)
   );
 }
-var MEMORY_CLEANUP_TOOL3 = /^(?:everos_)?memory_(?:audit|purge|correct|correct_batch)$/i;
-var MCP_DISPATCH_TOOL3 = /^(?:call_mcp_tool|use_mcp_tool|mcp_call)$/i;
+var MEMORY_CLEANUP_TOOL3 = /^(?:mcp_everos_everos_|mcp_everos_|everos_)?memory_(?:audit|purge|correct|correct_batch)$/i;
+var MCP_DISPATCH_TOOL3 = /^(?:call_mcp_tool|use_mcp_tool|mcp_call|calldynamictool)$/i;
 var CODE_RUNNER_TOOL3 = /^(?:exec|code_execution|js_repl|run_code)$/i;
-var CODE_CLEANUP_REF3 = /\b(?:tools\s*(?:\.\s*|\[\s*['"])|mcp__[\w-]+__)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b/i;
+var CODE_CLEANUP_REF3 = /\b(?:tools\s*(?:\.\s*|\[\s*['"])|mcp__[\w-]+__|mcp_everos_(?:everos_)?)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b/i;
+function unwrapString3(value) {
+  if (typeof value !== "string") return "";
+  let text = value.trim();
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    try {
+      const decoded = JSON.parse(text);
+      if (typeof decoded === "string") text = decoded.trim();
+    } catch {
+    }
+  }
+  return text;
+}
 function isMemoryCleanupTool3(name) {
-  if (typeof name !== "string" || !name) return false;
-  const tail = name.split(/__|[.:/]/).at(-1) ?? "";
+  const raw = unwrapString3(name);
+  if (!raw) return false;
+  const tail = raw.split(/__|[.:/]/).at(-1) ?? "";
   return MEMORY_CLEANUP_TOOL3.test(tail);
 }
 function isWrappedMemoryCleanupCall3(call) {
@@ -2581,7 +2658,10 @@ function isWrappedMemoryCleanupCall3(call) {
       }
     }
     if (parsed && typeof parsed === "object") {
-      return [parsed.ToolName, parsed.tool_name, parsed.tool, parsed.name].some(isMemoryCleanupTool3);
+      const rawServer = parsed.ServerName ?? parsed.server_name ?? parsed.namespace ?? parsed.server;
+      const server = unwrapString3(rawServer);
+      if (server && !/everos/i.test(server)) return false;
+      return [parsed.ToolName, parsed.toolName, parsed.tool_name, parsed.tool, parsed.name].some(isMemoryCleanupTool3);
     }
     return false;
   }

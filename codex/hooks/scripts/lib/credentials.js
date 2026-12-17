@@ -13,15 +13,31 @@ export function isSetupMessage(message) {
   );
 }
 
-const MEMORY_CLEANUP_TOOL = /^(?:everos_)?memory_(?:audit|purge|correct|correct_batch)$/i;
-const MCP_DISPATCH_TOOL = /^(?:call_mcp_tool|use_mcp_tool|mcp_call)$/i;
+const MEMORY_CLEANUP_TOOL =
+  /^(?:mcp_everos_everos_|mcp_everos_|everos_)?memory_(?:audit|purge|correct|correct_batch)$/i;
+const MCP_DISPATCH_TOOL = /^(?:call_mcp_tool|use_mcp_tool|mcp_call|calldynamictool)$/i;
 const CODE_RUNNER_TOOL = /^(?:exec|code_execution|js_repl|run_code)$/i;
 const CODE_CLEANUP_REF =
-  /\b(?:tools\s*(?:\.\s*|\[\s*['"])|mcp__[\w-]+__)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b/i;
+  /\b(?:tools\s*(?:\.\s*|\[\s*['"])|mcp__[\w-]+__|mcp_everos_(?:everos_)?)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b/i;
+
+function unwrapString(value) {
+  if (typeof value !== "string") return "";
+  let text = value.trim();
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    try {
+      const decoded = JSON.parse(text);
+      if (typeof decoded === "string") text = decoded.trim();
+    } catch {
+      // Keep raw string when not valid JSON-encoded text.
+    }
+  }
+  return text;
+}
 
 export function isMemoryCleanupTool(name) {
-  if (typeof name !== "string" || !name) return false;
-  const tail = name.split(/__|[.:/]/).at(-1) ?? "";
+  const raw = unwrapString(name);
+  if (!raw) return false;
+  const tail = raw.split(/__|[.:/]/).at(-1) ?? "";
   return MEMORY_CLEANUP_TOOL.test(tail);
 }
 
@@ -41,7 +57,10 @@ function isWrappedMemoryCleanupCall(call) {
       }
     }
     if (parsed && typeof parsed === "object") {
-      return [parsed.ToolName, parsed.tool_name, parsed.tool, parsed.name].some(isMemoryCleanupTool);
+      const rawServer = parsed.ServerName ?? parsed.server_name ?? parsed.namespace ?? parsed.server;
+      const server = unwrapString(rawServer);
+      if (server && !/everos/i.test(server)) return false;
+      return [parsed.ToolName, parsed.toolName, parsed.tool_name, parsed.tool, parsed.name].some(isMemoryCleanupTool);
     }
     return false;
   }

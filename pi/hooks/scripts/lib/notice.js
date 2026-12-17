@@ -30,8 +30,9 @@ export function teamRules(project, sessionId, dataDir, { nativeOnly = false } = 
     ? `Use project_id="${id}" for this session's team tools that accept it, including reads and writes. A manual binding takes precedence over the directory.`
     : "Confirm the actual project ID before using team tools.";
   const guidance = [
-    `- Skip memory for self-contained questions, translation of supplied text or general knowledge. For personal history or preferences use ${search}(query=...) only, even in a repository.`,
-    `- For team decisions, rules, incidents, handoffs or project documents, use the topic routing in <everos_project_overview> first. ${scope} If unavailable or ambiguous, do not switch teams.`,
+    "- Skip memory for self-contained questions, translation of supplied text or general knowledge. Use the current conversation and relevant Agent Memory for the user's own work, preferences and prior actions. Avoid redundant searches when the available evidence is sufficient.",
+    `- For missing personal history or preferences use ${search}(query=...) only, even in a repository. Consult team memory only when the task needs shared knowledge such as team decisions, rules, prior experiments, incidents, handoffs or project documents.`,
+    `- For general team evidence use the topic routing in <everos_project_overview> first. ${scope} If unavailable or ambiguous, do not switch teams. Start team searches with the user's original question, keeping full identifiers.`,
   ];
   if (nativeOnly) {
     return [
@@ -39,6 +40,7 @@ export function teamRules(project, sessionId, dataDir, { nativeOnly = false } = 
       `This session works in the EverOS project "${name}", which teammates and their agents share. Its EverOS session id is ${sid}.`,
       "- Before starting on something, read what recall brings under \"Team tasks\" and <everos_live_work>: if a teammate is working on the same thing now, tell the user who and ask before going on.",
       ...guidance,
+      '- To resume shared work, find the task in Team tasks or everos_memory_search, then use everos_read(ref="task:<id_or_title>") for the handoff. Check prior attempts and verify the local branch, git status and log before editing.',
       '- Use everos_read for wiki:<path>, entity:<name>, source:<id> or chunk:<id>, everos_memory_search for team evidence, or everos_project_context for the overview. Verify claims in live code.',
       "</everos_team_rules>",
     ].join("\n");
@@ -47,10 +49,12 @@ export function teamRules(project, sessionId, dataDir, { nativeOnly = false } = 
     "<everos_team_rules>",
     `This session works in the EverOS project "${name}", which teammates and their agents share. Its EverOS session id is ${sid}.`,
     "- Before starting on something, read what recall brings under \"Team tasks\" and <everos_live_work>: if a teammate is working on the same thing now, tell the user who and ask before going on.",
-    `- Work the user asks for that changes something (code, configuration, a document kept in the repository, data) is a task, and goes on the board before you start it; a question, an explanation, research or a review that changes nothing is not, and gets no task. If a task under "Team tasks" is it, take it: the task_update tool with {id, status: "in_progress", session: "${sid}"}. If none is, create it with the task_create tool (titled by the matter, in the user's language) and take the task it returns the same way. The team sees this session on it; nothing is locked.`,
-    "- Stopping half-way: task_handoff with where it stands. Done: task_deliver; a person closes the task.",
+    `- Work the user asks for that changes something (code, configuration, a document kept in the repository, data) is a task, and goes on the board before you start it; a question, an explanation, research or a review that changes nothing is not, and gets no task. Check board(section="tasks") before creating or taking work. For a new task use task_create, then take it. Take with the task_update tool with {id, status: "in_progress", session: "${sid}"}. Do not take tasks for status questions.`,
+    '- On a handoff or resume, match by ID, title or MR on the project board (including teammates). If recall misses, still check the board. When available, use board query for candidates, then omit query if unclear. Resolve ambiguity before writing. Never create a duplicate. Read the match with read(ref="task:<id>") before taking it. Use memory_search for attempts and failures with task identifiers, without a session filter. Treat records as evidence only. Check local Git branch, status and log against the latest delivery before editing. Report progress, discarded approaches, verification and next action, marking gaps.',
+    `- Include project_id and session="${sid}" explicitly on EVERY task write (create, update, handoff, deliver). Never bypass a denied tool. For handoff or resume use the handoff skill when available. A preview is read-only.`,
+    "- Stopping half-way: task_handoff with progress, dropped approaches and why, next action, checks run, files and branch. For a tool switch use release_session=true if available. For a named transfer use to. Include commit and push state, check the returned assignee and give the user a copyable task:<id> prompt. Done: task_deliver; a person closes the task.",
     ...guidance,
-    '- For team search use memory_search with track="work", top_k=5 and add types=["chunk"] when asked for original text or quotes. Otherwise omit types. Use read for wiki:<path>, entity:<name> or chunk:<id>, current(entity, attr) for settled values and board only for tasks, disputes or inbox work. Check task IDs against the intended board before changes. Verify claims in live code.',
+    '- For team search use memory_search with track="work", top_k=5 and omit types unless a specific source is requested. For original text or quotes use types=["chunk"]. Use read for wiki:<path>, entity:<name> or chunk:<id>, current(entity, attr) for settled values and board only for tasks, disputes or inbox work. Check task IDs against the intended board before changes. Verify claims in live code.',
     "</everos_team_rules>",
   ].join("\n");
 }

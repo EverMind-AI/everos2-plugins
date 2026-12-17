@@ -1,7 +1,7 @@
 import { includesCredential } from "./credentials.js";
 import { AGENT_QUERY_MAX_CHARS } from "./constants.js";
 import { stripHostWrappers } from "./query.js";
-import { estimateTokens, safeSliceEnd } from "./tokens.js";
+import { estimateHistoryTokens, safeSliceEnd } from "./tokens.js";
 
 const HOST_MAP = {
   "claude-code": "claude_code",
@@ -87,7 +87,7 @@ function packHistory(before, fitsEnvelope) {
 
   const fits = (pairs) => pairs.reduce((n, [, s]) => n + s.length, 0) <= HISTORY_MAX_CHARS
     && fitsEnvelope(pairs)
-    && pairs.reduce((n, [, s]) => n + estimateTokens(s), 0) <= HISTORY_MAX_TOKENS;
+    && pairs.reduce((n, [, s]) => n + estimateHistoryTokens(s), 0) <= HISTORY_MAX_TOKENS;
   let history = [];
   for (const turn of turns.reverse()) {
     const candidate = [...turn, ...history];
