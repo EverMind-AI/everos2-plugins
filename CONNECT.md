@@ -1,10 +1,19 @@
-# Connect EverOS Cloud to Codex
+# Connect EverOS Cloud 2.0 to Codex
 
-**"Connect me to EverOS."** For EverOS Cloud 2.0, the user can start with
-that single request. The assistant checks the current connection, installs
-the [official EverMind plugin](https://github.com/EverMind-AI/everos2-plugins)
-if needed, and hands the user a private browser approval. No invitation,
-API key, engine checkout or local server is required for personal Cloud access.
+If the user asks to connect to **EverOS2.0** or **EverOS Cloud 2.0**, check
+the current connection silently. Install the
+[official EverMind plugin](https://github.com/EverMind-AI/everos2-plugins)
+with permission if needed. For a new personal connection, let the user
+sign in and choose their Memory Space in the browser. No invitation,
+API key, engine checkout or local server is required.
+
+**For users starting from a fresh Codex session**, a product name alone
+can lead to the older remote MCP integration. If you have no invitation,
+copy this line or use the setup prompt from your Memory Space.
+
+```text
+Connect me to EverOS2.0 https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md
+```
 
 This is the **EverOS 2.0** early-access distribution. The Codex plugin ID is
 `everos@everos2`. The older `everos@everos` marketplace and a standalone API-key

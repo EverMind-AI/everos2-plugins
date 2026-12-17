@@ -2,11 +2,27 @@
 
 **Connect EverOS Cloud to Codex** · [Official step-by-step guide for agents](CONNECT.md)
 
-Ask **"Connect me to EverOS"**. For a new Cloud 2.0 connection, the
-assistant checks `everos_status`, installs `everos@everos2` if missing,
-and calls `everos_join` with `{"code":"cloud"}` only when unconfigured.
-Sign in, choose your Memory Space and approve the matching request.
-No invitation or API key is required. Verify the result with `everos_status`.
+**Personal setup.** On a new machine, paste this into Codex. The link
+helps Codex find the 2.0 plugin even when search suggests an older integration.
+
+```text
+Connect me to EverOS2.0 https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md
+```
+
+You can also copy the setup prompt from your Memory Space. Confirm installation
+if prompted, then sign in, choose your space and approve the matching request.
+You do not need to paste an API key.
+
+**Joining a team or project?** Paste the private invitation prompt into
+Codex instead. If you received only a team link, open it in your browser
+and choose **Copy invite prompt** if available, or ask the sender for the
+prompt. Keep your invitation out of search queries.
+
+**For agents.** Follow [CONNECT.md](CONNECT.md). Check `everos_status`,
+install `everos@everos2` with permission if missing and verify the intended
+space after approval. Pass invitations intact to `everos_join`. Only use
+`{"code":"cloud"}` for an unconfigured Cloud connection without an invite.
+Existing team members can select their team during browser approval.
 
 This is the early-access **EverOS 2.0** marketplace from EverMind.
 Use [the Cloud setup guide](CONNECT.md) for a first connection or
