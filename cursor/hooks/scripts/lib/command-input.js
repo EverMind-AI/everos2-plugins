@@ -13,6 +13,8 @@ export function parseCommand(prompt) {
   // Authorization is opt-in. Never strip quotes, code blocks or tool output
   // to turn a piece of conversation into a sign-in confirmation.
   const raw = String(prompt ?? "").trim();
+  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
+  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
   if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
   if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };

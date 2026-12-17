@@ -7,6 +7,7 @@ import { stripVTControlCharacters } from "node:util";
 import { adapters, pluginHosts } from "./adapters.mjs";
 import { discover, hosts } from "./catalog.mjs";
 import { localState, readSnapshot, verifyDestination } from "./transfer.mjs";
+import { onboarding } from "../../claude-code/hooks/scripts/lib/connection.js";
 import { loadConfig } from "../../claude-code/hooks/scripts/lib/config.js";
 import { createClient, deadline } from "../../claude-code/hooks/scripts/lib/everos.js";
 import { connectionKey, sessionIdFor } from "../../claude-code/hooks/scripts/lib/state.js";
@@ -50,7 +51,7 @@ export function readJson(file) {
 export function taskContext(host, env = process.env) {
   if (!pluginHosts.includes(host)) throw new Error("Unknown initiating plugin host.");
   const config = loadConfig(env, { assistant: host });
-  if (!config.url || !config.key) throw new Error("Connect this plugin to EverOS first.");
+  if (!config.url || !config.key) throw new Error(onboarding(config, env));
   const fingerprint = hash(connectionKey(config));
   const dir = path.join(config.dataDir, "history-imports", fingerprint);
   const sourceRoots = env.EVEROS_HISTORY_SOURCES ? readJson(env.EVEROS_HISTORY_SOURCES) : hosts;

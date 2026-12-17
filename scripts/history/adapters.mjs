@@ -15,21 +15,13 @@ import { syncHistory as opencodeSync } from "../../opencode/hooks/scripts/lib/sy
 import { syncHistory as dshSync } from "../../dsh/hooks/scripts/lib/sync-history.js";
 import { syncHistory as cursorSync } from "../../cursor/hooks/scripts/lib/sync-history.js";
 
-import { lockPersonal as claudeLock } from "../../claude-code/hooks/scripts/lib/commands.js";
-import { lockPersonal as codexLock } from "../../codex/hooks/scripts/lib/commands.js";
-import { lockPersonal as agyLock } from "../../antigravity/hooks/scripts/lib/commands.js";
-import { lockPersonal as piLock } from "../../pi/hooks/scripts/lib/commands.js";
-import { lockPersonal as opencodeLock } from "../../opencode/hooks/scripts/lib/commands.js";
-import { lockPersonal as dshLock } from "../../dsh/hooks/scripts/lib/commands.js";
-import { lockPersonal as cursorLock } from "../../cursor/hooks/scripts/lib/commands.js";
-
-import { seal as claudeSeal } from "../../claude-code/hooks/scripts/lib/session.js";
-import { seal as codexSeal } from "../../codex/hooks/scripts/lib/session.js";
-import { seal as agySeal } from "../../antigravity/hooks/scripts/lib/session.js";
-import { seal as piSeal } from "../../pi/hooks/scripts/lib/session.js";
-import { seal as opencodeSeal } from "../../opencode/hooks/scripts/lib/session.js";
-import { seal as dshSeal } from "../../dsh/hooks/scripts/lib/session.js";
-import { seal as cursorSeal } from "../../cursor/hooks/scripts/lib/session.js";
+import { lockPersonal as claudeLock, seal as claudeSeal } from "../../claude-code/hooks/scripts/lib/session.js";
+import { lockPersonal as codexLock, seal as codexSeal } from "../../codex/hooks/scripts/lib/session.js";
+import { lockPersonal as agyLock, seal as agySeal } from "../../antigravity/hooks/scripts/lib/session.js";
+import { lockPersonal as piLock, seal as piSeal } from "../../pi/hooks/scripts/lib/session.js";
+import { lockPersonal as opencodeLock, seal as opencodeSeal } from "../../opencode/hooks/scripts/lib/session.js";
+import { lockPersonal as dshLock, seal as dshSeal } from "../../dsh/hooks/scripts/lib/session.js";
+import { lockPersonal as cursorLock, seal as cursorSeal } from "../../cursor/hooks/scripts/lib/session.js";
 
 import {
   hermesTranscript,

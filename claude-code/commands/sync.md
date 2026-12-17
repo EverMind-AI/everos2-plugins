@@ -1,5 +1,5 @@
 ---
-description: "Sync this session's full local history to EverOS, optionally locking it to personal space or a project"
+description: "Sync this session's history for the current connection to personal memory or a project"
 argument-hint: "[--personal | project name or id]"
 disable-model-invocation: true
 ---

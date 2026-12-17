@@ -205,7 +205,8 @@ export function apply(ctx) {
     off: "Stop uploading this session to EverOS",
     on: "Resume EverOS for new messages in this session",
     personal: "Keep this session in personal memory only",
-    confirm: "Allow this assistant to share the default key after checking the identity",
+    profile: "List, select, add or remove saved EverOS connections",
+    confirm: "Confirm a changed identity",
     web: "Open EverOS or confirm a browser sign-in with six digits",
     status: "Show this session's EverOS upload state and destination",
     sync: "Explicitly upload this session's complete local history",
@@ -215,12 +216,13 @@ export function apply(ctx) {
       ctx.commands.register({
         name: `everos-${name}`,
         description,
+        ...(name === "profile" ? { input: { hint: "list, here, default, remove or cancel" } } : {}),
         ...(name === "confirm" ? { input: { hint: "confirmation code" } } : {}),
         ...(name === "sync" ? { input: { hint: "[project name or id | --personal]" } } : {}),
         async handler({ agent, rawInput = "", signal }) {
           try {
             signal?.throwIfAborted();
-            if (!["sync", "web", "confirm"].includes(name) && rawInput.trim()) return { kind: "error", text: `EverOS: ${name} does not accept arguments.` };
+            if (!["sync", "web", "confirm", "profile"].includes(name) && rawInput.trim()) return { kind: "error", text: `EverOS: ${name} does not accept arguments.` };
             const command = parseCommand(`/everos:${name}${rawInput}`);
             if (!command || command.error) return { kind: "error", text: command?.error ?? "EverOS: invalid command." };
             const sessionId = bindHistory(agent);
@@ -313,7 +315,7 @@ export function apply(ctx) {
       const command = parseCommand(prompt);
       if (command && ctx.commands?.execute) {
         // Preserve the exact suffix, including invalid sync options, for registry validation.
-        const line = command.name === "web" ? (command.error ? "/everos-web invalid" : ("/everos-web " + (command.code ?? "")).trim()) : prompt.replace(/^(?:[/$]everos:|\/?everos\s+)(off|on|personal|status|sync|confirm)/i, "/everos-$1");
+        const line = command.name === "web" ? (command.error ? "/everos-web invalid" : ("/everos-web " + (command.code ?? "")).trim()) : prompt.replace(/^(?:[/$]everos:|\/?everos\s+)(off|on|personal|status|sync|confirm|profile)/i, "/everos-$1");
         await ctx.commands.execute(payload.agent, line, [], payload.signal ?? new AbortController().signal);
         return { kind: "reject" };
       }

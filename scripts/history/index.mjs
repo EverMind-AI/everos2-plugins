@@ -12,7 +12,7 @@ const help = `Usage: everos sync [WORKSPACE] [options]
 
 List local Claude Code, Codex, Antigravity, Pi, OpenCode, DSH, Hermes and
 Cursor CLI sessions, select by number or range, then confirm. Only your
-personal space receives history. Use Node.js 24+ for compressed Codex/DSH logs
+personal memory receives history. Use Node.js 24+ for compressed Codex/DSH logs
 and SQLite indexes (Antigravity, OpenCode, Hermes).
 
   --workspace PATH  Directory including subdirectories (default: current directory)
@@ -93,7 +93,7 @@ async function main() {
   if (selectedHosts.some(h => !Object.hasOwn(hosts, h))) throw new Error("Unknown host. See everos sync --help.");
   const workspace = fs.realpathSync(opts.workspace ?? positionals[0] ?? process.cwd());
   if (!fs.statSync(workspace).isDirectory()) throw new Error("Workspace must be a directory.");
-  const config = loadConfig();
+  const config = loadConfig(process.env, { useDefault: true, assistant: "cli" });
   console.log("Workspace", printable(workspace), "(including subdirectories)");
   const { items, warnings } = await discover(workspace, selectedHosts);
   for (const warning of warnings) console.error("Warning:", warning);
@@ -116,9 +116,10 @@ async function main() {
       if (input !== "all") selected = byNumber(items, input);
       display(selected, workspace);
     }
-    if (!config.url || !config.key) throw new Error("No engine connection. Run everos connect first.");
+    if (config.profileError) throw new Error(config.profileError);
+    if (!config.url || !config.key) throw new Error("No default EverOS connection. Choose an existing profile or sign in first.");
     const allowed = selected.filter(item => !item.blocked);
-    console.log("Personal space at", printable(new URL(config.url).origin), "profile", printable(config.profile),
+    console.log("Personal memory at", printable(new URL(config.url).origin), "profile", printable(config.profile),
       "subject", printable(config.subject ?? "(key owner)"));
     console.log("Selected", selected.length, "| eligible", allowed.length, "| blocked", selected.length - allowed.length);
     if (!allowed.length) { process.exitCode = 1; return; }
@@ -126,9 +127,9 @@ async function main() {
       await retrySelected(allowed, config, rl);
       return;
     }
-    console.log("This locks synced sessions to personal space and sends history including tool calls and results.");
+    console.log("Synced sessions will stay in personal memory. History includes tool calls and results.");
     console.log("Extraction can incur model costs. Close active sessions before syncing.");
-    if (rl && !/^y(es)?$/i.test((await rl.question("Upload to personal space? [y/N] ")).trim())) {
+    if (rl && !/^y(es)?$/i.test((await rl.question("Upload to personal memory? [y/N] ")).trim())) {
       return console.log("Cancelled.");
     }
   } finally { rl?.close(); }

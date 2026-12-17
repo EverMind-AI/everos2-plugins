@@ -83,6 +83,10 @@ export default function everosPiExtension(pi) {
           cwd: cwdOf(ctx),
           hostSessionId: sessionIdOf(ctx),
           signal,
+          switchPrompt: async ({ question, label }) => {
+            if (!ctx?.hasUI || typeof ctx.ui?.confirm !== "function") return "browser";
+            return await ctx.ui.confirm(label, question) === true && !signal?.aborted ? "here" : "cancel";
+          },
         });
         if (!res.ok) throw new Error(res.text);
         return {
@@ -95,7 +99,7 @@ export default function everosPiExtension(pi) {
 
   if (typeof pi.registerCommand === "function") {
     pi.registerCommand("everos", {
-      description: "EverOS memory controls: /everos status | confirm <code> | off | on | personal | sync | web [code]",
+      description: "EverOS memory controls: /everos status | profile list | confirm <code> | off | on | personal | sync | web [code]",
       async handler(args, ctx) {
         const config = loadConfig();
         const sessionId = sessionIdOf(ctx);

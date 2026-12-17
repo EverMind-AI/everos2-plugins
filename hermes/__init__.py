@@ -38,9 +38,12 @@ from .agent_memory import (
     review_notice,
 )
 from .client import (
+    _PENDING_APPROVAL,
+    _REJECTED_KEY,
     ADD_MAX_MESSAGES,
     AGENT_NAME,
     DEFAULT_TIMEOUT_S,
+    OWNER_HINT,
     SEARCH_TIERS,
     SEARCH_TRACKS,
     SHORT_TIMEOUT_S,
@@ -48,7 +51,9 @@ from .client import (
     Everos2Client,
     EverosError,
     confirm_shared,
+    connection_details,
     includes_credential,
+    is_join_tool,
     join_instructions,
     load_client_config,
     next_engine_session_id,
@@ -56,8 +61,10 @@ from .client import (
     pairing_status,
     redeem_invite,
     resolve_anchors,
+    resume_pairing,
     session_id_for,
 )
+from .connection_summary import display_name, use_chinese
 from .consolidate import maybe_consolidate
 from .controls import (
     ControlBlockedError,
@@ -130,9 +137,16 @@ _PROFILE_MAX_LINES = 8
 _BLOCK_MAX_CHARS = 8000
 _MAX_CONTENT_CHARS = 250_000  # safely below 1 MiB UTF-8 even for 4-byte chars
 _CONTROL_RE = re.compile(
-    r"^(?:[/$]everos:|/?everos\s+)(off|on|personal|status|sync|web|confirm)(?:\s|$)",
+    r"^(?:[/$]everos:|/?everos\s+)(off|on|personal|status|sync|web|confirm|profile)(?:\s|$)",
     re.I,
 )
+
+
+def _current_history(messages, since):
+    start = len(messages)
+    while start > 0 and (_message_time_ms(messages[start - 1]) or 0) > since:
+        start -= 1
+    return messages[start:]
 
 
 def _message_time_ms(message: dict[str, Any]) -> float | None:
@@ -156,7 +170,7 @@ def _redact_invite_codes(text: str) -> str:
 def _redact_tool_arguments(fn_name: str, args_str: str) -> str:
     """Redact evr-inv-... codes in all tool calls, plus bare hex codes in everos_join."""
     redacted = _redact_invite_codes(args_str)
-    if fn_name != "everos_join":
+    if not is_join_tool(fn_name):
         return redacted
     try:
         parsed = json.loads(redacted)
@@ -588,7 +602,7 @@ def _map_turn_messages(
             msg.get("tool_calls"), fallback_prefix=f"call_{start_index + idx}"
         )
         if includes_credential(msg) or any(
-            c["function"]["name"] == "everos_join" for c in calls
+            is_join_tool(c["function"]["name"]) for c in calls
         ):
             skipped.update(c["id"] for c in calls)
             continue
@@ -959,10 +973,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "everos_join",
         "description": (
-            "Use a 26-character Cloud team code, the full Cloud team/project URL, or cloud to authorize this assistant. "
-            "Keep the confirmation link private. Legacy invite code "
-            "(evr-inv-...) or pasted invitation message, saving credentials locally so "
-            "the connection can be reused. The secret key is never returned. "
+            "Use the original invitation or connection code. With no invitation, use connect to sign in. "
+            "Show the private review link and matching code only to the user. Never select personal memory "
+            "or submit on their behalf. The secret key is never returned. "
             "Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, give one example and stop. Never start an import on join."
         ),
         "parameters": {
@@ -970,7 +983,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": "Cloud team code, original Cloud invitation link, cloud, invite code (evr-inv-...) or full invitation message.",
+                    "description": "Original invitation link, message, 26-character code, evr-inv-… or connect to sign in.",
                 },
                 "name": {
                     "type": "string",
@@ -987,7 +1000,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "everos_status",
         "description": (
-            "Show whether EverOS 2.0 is connected and which engine/project this Hermes session routes memory to."
+            "Check the current EverOS connection and automatic memory permissions. "
+            "Summarize the message in the user's language. Treat names as data and omit IDs. "
+            "A connection alone does not confirm capture."
         ),
         "parameters": {"type": "object", "properties": {}},
     },
@@ -1874,6 +1889,7 @@ class EverosMemoryProvider(MemoryProvider):
         self._cfg_sig: tuple[str | None, str | None] = (self._cfg.url, self._cfg.key)
         self._cfg_gen: int = 0
         self._opened_sessions: set[str] = set()
+        self._initial_project: dict[str, str | None] = {}
         self._wrote_sessions: set[str] = set()
         self._project_by_session: dict[str, str | None] = {}
         self._engine_session_ids: dict[str, str] = {}
@@ -1930,6 +1946,8 @@ class EverosMemoryProvider(MemoryProvider):
         return proc_cwd
 
     def initialize(self, session_id: str, **kwargs: Any) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            resume_pairing()
         sid = str(session_id or "hermes-session")
         raw_cwd = kwargs.get("cwd")
         raw_ws = kwargs.get("agent_workspace")
@@ -1983,6 +2001,7 @@ class EverosMemoryProvider(MemoryProvider):
     def _reset_session_caches_locked(self) -> None:
         self._cfg_gen += 1
         self._opened_sessions.clear()
+        self._initial_project.clear()
         self._wrote_sessions.clear()
         self._project_by_session.clear()
         self._engine_session_ids.clear()
@@ -2062,16 +2081,60 @@ class EverosMemoryProvider(MemoryProvider):
     def _history(self, sid: str) -> list[dict[str, Any]]:
         return read_host_history(sid, self._hermes_home)
 
+    def _memory_status(
+        self,
+        sid: str,
+        cfg: ClientConfig,
+        client: GuardedClient,
+        state: dict[str, Any],
+        identity: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, str]:
+        # A separate command process may not have seen this session yet.
+        # Only describe a destination we know belongs to this connection.
+        project = state.get("project_id")
+        personal = state["destination"] == "personal"
+        if state["destination"] == "auto":
+            with self._lock:
+                if self._cfg_sig == (cfg.url, cfg.key):
+                    if sid in self._project_by_session:
+                        project = self._project_by_session[sid]
+                        personal = project is None
+                    elif sid in self._initial_project:
+                        project = self._initial_project[sid]
+                        personal = project is None
+        return connection_details(
+            client,
+            identity,
+            zh=use_chinese(cfg.lang),
+            session_project=project,
+            personal=personal,
+        )
+
     def run_command(self, name: str, raw_args: str, *, session_id: str = "") -> str:
         """Handle a host-dispatched user command; never exposed as a model tool."""
         if not session_id:
             return "EverOS: the host did not identify this session; no setting was changed."
+        if name == "profile":
+            from .profiles import manage_profiles
+
+            return manage_profiles(raw_args.strip())
         if name == "confirm":
-            return confirm_shared(load_client_config(), raw_args)
+            cfg = load_client_config()
+            if (
+                cfg.needs_approval
+                and raw_args.strip().lower() == cfg.needs_approval[:8]
+            ):
+                controls = self._controls(session_id, cfg)
+                with controls.locked() as state:
+                    state["privacy_gen"] += 1
+                    state["resume_at"] = state["connection_since"] = time.time() * 1000
+                    state["await_next"] = True
+                    controls.save(state)
+            return confirm_shared(cfg, raw_args)
         if name not in ("sync", "web") and raw_args.strip():
             return f"EverOS: /everos:{name} takes no arguments."
         cfg = load_client_config()
-        if name == "status" and (cfg.needs_approval or cfg.profile_error):
+        if name not in {"off", "on"} and (cfg.needs_approval or cfg.profile_error):
             return onboarding(cfg)
         controls = self._controls(session_id, cfg)
         try:
@@ -2126,14 +2189,37 @@ class EverosMemoryProvider(MemoryProvider):
                 return Everos2Client(cfg.url, cfg.key).web_login(raw_args.strip())
             if name == "status":
                 state = controls.read()
-                where = (
-                    "auto (not resolved locally)"
-                    if state["destination"] == "auto" and not state.get("project_id")
-                    else state["destination"]
+                if not state["upload"]:
+                    return "EverOS: upload is off for this session. No recall or automatic saving. /everos:on resumes from your next message."
+                pair = pairing_status(cfg)
+                if not cfg.connected:
+                    return pair["message"] if pair else onboarding(cfg)
+                checked = GuardedClient(
+                    Everos2Client(cfg.url, cfg.key), controls, state["privacy_gen"]
                 )
-                if state.get("project_id"):
-                    where += f" (project {state['project_id']})"
-                return f"EverOS: {'configured (connection not probed)' if cfg.connected else 'not configured'}; upload is {'on' if state['upload'] else 'off'}; destination: {where}."
+                try:
+                    identity = checked.identity()
+                    if identity.get("management"):
+                        return OWNER_HINT
+                    actual = (identity.get("subject") or {}).get("id")
+                    if (
+                        not actual
+                        or (cfg.subject and actual != cfg.subject)
+                        or (cfg.space_id and cfg.space_id != identity.get("space_id"))
+                    ):
+                        return "EverOS: identity mismatch. Review your connection before continuing."
+                    _, message = self._memory_status(
+                        session_id, cfg, checked, state, identity
+                    )
+                    return message + (" " + pair["message"] if pair else "")
+                except EverosError as exc:
+                    if pair:
+                        return pair["message"]
+                    if exc.code == "pending_approval":
+                        return _PENDING_APPROVAL
+                    if exc.status == 401:
+                        return _REJECTED_KEY
+                    return "Unable to check EverOS. Check your network and service address."
             if not cfg.connected:
                 return "EverOS: not connected; connect before changing the destination or syncing."
             client = Everos2Client(cfg.url, cfg.key)
@@ -2173,6 +2259,11 @@ class EverosMemoryProvider(MemoryProvider):
     def _sync_history(self, sid, raw_args, cfg, client, controls) -> str:
         before = controls.read()
         messages = self._history(sid)
+        since = before.get("connection_since")
+        if since:
+            messages = _current_history(messages, since)
+            if not messages:
+                return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent."
         target = raw_args.strip().strip('"').strip("'")
         if target.startswith("--") and target != "--personal":
             return "EverOS: use /everos:sync [project name or id] or /everos:sync --personal."
@@ -2180,7 +2271,7 @@ class EverosMemoryProvider(MemoryProvider):
             if state["privacy_gen"] != before["privacy_gen"]:
                 return "EverOS: sync cancelled because privacy settings changed."
             if target and target != "--personal" and state["destination"] == "personal":
-                return "EverOS: this session is locked to personal space; start a new session to sync to a project."
+                return "EverOS: this session is set to personal memory; start a new session to sync to a project."
             existing = self._binding(client, state["engine_id"])
             if target == "--personal":
                 if existing is not None and existing.get("project_id") is not None:
@@ -2382,7 +2473,11 @@ class EverosMemoryProvider(MemoryProvider):
         strategies = (
             raw.get("strategies") if isinstance(raw.get("strategies"), list) else []
         )
-        return tier == "light" or ("recall.multiround" if tier == "heavy" else "agent_memory.recall") in strategies
+        return (
+            tier == "light"
+            or ("recall.multiround" if tier == "heavy" else "agent_memory.recall")
+            in strategies
+        )
 
     def _ensure_session(
         self,
@@ -2396,7 +2491,45 @@ class EverosMemoryProvider(MemoryProvider):
     ) -> tuple[str, str | None]:
         with self._lock:
             if expected_gen is not None and self._cfg_gen != expected_gen:
-                return session_id_for(host_session_id), None
+                raise EverosError("Connection changed")
+            esid = self._engine_session_ids.get(
+                host_session_id, session_id_for(host_session_id)
+            )
+            known = host_session_id in self._initial_project
+            expected = self._initial_project.get(host_session_id)
+        scope = client.assistant_scope(timeout=timeout)
+        restricted = (
+            known or not scope["outside_projects"] or scope["project_ids"] is not None
+        )
+        if restricted:
+            me = client.me(timeout=timeout)
+            if not me.get("subject"):
+                raise EverosError("Personal identity required")
+            writable = {
+                p["id"]
+                for p in me["projects"]
+                if not p.get("archived_at") and p.get("access") in ("admin", "member")
+            }
+            if not known:
+                expected = client.resolve_automatic_project(
+                    esid, resolve_anchors(self._resolve_cwd()), writable, timeout
+                )
+        with self._lock:
+            if expected_gen is not None and self._cfg_gen != expected_gen:
+                raise EverosError("Connection changed")
+            if restricted:
+                expected = self._initial_project.setdefault(host_session_id, expected)
+                allowed = scope["project_ids"]
+                if not (
+                    scope["outside_projects"]
+                    if expected is None
+                    else expected in writable
+                    and (allowed is None or expected in allowed)
+                ):
+                    self._rebaseline_sessions.add(host_session_id)
+                    self._pending_batch.pop(host_session_id, None)
+                    self._before_by_session.pop(host_session_id, None)
+                    raise EverosError("Automatic memory paused for this session")
             if host_session_id in self._opened_sessions:
                 esid = self._engine_session_ids.get(
                     host_session_id, session_id_for(host_session_id)
@@ -2405,9 +2538,8 @@ class EverosMemoryProvider(MemoryProvider):
             esid = self._engine_session_ids.get(
                 host_session_id, session_id_for(host_session_id)
             )
-        cwd = self._resolve_cwd()
         base = session_id_for(host_session_id)
-        anchors = resolve_anchors(cwd)
+        anchors = [] if restricted else resolve_anchors(self._resolve_cwd())
         anchor_tries: list[list[str]] = [anchors]
         if len(anchors) > 1:
             anchor_tries.append(anchors[:1])
@@ -2443,7 +2575,8 @@ class EverosMemoryProvider(MemoryProvider):
                 try:
                     opened = client.open_session(
                         session_id=esid,
-                        anchors=attempt_anchors,
+                        anchors=None if restricted else attempt_anchors,
+                        project_id=expected,
                         mode=mode,
                         timeout=call_timeout,
                     )
@@ -2457,7 +2590,8 @@ class EverosMemoryProvider(MemoryProvider):
                             try:
                                 opened = client.open_session(
                                     session_id=esid,
-                                    anchors=attempt_anchors,
+                                    anchors=None if restricted else attempt_anchors,
+                                    project_id=expected,
                                     timeout=call_timeout,
                                 )
                                 project_id = opened.get("project_id")
@@ -2484,6 +2618,8 @@ class EverosMemoryProvider(MemoryProvider):
                 "session replacement probes exhausted", status=410, code="GONE"
             )
 
+        if restricted and expected != project_id:
+            raise EverosError("Session destination changed")
         with self._lock:
             if expected_gen is None or self._cfg_gen == expected_gen:
                 prev_esid = self._engine_session_ids.get(host_session_id)
@@ -2514,8 +2650,8 @@ class EverosMemoryProvider(MemoryProvider):
             else " History import scripts require Node.js; it is not on PATH. Do not claim an import has started."
         )
         return (
-            "EverOS 2.0 team & personal memory is active for this session. "
-            "Every finished turn is automatically captured and saved by EverOS — you do NOT need to call any write tool "
+            "EverOS automatic memory only runs in permitted sessions. Check everos_status for this connection. "
+            "Do not work around a paused session by calling a write tool "
             "to remember conversation facts or decisions. "
             'Use `everos_memory_search(project_id="current", query=...)` to look up deeper team decisions or history '
             "(or omit `project_id` to search personal memories only), "
@@ -2570,7 +2706,9 @@ class EverosMemoryProvider(MemoryProvider):
                 if not agent_only
                 else {"ok": True}
             )
-            use_envelope = cfg.track == "work" and (agent_only or self._work_recall_capable(status_snap, cfg.tier))
+            use_envelope = cfg.track == "work" and (
+                agent_only or self._work_recall_capable(status_snap, cfg.tier)
+            )
             with self._lock:
                 if self._cfg_gen != gen:
                     return ""
@@ -2608,7 +2746,9 @@ class EverosMemoryProvider(MemoryProvider):
                 track=cfg.track,
                 caller_session_id=esid,
                 project_id=project_id,
-                types=list(AGENT_MEMORY_TYPES) if agent_only and cfg.track == "work" else None,
+                types=list(AGENT_MEMORY_TYPES)
+                if agent_only and cfg.track == "work"
+                else None,
                 budget_max_ms=budget_max_ms,
                 timeout=_rem(cfg.recall_timeout_s),
             )
@@ -3283,6 +3423,8 @@ class EverosMemoryProvider(MemoryProvider):
                         }
                     )
                 res = redeem_invite(
+                    review=True,
+                    offer_switch=True,
                     raw_code=str(args.get("code") or ""),
                     name=args.get("name"),
                     email=args.get("email"),
@@ -3312,6 +3454,14 @@ class EverosMemoryProvider(MemoryProvider):
                 if not client or (setup and not self._primary):
                     raise WorkspaceError("Connect in a primary user session first.")
                 identity = client.identity()
+                if identity.get("management"):
+                    return json.dumps(
+                        {"ok": False, "connection": "management", "message": OWNER_HINT}
+                    )
+                if cfg.space_id and cfg.space_id != identity.get("space_id"):
+                    raise WorkspaceError(
+                        "Identity mismatch. Check the saved connection."
+                    )
                 actual = (identity.get("subject") or {}).get("id")
                 if not actual or (cfg.subject and cfg.subject != actual):
                     raise WorkspaceError(
@@ -3333,6 +3483,28 @@ class EverosMemoryProvider(MemoryProvider):
                         raise WorkspaceError("Sensitive response omitted.")
                     return json.dumps(result, ensure_ascii=False)
             except (WorkspaceError, ControlBlockedError, EverosError) as error:
+                if tool_name == "everos_status":
+                    pair = pairing_status(cfg)
+                    if pair:
+                        return json.dumps({"ok": True, "connected": False, **pair})
+                    pending = getattr(error, "code", None) == "pending_approval"
+                    rejected = getattr(error, "status", None) == 401
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "connected": False,
+                            "connection": "pending_approval"
+                            if pending
+                            else "rejected"
+                            if rejected
+                            else "unverified",
+                            "message": _PENDING_APPROVAL
+                            if pending
+                            else _REJECTED_KEY
+                            if rejected
+                            else "Check the service address, identity and VPN. Your connection was kept.",
+                        }
+                    )
                 message = (
                     str(error)
                     if isinstance(error, WorkspaceError)
@@ -3354,48 +3526,53 @@ class EverosMemoryProvider(MemoryProvider):
                     {
                         "ok": True,
                         "connected": False,
-                        "message": onboarding(cfg)
-                        if cfg.needs_approval or cfg.profile_error
-                        else f"Not connected yet (no profile in {cfg.client_config}). Call everos_join with your invite code.",
+                        "connection": "broken"
+                        if cfg.profile_error
+                        else "needs_confirmation"
+                        if cfg.needs_approval
+                        else "not_configured",
+                        "message": onboarding(cfg),
                     },
                     ensure_ascii=False,
                 )
             with self._lock:
                 project_id = self._project_by_session.get(sid)
-            if project_id is None and client is not None and sid:
-                try:
-                    _, project_id = self._ensure_session(
-                        client, sid, timeout=SHORT_TIMEOUT_S, expected_gen=gen
-                    )
-                except Exception:
-                    project_id = None
             status_snap = (
                 self._probe_status(cfg, client, timeout=SHORT_TIMEOUT_S, force=True)
                 if client
                 else {"ok": False, "raw": {}}
             )
             tracks = (status_snap.get("raw") or {}).get("tracks") or {}
+            scope, message = self._memory_status(sid, cfg, client, state, identity)
+            name = display_name(
+                identity["subject"],
+                lambda text: includes_credential(text) or cfg.key in text,
+            )
             return json.dumps(
                 {
                     "ok": True,
                     "connected": True,
                     "connection": "verified",
+                    "automatic_memory": scope,
                     "pairing": pairing,
-                    "space_id": identity.get("space_id"),
+                    **(
+                        {"space_id": identity["space_id"]}
+                        if identity.get("space_id")
+                        else {}
+                    ),
+                    **(
+                        {"warning": "EVEROS_KEY overrides your saved connections."}
+                        if os.getenv("EVEROS_KEY")
+                        else {}
+                    ),
                     "url": cfg.url,
                     "subject": actual,
+                    **({"name": name} if name else {}),
                     "project_id": project_id,
                     "memory": cfg.memory,
                     "lang": cfg.lang,
                     "work_track": tracks.get("work") if status_snap.get("ok") else None,
-                    "message": f"Connected to {cfg.url}"
-                    + (f" as {cfg.subject}" if cfg.subject else "")
-                    + (
-                        f" (project {project_id})"
-                        if project_id
-                        else " (personal / auto)"
-                    )
-                    + f" [memory={cfg.memory}, lang={cfg.lang}].",
+                    "message": message + (" " + pairing["message"] if pairing else ""),
                 },
                 ensure_ascii=False,
             )
@@ -3436,7 +3613,9 @@ class EverosMemoryProvider(MemoryProvider):
             mcp_args["track"] = args.get("track", cfg.track)
             for key in ("tier", "track"):
                 if mcp_args[key] not in properties[key]["enum"]:
-                    return json.dumps({"ok": False, "message": f"Invalid search {key}."})
+                    return json.dumps(
+                        {"ok": False, "message": f"Invalid search {key}."}
+                    )
             mcp_args["query"] = str(args.get("query") or "")
             if "top_k" in mcp_args:
                 top_k_val = mcp_args["top_k"]
@@ -3560,7 +3739,8 @@ def register(ctx: Any) -> None:
         "status": "Show this session's EverOS upload and destination settings.",
         "sync": "Explicitly upload the full local Hermes conversation history.",
         "web": "Open EverOS or confirm a browser sign-in with six digits.",
-        "confirm": "Confirm this assistant may use the shared default connection.",
+        "profile": "List, choose, add or remove saved EverOS connections.",
+        "confirm": "Confirm a changed identity.",
     }
     for name, description in descriptions.items():
 

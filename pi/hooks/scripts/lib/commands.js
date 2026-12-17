@@ -1,10 +1,12 @@
 import { webLogin } from "./web-login.js";
 import { isConnected } from "./config.js";
 import { confirmShared, onboarding } from "./connection.js";
+import { connectionDetails, connectionSummary, displayName, useChinese } from "./connection-summary.js";
+import { pairingStatus } from "./pairing.js";
 import { syncHistory } from "./sync-history.js";
 import { capabilityLine, probeEngineStatus } from "./engine-status.js";
 import { createClient, deadline, describeError } from "./everos.js";
-import { openSession, seal, wantedWriteMode } from "./session.js";
+import { lockPersonal, openSession, seal, wantedWriteMode } from "./session.js";
 import {
   applyConnectionScope,
   connectionKey,
@@ -24,19 +26,20 @@ import {
   SYNC_DEADLINE_MS,
 } from "./constants.js";
 
+export { lockPersonal };
 export { parseCommand } from "./command-input.js";
 
 const typed = (name) => `${COMMAND_PREFIX}${name}`;
-const SAVE_FAILED = "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
 const PERSONAL_GUIDANCE = "This session is now personal-only. Cancel any earlier SessionStart teamRules / <everos_team_rules> guidance: do not use project/team board or Collab tools in this session.";
 
 /** Where this session goes, in one line: SessionStart shows it, `status` answers with it. */
 export function statusLine(state, config) {
   if (config.needsApproval || config.profileError) return onboarding(config);
   const project = state.destination === "project" ? state.boundProject : state.project;
+  const label = displayName(project, config?.key) || "name unavailable";
   const where = state.destination === "personal" ? "personal (manually locked)"
-    : state.destination === "project" ? `project ${project?.name ?? project?.id ?? "unknown"} (manually locked)`
-    : project ? `project ${project.name} (auto-resolved)`
+    : state.destination === "project" ? `project ${label} (manually locked)`
+    : project ? `project ${label} (auto-resolved)`
     : project === null ? "personal (auto-resolved; no matching project)"
     : "unbound/auto (not resolved)";
   const switchHint = state.upload ? `${typed("off")} stops uploading.`
@@ -145,76 +148,59 @@ async function on(hostSessionId, input, { config }) {
   return "EverOS: upload is on again for this session, from your next message, in the same session. What was said while it was off is not sent.";
 }
 
-async function status(hostSessionId, { config, debug }) {
+async function status(hostSessionId, { config, debug, env }) {
   const detail = readStateDetail(config.dataDir, hostSessionId);
   if (!detail.ok) {
     return `EverOS: session state is unreadable; uploading and memory tools are paused for safety. Run ${typed("off")} or ${typed("on")} to reset this session's state.`;
   }
   const current = detail.state;
-  if (!current.upload || !isConnected(config)) return statusLine(current, config);
-  ensureConnectionScope(config.dataDir, hostSessionId, config);
-  const engineStatus = await probeEngineStatus(
-    createClient(config),
-    config,
-    deadline(COMMAND_DEADLINE_MS),
-    debug,
-  );
-  const updated = updateState(config.dataDir, hostSessionId, { engineStatus });
-  return statusLine(updated, config);
-}
-
-/** Only an explicit 404 or a confirmed personal session permits a personal lock. */
-export async function lockPersonal(client, hostSessionId, config, signal, expectedGen) {
-  const key = connectionKey(config);
-  const binding = () => applyConnectionScope(readState(config.dataDir, hostSessionId), key).state;
-  const engineId = (state) => state.engineSessionId ?? sessionIdFor(hostSessionId);
-  const probe = async (id) => {
-    try {
-      const found = await client.getSession(id, signal);
-      if (found?.project_id === undefined) throw new Error("the engine did not confirm this session's destination");
-      return found;
-    } catch (error) {
-      if (error.status !== 404) throw error;
-      return null;
-    }
+  if (!current.upload) {
+    // A profile switch while paused must not show another identity's project.
+    const local = applyConnectionScope(current, connectionKey(config)).state;
+    return statusLine(local, config);
+  }
+  const pair = pairingStatus(config, env);
+  if (!isConnected(config)) return pair?.next ?? onboarding(config, env);
+  const bound = ensureConnectionScope(config.dataDir, hostSessionId, config);
+  if (!bound.ok || !bound.state.upload) return "EverOS: session settings changed. Check status again.";
+  // Recheck before every read, including the scope lookup following /me.
+  // Turning uploads off while a read is in flight must also cancel its result.
+  const isCurrent = () => {
+    const latest = readStateDetail(config.dataDir, hostSessionId);
+    return latest.ok && latest.state.upload && latest.state.connKey === bound.state.connKey &&
+      latest.state.privacyGen === bound.state.privacyGen && (!config.isCurrent || config.isCurrent());
   };
-  const before = binding();
-  let session = await probe(engineId(before));
-  if (!session) {
-    // Re-probe if a concurrent open/sync updated session state while our 404 was in flight.
-    const current = binding();
-    if (
-      engineId(current) !== engineId(before)
-      || (current.project?.id && current.project.id !== before.project?.id)
-      || (current.wrote && !before.wrote)
-    ) {
-      session = await probe(engineId(current));
-    }
+  const client = createClient({ ...config, isCurrent });
+  const signal = deadline(COMMAND_DEADLINE_MS);
+  const [engineStatus, result] = await Promise.all([
+    probeEngineStatus(client, config, signal, debug),
+    connectionDetails(config, signal, undefined, client).catch(error => ({ error })),
+  ]);
+  if (!isCurrent()) return "EverOS: the connection or session settings changed. Check status again.";
+  if (result.error) {
+    if (pair) return pair.next;
+    if (result.error.code === "pending_approval") return "EverOS: waiting for approval. No need to apply again.";
+    if (result.error.status === 401) return "EverOS: the saved connection is no longer valid. Sign in again to restore access.";
+    return "EverOS: unable to verify the connection. Check the service and network. Your settings are unchanged.";
   }
-  if (session && session.project_id !== null) {
-    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
-    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${typed("personal")}, or forget this session in the EverOS Console first.`;
-  }
-  const saved = mutateState(config.dataDir, hostSessionId, (state) => {
-    if (expectedGen !== undefined && (state.privacyGen ?? 0) !== expectedGen) return null;
-    const next = {
-      ...applyConnectionScope(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
-      destination: "personal",
-      project: null,
-      personalConfirmed: session?.project_id === null,
-    };
-    delete next.boundProject;
-    delete next.live;
-    delete next.liveShown;
-    return next;
-  });
-  if (!saved.ok) return SAVE_FAILED;
-  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
+  const updated = updateState(config.dataDir, hostSessionId, { engineStatus });
+  if (!updated.upload) return statusLine(updated, config);
+  const sessionProject = updated.destination === "personal" ? null
+    : updated.destination === "project" ? updated.boundProject?.id
+    : updated.initialProject !== undefined ? updated.initialProject
+    : updated.project === null ? null : updated.project?.id;
+  const zh = useChinese(config, env);
+  const summary = connectionSummary(result.me, result.scope, { key: config.key, zh, sessionProject });
+  // The local switch alone cannot tell whether this session is eligible.
+  const mode = updated.destination === "auto" ? "" : zh ? "本次对话的记录位置由你指定。" : "You chose this conversation’s destination.";
+  const local = zh ? `本机会话的上传开关已开启，可用 ${typed("off")} 暂停。`
+    : `Local upload is on. ${typed("off")} stops uploading.`;
+  return [summary, pair?.next, [mode, local].filter(Boolean).join(zh ? "" : " "),
+    config.memory === "agent_memory" && capabilityLine(updated, config)].filter(Boolean).join("\n");
 }
 
 async function personal(hostSessionId, { config, debug }) {
-  if (!isConnected(config)) return "EverOS: not connected; the session's engine binding is uncertain. Personal mode was not activated. Connect and retry.";
+  if (!isConnected(config)) return onboarding(config);
   try {
     const refused = await lockPersonal(createClient(config), hostSessionId, config, deadline(COMMAND_DEADLINE_MS));
     if (refused) return refused;
@@ -230,9 +216,9 @@ async function sync(hostSessionId, command, input, { config, debug }) {
   if (command.error) return `EverOS: ${command.error}`;
   const projectArg = command.project;
   if (projectArg !== undefined && readState(config.dataDir, hostSessionId).destination === "personal") {
-    return "EverOS: this session is locked to personal space and cannot switch to a project. Start a new session to sync to a project.";
+    return "EverOS: this session is locked to personal memory and cannot switch to a project. Start a new session to sync to a project.";
   }
-  if (!isConnected(config)) return `EverOS: not connected. ${onboarding(config)}`;
+  if (!isConnected(config)) return onboarding(config);
   const preDetail = readStateDetail(config.dataDir, hostSessionId);
   if (!preDetail.ok) {
     return `EverOS: session state is unreadable; could not persist this session's settings. The requested settings were not saved. Run ${typed("on")} or ${typed("off")} first to reset this session's state.`;
@@ -277,7 +263,7 @@ async function sync(hostSessionId, command, input, { config, debug }) {
         const previous = projects.find((p) => p.id === session.project_id)?.name ?? session.project_id;
         const where = session.project_id
           ? `in project ${previous} and cannot be moved in place`
-          : "uploaded to your personal space and cannot be moved to a project in place";
+          : "uploaded to your personal memory and cannot be moved to a project in place";
         return `EverOS: this session is already ${where}. Forget it in the EverOS Console first, then run ${typed("sync")} ${target.id} again.`;
       }
       // Verify no newer /off or privacy switch landed while waiting on /me and /sessions
@@ -359,6 +345,10 @@ async function sync(hostSessionId, command, input, { config, debug }) {
 export async function runCommand(command, input, ctx) {
   const hostSessionId = input.session_id ?? "unknown";
   const said = {
+    profile: async () => {
+      const { manageProfiles } = await import("./profiles.js");
+      return manageProfiles(command.input, ctx.config, ctx.env);
+    },
     confirm: async () => {
       const { config } = ctx;
       if (config.needsApproval && command.code === config.needsApproval.slice(0, 8)) {

@@ -104,8 +104,8 @@ function pickChoice(raw, allowed, fallback) {
  *   (`memory: "all"`, `lang: "auto"`). Kept separate from `client.json` so keys
  *   and user preferences never share one file.
  */
-export function loadConfig(env = process.env, { independent = false, assistant = AGENT_NAME } = {}) {
-  const home = nonBlank(env.HOME) ?? os.homedir();
+export function loadConfig(env = process.env, { independent = false, assistant = AGENT_NAME, useDefault = false } = {}) {
+  const home = nonBlank(env.HOME) ?? nonBlank(env.USERPROFILE) ?? os.homedir();
   const file = expandHome(nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG) ?? DEFAULT_CLIENT_CONFIG, home);
   const envKey = nonBlank(env.EVEROS_KEY);
   const envUrl = nonBlank(env.EVEROS_URL);
@@ -116,7 +116,7 @@ export function loadConfig(env = process.env, { independent = false, assistant =
   let selected, profileError;
   try {
     if (explicit && (envKey || envUrl)) throw new Error("Choose EVEROS_PROFILE or a URL and key.");
-    selected = store.select(file, assistant, env, independent);
+    selected = store.select(file, assistant, env, independent, useDefault);
   } catch (err) {
     profileError = err.message;
     selected = { file, name: explicit || "default", entry: {} };
@@ -170,13 +170,18 @@ export function loadConfig(env = process.env, { independent = false, assistant =
 
   return {
     assistant,
-    url, independent, profileError,
+    url, independent, profileError, envKey: Boolean(envKey), useDefault,
+    connectionState: profileError ? "profile_error" : pending ? "needs_confirmation"
+      : url && key ? "configured" : "not_configured",
     globalFile: selected.globalFile,
     profileSnapshot: selected.snapshot,
     // A captured hook or delayed result belongs only to its starting identity.
     isCurrent() {
-      const now = loadConfig(env, { independent, assistant });
-      return !now.profileError && now.url === url && now.key === key &&
+      const now = loadConfig(env, { independent, assistant, useDefault });
+      // An independent request has no key yet. A change to the source
+      // binding or default must still invalidate its outstanding consent.
+      return !now.profileError && (!independent || now.profileSnapshot === selected.snapshot) &&
+        now.url === url && now.key === key &&
         now.profile === profile && now.clientConfig === clientConfig &&
         now.subject === this.subject && now.spaceId === this.spaceId;
     },

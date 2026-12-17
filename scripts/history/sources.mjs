@@ -1120,6 +1120,7 @@ export function readHermesControlState(item, config, allowProject) {
       }
       const inLineage = lineage.includes(sid);
       const sameConn = Boolean(hermesConn && parsed.connection === hermesConn);
+      if (!sameConn || parsed.connection_since) return { blocked: "session belongs to another connection or spans connections" };
       // If a newer compression segment already ran native `/everos:sync` on this connection,
       // it synced the full ancestor lineage under that segment's engine_id; replaying an
       // ancestor under its own ID would duplicate history and bypass purges on that segment.

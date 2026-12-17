@@ -40,7 +40,8 @@ const CONTROL_DESCRIPTIONS = {
   off: "Stop EverOS recall, saving, and memory tools for this session",
   on: "Resume EverOS from the next message, without uploading the off period",
   personal: "Keep this session in personal memory, without moving an existing team session",
-  confirm: "Allow this assistant to share the default key after checking the identity",
+  profile: "List, select, add or remove saved EverOS connections",
+    confirm: "Confirm a changed identity",
   web: "Open EverOS or confirm a browser sign-in with six digits",
   status: "Show this session's EverOS connection, destination, and upload state",
   sync: "Explicitly upload this session's full local history: [project] or --personal",
@@ -209,7 +210,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
       const name = String(input.command ?? "").replace(/^everos:/, "");
       if (input.command !== `everos:${name}` || !Object.hasOwn(CONTROL_DESCRIPTIONS, name)) return;
       const args = String(input.arguments ?? "").trim();
-      if (!["sync", "web", "confirm"].includes(name) && args) return finishControl(`EverOS: Usage: /everos:${name}`);
+      if (!["sync", "web", "confirm", "profile"].includes(name) && args) return finishControl(`EverOS: Usage: /everos:${name}`);
       const text = `/everos:${name}${args ? ` ${args}` : ""}`;
       const command = parseCommand(text);
       if (!command) return finishControl("EverOS: invalid command.");

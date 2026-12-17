@@ -33,8 +33,9 @@ import { fileURLToPath } from "node:url";
 import { resolveAnchors } from "./hooks/scripts/lib/anchors.js";
 import { loadConfig } from "./hooks/scripts/lib/config.js";
 import { AGENT_NAME } from "./hooks/scripts/lib/constants.js";
+import { switchPrompts } from "./hooks/scripts/lib/switch-prompt.js";
 import { resumePairing } from "./hooks/scripts/lib/pairing.js";
-import { joinInstructions } from "./hooks/scripts/lib/connection.js";
+import { onboarding, joinInstructions } from "./hooks/scripts/lib/connection.js";
 import { isWorkspaceTool, PROJECT_TOOLS, runWorkspaceTool, STATUS_TOOL } from "./hooks/scripts/lib/workspace.js";
 import { includesCredential } from "./hooks/scripts/lib/credentials.js";
 import { existingAbsDir, isInsideDir, redeemInvite } from "./hooks/scripts/lib/join.js";
@@ -55,12 +56,12 @@ resumePairing();
 const JOIN_TOOL = {
   name: "everos_join",
   description:
-    "Join with a 26-character Cloud team code, the full original Cloud team/project invitation URL or legacy invite code (evr-inv-...). For a new Cloud connection use code cloud. Show the private authorization link and matching number only to the user. " +
+    "Use the original invitation or connection code. With no invitation, use connect to sign in. Show the private review link and matching code only to the user. Never select personal memory or submit on their behalf. " +
     "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, give one example and stop. Never start an import on join.",
   inputSchema: {
     type: "object",
     properties: {
-      code: { type: "string", description: "Cloud team code, full original Cloud invitation URL, cloud, invite code (evr-inv-...) or full invitation message." },
+      code: { type: "string", description: "Original invitation link, message, 26-character code, evr-inv-… or connect to sign in." },
       name: { type: "string", description: "Optional display name (defaults to git config user.name in cwd or global git config)." },
       email: { type: "string", description: "Optional email address (defaults to git config user.email in cwd or global git config)." },
       cwd: {
@@ -253,7 +254,7 @@ function joinToolFor(reason = null) {
   const hint = pendingApproval
     ? "Your join request is still waiting for a team admin to approve it; EverOS tools will appear automatically once approved (or start a new session if your host does not support live MCP refresh)."
     : authRejected
-      ? "The saved key was rejected — call everos_join with a fresh invite code (evr-inv-...) from an admin on the same engine, or switch engines via the EverOS desktop app."
+      ? "The saved key was rejected. Ask for a fresh personal connection code from Agent tools for the same identity, or sign in again. Keep invitations for after recovery."
       : "Start the engine, or switch engines via the EverOS desktop app / local client.json.";
   return {
     ...JOIN_TOOL,
@@ -329,21 +330,24 @@ function codexHooksStatus() {
 function codexActivation() {
   switch (codexHooksStatus()) {
     case "disabled":
-      return "Codex hooks are disabled. Enable hooks in Codex to recall and save work automatically.";
+      return "Codex hooks are disabled. Enable hooks in Codex to use automatic memory where your settings allow it.";
     case "untrusted":
       return "To let Codex recall and save your work, run /hooks, trust EverOS, then start a new conversation.";
     default:
-      return "Start a new Codex session to turn on automatic recall and saving.";
+      return "Start a new Codex session to use EverOS where your memory settings allow it.";
   }
 }
 
-async function handleJoinTool(args, meta = null) {
+const prompts = switchPrompts(request => process.stdout.write(JSON.stringify(request) + "\n"));
+
+async function handleJoinTool(args, meta, id) {
   const config = loadConfig();
-  // Never let a model-supplied tool argument overwrite a different saved engine URL;
-  // switching engines requires out-of-band user action (desktop app or removing client.json).
+  // The model has no choice or force argument. Only the host can approve.
   return redeemInvite({
+    switchPrompt: prompt => prompts.ask(id, prompt),
     activation: AGENT_NAME === "codex" ? codexActivation() : undefined,
     rawCode: args?.code ?? "",
+    review: true,
     name: args?.name ?? null,
     email: args?.email ?? null,
     force: false,
@@ -355,9 +359,7 @@ async function handleJoinTool(args, meta = null) {
 async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null, config = loadConfig()) {
   const { url, key, clientConfig } = config;
   if (!url || !key) {
-    throw new Error(
-      `not connected: no engine address and key in ${clientConfig}. Call the everos_join tool with your invite code (evr-inv-...).`,
-    );
+    throw new Error(onboarding(config));
   }
   let controller = null;
   let timer = null;
@@ -433,11 +435,13 @@ async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null,
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("close", () => {
   stdinClosed = true;
+  prompts.close();
   stopWatchingConnect();
 });
 input.on("line", async (line) => {
   if (!line.trim()) return;
   const message = messageOf(line);
+  if (prompts.receive(message)) return;
   if (message?.method === "notifications/initialized") {
     initialized = true;
   }
@@ -457,7 +461,7 @@ input.on("line", async (line) => {
     return;
   }
   if (message?.method === "tools/call" && message.params?.name === JOIN_TOOL.name && "id" in message) {
-    handleJoinTool(message.params?.arguments ?? {}, message.params?._meta ?? null)
+    handleJoinTool(message.params?.arguments ?? {}, message.params?._meta ?? null, message.id)
       .then((result) => {
         const answer = {
           jsonrpc: "2.0",

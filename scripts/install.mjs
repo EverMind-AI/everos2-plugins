@@ -4,7 +4,7 @@
  * One file, Node 20+, no dependencies: it can be copied and run on its own
  * (then pass --source).
  *
- *   node install.mjs <install|update|uninstall|check> [options]
+ *   node install.mjs <prepare|install|update|uninstall|check> [options]
  *
  *   --hosts <list>   claude-code,codex (default: each of the two whose CLI is on PATH)
  *   --source <src>   the marketplace: a local directory holding the marketplace
@@ -37,6 +37,10 @@
  * plugin catalogue and was measured waiting on it with no time limit.
  *
  * What each command does, per host (marketplace everos2, plugin everos):
+ *   prepare    after installation consent, add a missing plugin from a reviewed
+ *              local package to ONE named host. Never replace a marketplace,
+ *              re-enable a plugin, update a plugin or grant Codex hook trust.
+ *              Success means installed and enabled. Check hooks separately.
  *   install    add the marketplace (replaced when it points elsewhere), install
  *              and enable the plugin; Codex: trust its hooks.
  *   update     install, then refresh a git marketplace and copy the plugin again
@@ -59,7 +63,7 @@ const MARKETPLACE = "everos2";
 const PLUGIN = "everos@everos2";
 const HOSTS = ["claude-code", "codex"];
 const BINS = { "claude-code": "claude", codex: "codex" };
-const COMMANDS = ["install", "update", "uninstall", "check"];
+const COMMANDS = ["prepare", "install", "update", "uninstall", "check"];
 // clients/plugins in a checkout, or a copy of it (the desktop app ships one)
 const pluginsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -90,6 +94,16 @@ function parseArgs(argv) {
   }
   for (const host of options.hosts ?? []) if (!HOSTS.includes(host)) usage(`unknown host ${host}`);
   if (!(options.timeoutMs > 0)) usage("--timeout must be a positive number of seconds");
+  if (command === "prepare") {
+    if (options.hosts?.length !== 1 || rest.filter(f => f === "--hosts").length !== 1 ||
+        rest[rest.indexOf("--hosts") + 1] !== options.hosts[0])
+      usage("prepare requires --hosts codex or --hosts claude-code");
+    if (options.ref !== null || rest.filter(f => f === "--source").length > 1 ||
+        (options.source !== null && (!options.source.trim() || isGitSource(options.source))))
+      usage("prepare accepts only a reviewed local plugin directory");
+    if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs > 2147483647)
+      usage("--timeout must fit the host timer limit");
+  }
   return options;
 }
 
@@ -98,7 +112,12 @@ const isGitSource = (value) =>
   /^[\w.-]+@[\w.-]+:/.test(value) ||
   (/^[\w.-]+\/[\w.-]+$/.test(value) && !fs.existsSync(value));
 
-function resolveSource({ source, ref }) {
+function resolveSource({ source, ref, command, hosts }) {
+  if (command === "prepare") {
+    const local = { kind: "local", value: path.resolve(source ?? pluginsDir), ref: null };
+    validatePackage(local, hosts[0]);
+    return local;
+  }
   if (source && isGitSource(source)) return { kind: "git", value: source, ref };
   if (ref) usage("--ref applies to git sources only");
   const dir = path.resolve(source ?? pluginsDir);
@@ -107,6 +126,24 @@ function resolveSource({ source, ref }) {
     usage(`${dir} holds no marketplace manifest; pass --source <directory or git URL>`);
   }
   return { kind: "local", value: dir, ref: null };
+}
+
+// A marketplace add can replace another marketplace with the same name.
+// Limit guided setup to the two published layouts and the selected host.
+function validatePackage(source, name) {
+  const codex = name === "codex";
+  const manifest = codex ? ".agents/plugins/marketplace.json" : ".claude-plugin/marketplace.json";
+  try {
+    const market = JSON.parse(fs.readFileSync(path.join(source.value, manifest), "utf8"));
+    const { name: plugin, source: location } = market.plugins[0];
+    const dir = codex ? location.path : location;
+    if (market.name === MARKETPLACE && market.plugins.length === 1 && plugin === "everos" &&
+        (!codex || location.source === "local") && [`./${name}`, `./clients/plugins/${name}`].includes(dir)) {
+      const file = path.join(source.value, dir, codex ? ".codex-plugin" : ".claude-plugin", "plugin.json");
+      if (JSON.parse(fs.readFileSync(file, "utf8")).name === plugin) return;
+    }
+  } catch { /* The package is incomplete. Do not run the host. */ }
+  usage("Select a complete EverOS 2.0 plugin package for this assistant.");
 }
 
 const onPath = (bin) => spawnSync(bin, ["--version"], { stdio: "ignore", timeout: 15000 }).status === 0;
@@ -241,6 +278,34 @@ export function trustCodexHooks({ pluginId = PLUGIN, check = false, timeoutMs = 
 
 class StepError extends Error {}
 
+async function prepare(report, source, read, register, install) {
+  if (!report.marketplace && !report.installed) {
+    await register();
+    await read();
+  }
+  const { marketplace } = report;
+  if (!["local", "directory"].includes(marketplace?.source) || !marketplace.value ||
+      !fs.existsSync(marketplace.value) || fs.realpathSync(marketplace.value) !== fs.realpathSync(source.value)) {
+    report.state = "source_conflict";
+    throw new StepError("Cannot verify this EverOS 2.0 source. Keep the registered source and review it with the user.");
+  }
+  if (!report.installed) {
+    await install();
+    await read();
+  }
+  report.ok = report.installed && report.enabled;
+}
+
+function installationState(report) {
+  if (report.state) return report.state;
+  if (report.skipped) return "cli_missing";
+  if (report.error) return "check_failed";
+  if (!report.installed) return "missing";
+  if (!report.enabled) return "disabled";
+  if (report.hooksTrusted === false) return "review_hooks";
+  return "enabled";
+}
+
 function makeHost(name, options) {
   const report = { ok: false, installed: false, enabled: false, marketplace: null, steps: [] };
   const log = (line) => options.quiet || process.stderr.write(`${name}: ${line}\n`);
@@ -270,9 +335,11 @@ async function claudeCode(host, command, source) {
   const look = (...args) => step("claude", ["plugin", ...args], { read: true });
 
   const state = async () => {
-    const markets = (await look("marketplace", "list", "--json")) ?? [];
+    const markets = await look("marketplace", "list", "--json");
+    if (!Array.isArray(markets)) throw new StepError("Could not read the Claude Code marketplaces.");
     const market = markets.find((m) => m.name === MARKETPLACE) ?? null;
-    const plugins = (await look("list", "--json")) ?? [];
+    const plugins = await look("list", "--json");
+    if (!Array.isArray(plugins)) throw new StepError("Could not read the Claude Code plugins.");
     const plugin = plugins.find((p) => p.id === PLUGIN && p.scope === "user") ?? null;
     report.marketplace = market && {
       source: market.source,
@@ -281,6 +348,10 @@ async function claudeCode(host, command, source) {
     };
     report.installed = Boolean(plugin);
     report.enabled = Boolean(plugin?.enabled);
+    if (command === "prepare" && plugins.some(p => p.id === PLUGIN && p.scope !== "user")) {
+      report.state = "source_conflict";
+      throw new StepError("EverOS is already configured at another scope. Review it in Claude Code.");
+    }
     return { market, plugin };
   };
   const pointsAtSource = (market) => {
@@ -291,6 +362,11 @@ async function claudeCode(host, command, source) {
   };
 
   let { market, plugin } = await state();
+  if (command === "prepare") {
+    return prepare(report, source, state,
+      () => claude("marketplace", "add", source.value, "--json"),
+      () => claude("install", PLUGIN, "--scope", "user", "--json"));
+  }
   if (command === "check") {
     report.ok = report.installed && report.enabled;
     return;
@@ -334,6 +410,7 @@ async function codex(host, command, source) {
   const trust = async (check) => {
     const shown = `codex app-server: ${check ? "check" : "trust"} the hooks of ${PLUGIN}`;
     const outcome = await trustCodexHooks({ pluginId: PLUGIN, check, timeoutMs: host.timeoutMs });
+    if (check && !outcome.ok && !outcome.error?.startsWith("not trusted:")) report.state = "hooks_unknown";
     report.steps.push({ command: shown, ok: outcome.ok });
     report.hooksTrusted = outcome.ok;
     if (!check || !outcome.ok) host.log(`${shown}: ${outcome.ok ? "ok" : outcome.error}`);
@@ -341,12 +418,15 @@ async function codex(host, command, source) {
   };
 
   const state = async () => {
-    const markets = (await cx(["marketplace", "list", "--json"], { read: true }))?.marketplaces ?? [];
+    const markets = (await cx(["marketplace", "list", "--json"], { read: true }))?.marketplaces;
+    if (!Array.isArray(markets)) throw new StepError("Could not read the Codex marketplaces.");
     const market = markets.find((m) => m.name === MARKETPLACE) ?? null;
     let plugin = null;
-    if (market) {
-      const listed = await cx(["list", "--marketplace", MARKETPLACE, "--json"], { read: true });
-      plugin = (listed?.installed ?? []).find((p) => p.pluginId === PLUGIN) ?? null;
+    if (market || command === "prepare" || command === "check") {
+      const filter = market ? ["--marketplace", MARKETPLACE] : [];
+      const listed = await cx(["list", ...filter, "--json"], { read: true });
+      if (!Array.isArray(listed?.installed)) throw new StepError("Could not read the Codex plugins.");
+      plugin = listed.installed.find((p) => p.pluginId === PLUGIN) ?? null;
     }
     report.marketplace = market && {
       source: market.marketplaceSource?.sourceType,
@@ -358,10 +438,15 @@ async function codex(host, command, source) {
   };
 
   let { market, plugin } = await state();
-  if (command === "check") {
+  if (command === "prepare") {
+    await prepare(report, source, state,
+      () => cx(["marketplace", "add", source.value, "--json"]),
+      () => cx(["add", PLUGIN, "--json"]));
+  }
+  if (command === "check" || command === "prepare") {
     report.hooksTrusted = false;
-    if (report.installed) await trust(true);
-    report.ok = report.installed && report.enabled && report.hooksTrusted;
+    if (report.enabled) await trust(true);
+    report.ok = report.installed && report.enabled && (command === "prepare" || report.hooksTrusted);
     return;
   }
   if (command === "uninstall") {
@@ -392,7 +477,7 @@ async function codex(host, command, source) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const needsSource = options.command === "install" || options.command === "update";
+  const needsSource = ["prepare", "install", "update"].includes(options.command);
   const source = needsSource || options.source ? resolveSource(options) : null;
   const result = { command: options.command, ok: true, source, hosts: {} };
   let ran = 0;
@@ -401,6 +486,7 @@ async function main() {
     result.hosts[name] = host.report;
     if (!onPath(BINS[name])) {
       host.report.skipped = "not on PATH";
+      host.report.state = installationState(host.report);
       host.log(`${BINS[name]} is not on PATH, skipped`);
       if (options.hosts) result.ok = false;
       continue;
@@ -412,6 +498,9 @@ async function main() {
       if (!(error instanceof StepError)) throw error;
       host.report.error = error.message;
       host.report.ok = false;
+    }
+    if (options.command === "prepare" || options.command === "check") {
+      host.report.state = installationState(host.report);
     }
     if (!host.report.ok) result.ok = false;
   }

@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
+import tempfile
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -53,7 +55,7 @@ def _entry(value: object) -> bool:
     )
 
 
-def load(path: Path) -> dict[str, Any]:
+def load(path: Path, *, repair_default: str | None = None) -> dict[str, Any]:
     """Decode flat or named profiles. A bad file never becomes an empty write."""
     try:
         data = json.loads(path.expanduser().read_text(encoding="utf-8"))
@@ -64,7 +66,14 @@ def load(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("Invalid client configuration object.")
     if "default" in data and "current" in data and data["default"] != data["current"]:
-        raise ValueError("Conflicting default and current profiles.")
+        if not repair_default:
+            raise ValueError(
+                "Conflicting default and current profiles. Review both targets, "
+                "then use everos profile use NAME --repair."
+            )
+        data["current"] = data["default"] = repair_default
+    recover = "assistants" not in data and "profiles" in data and "current" in data
+    implicit_default = "current" not in data and "default" not in data
     current = data.pop("current", data.get("default"))
     pool = data.get("profiles", {})
     bindings = data.get("assistants", {})
@@ -74,7 +83,7 @@ def load(path: Path) -> dict[str, Any]:
         raise ValueError("Incomplete client configuration.")
     if "profiles" not in data and _entry(data):
         pool = {DEFAULT_PROFILE: {k: data[k] for k in _FIELDS if k in data}}
-    if current is None and "default" not in data and DEFAULT_PROFILE in pool:
+    if implicit_default and DEFAULT_PROFILE in pool:
         current = DEFAULT_PROFILE
     if current is not None:
         check_name(current)
@@ -82,6 +91,8 @@ def load(path: Path) -> dict[str, Any]:
         check_name(name)
         if not _entry(entry):
             raise ValueError("Invalid profile URL or key.")
+    if recover:
+        bindings = _recover_bindings(path.expanduser(), pool, current)
     for name in bindings.values():
         check_name(name)
     return {**data, "default": current, "profiles": pool, "assistants": bindings}
@@ -117,8 +128,18 @@ def read(
             check_assistant(assistant)
             name = data["assistants"].get(assistant)
             old = legacy(path, assistant)
-            if not name and old.exists():
+            if not name and old.exists() and not has_receipt(path, assistant):
                 data = load(old)
+            else:
+                target = name or data["default"]
+                entry = data["profiles"].get(target)
+                if not entry:
+                    return None
+                digest = fingerprint(target, entry)
+                if name:
+                    remember_binding(path, assistant, name, digest)
+                elif not known_target(path, assistant, digest, remember=True):
+                    return None
         return data["profiles"].get(name or data["default"])
     except (OSError, ValueError):
         return None
@@ -138,26 +159,105 @@ def _atomic(path: Path, value: str) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _recover_bindings(
+    path: Path, pool: dict[str, Any], current: str | None
+) -> dict[str, str]:
+    """An old writer discarded bindings. Only an exact, unique digest proves a target."""
+    candidates: dict[str, str | None] = {}
+    for name, entry in pool.items():
+        digest = fingerprint(name, entry)
+        candidates[digest] = name if digest not in candidates else None
+    bindings = {}
+    for host in ASSISTANTS:
+        try:
+            digest = _receipt(path, host).read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            # Each host checks its own receipt again before using the default.
+            continue
+        name = candidates.get(digest)
+        if name and name != current:
+            bindings[host] = name
+    return bindings
+
+
+def _owner_gone(pid: int) -> bool:
+    if os.name == "nt":
+        # os.kill(pid, 0) can terminate a process on Windows.
+        import ctypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if handle:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+            return False
+        return ctypes.get_last_error() == 87
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (OverflowError, OSError):
+        return False
+    return False
+
+
+def _reap(lock: Path) -> None:
+    """Only the contender removing the dead owner's unique token can reap it."""
+    try:
+        if lock.is_symlink() or not lock.is_dir():
+            return
+        modified = lock.stat().st_mtime_ns
+        files = list(lock.iterdir())
+        if not files:
+            # Use the same filesystem clock, even on a mounted home directory.
+            with tempfile.TemporaryFile(dir=lock.parent) as probe:
+                if os.fstat(probe.fileno()).st_mtime_ns - modified < 60_000_000_000:
+                    return
+        else:
+            match = re.fullmatch(r"([1-9][0-9]{0,9})-[0-9a-f]{24}", files[0].name)
+            if len(files) != 1 or not match or not _owner_gone(int(match[1])):
+                return
+            files[0].unlink()
+        lock.rmdir()
+    except OSError:
+        return
+
+
 @contextmanager
-def locked(path: Path) -> Iterator[dict[str, Any]]:
-    """Coordinate all clients via mkdir. Never steal another writer's lock."""
+def exclusive(path: Path, *, join: bool = False) -> Iterator[None]:
+    """Coordinate writers and redemptions separately with profile-store.cjs."""
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock = path.with_name(path.name + ".profiles-lock")
-    for _ in range(100):
+    lock = path.with_name(path.name + (".join-lock" if join else ".profiles-lock"))
+    owner = lock / f"{os.getpid()}-{secrets.token_hex(12)}"
+    deadline = time.monotonic() + (15 if join else 1)
+    while True:
         try:
             lock.mkdir(mode=0o700)
             break
         except FileExistsError:
-            time.sleep(0.01)
-    else:
-        raise OSError(
-            "Client configuration busy. Retry when the other writer finishes."
-        )
+            if time.monotonic() >= deadline:
+                raise OSError(
+                    "Client configuration busy. Check EverOS status before retrying."
+                ) from None
+            _reap(lock)
+            time.sleep(0.03 if join else 0.01)
     try:
-        yield load(path)
+        owner.touch(mode=0o600, exist_ok=False)
+        try:
+            yield
+        finally:
+            owner.unlink()
     finally:
         lock.rmdir()
+
+
+@contextmanager
+def locked(
+    path: Path, *, repair_default: str | None = None
+) -> Iterator[dict[str, Any]]:
+    with exclusive(path):
+        yield load(path, repair_default=repair_default)
 
 
 def save(path: Path, data: dict[str, Any]) -> None:
@@ -167,6 +267,14 @@ def save(path: Path, data: dict[str, Any]) -> None:
         data.pop(field, None)
         if active and field in active:
             data[field] = active[field]
+    # Keep the same per-assistant evidence even for a CLI binding which
+    # has never been opened by the plugin. Do not record other identities.
+    for host, name in data["assistants"].items():
+        if host in ASSISTANTS and name in data["profiles"]:
+            digest = fingerprint(name, data["profiles"][name])
+            if not approved(path, host, digest):
+                approve(path, host, digest)
+    data["current"] = data["default"]
     _atomic(path.expanduser(), json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
@@ -179,6 +287,8 @@ def update(data: dict[str, Any], name: str, entry: Mapping[str, Any]) -> None:
     extra = {k: v for k, v in previous.items() if k not in _FIELDS}
     if previous.get("url") == entry["url"] and previous.get("key") == entry["key"]:
         extra.update({k: previous[k] for k in ("subject", "space_id") if k in previous})
+    if previous.get("key") != entry["key"] or previous.get("url") != entry["url"]:
+        extra.pop("device_receipt", None)
     pool[name] = {**extra, **entry}
 
 
@@ -208,11 +318,15 @@ def write(
         return profile
 
 
-def use(path: Path, profile: str, *, assistant: str | None = None) -> bool:
+def use(
+    path: Path, profile: str, *, assistant: str | None = None, repair: bool = False
+) -> bool:
     check_name(profile)
     if assistant is not None:
         check_assistant(assistant)
-    with locked(path) as data:
+    if repair and assistant:
+        raise ValueError("Choose a shared default without --assistant for --repair.")
+    with locked(path, repair_default=profile if repair else None) as data:
         if profile not in data["profiles"]:
             return False
         if assistant is None:
@@ -235,6 +349,10 @@ def reset(path: Path, assistant: str) -> bool:
             return False
         del data["assistants"][assistant]
         save(path, data)
+        # Explicit reset asks this assistant to follow the shared default.
+        current = data["default"]
+        if current in data["profiles"]:
+            approve(path, assistant, fingerprint(current, data["profiles"][current]))
         return True
 
 
@@ -264,7 +382,9 @@ def migrate(path: Path) -> list[str]:
             for name, entry in previous["profiles"].items():
                 pool = data["profiles"]
                 target = name
-                if name in pool and pool[name] != entry:
+                if (name in pool and pool[name] != entry) or (
+                    data["default"] is None and name == DEFAULT_PROFILE
+                ):
                     target = fresh_name(pool, (host + "-" + name)[:128])
                 pool[target] = entry
                 if name == previous["default"]:
@@ -303,7 +423,58 @@ def fingerprint(name: str, entry: Mapping[str, Any]) -> str:
 
 def _receipt(path: Path, assistant: str) -> Path:
     check_assistant(assistant)
-    return path.with_name(path.name + ".approvals") / assistant
+    return path.expanduser().with_name(path.name + ".approvals") / assistant
+
+
+def has_receipt(path: Path, assistant: str) -> bool:
+    """An old per-assistant file must not override a later recorded choice."""
+    return _receipt(path, assistant).exists()
+
+
+def remember_binding(path: Path, assistant: str, name: str, digest: str) -> None:
+    """Adopt an existing explicit choice, never overwrite a more recent one."""
+    if approved(path, assistant, digest):
+        return
+    with locked(path) as current:
+        entry = current["profiles"].get(name)
+        if (
+            current["assistants"].get(assistant) != name
+            or not entry
+            or fingerprint(name, entry) != digest
+        ):
+            raise ValueError("The selected connection changed. Check status again.")
+        approve(path, assistant, digest)
+
+
+def known_target(
+    path: Path, assistant: str, digest: str, *, remember: bool = False
+) -> bool:
+    """An unchanged default needs no setup. A different prior target needs consent."""
+    file = _receipt(path, assistant)
+    try:
+        return file.read_text(encoding="ascii").strip() == digest
+    except FileNotFoundError:
+        if not remember:
+            return True
+        try:
+            file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as handle:
+                handle.write(digest + "\n")
+        except FileExistsError:
+            return approved(path, assistant, digest)
+        except PermissionError:
+            # A read-only existing profile is still usable.
+            return True
+        return True
+
+
+def rotate_targets(
+    path: Path, name: str, old: dict[str, Any], new: dict[str, Any]
+) -> None:
+    for host in ASSISTANTS:
+        if approved(path, host, fingerprint(name, old)):
+            approve(path, host, fingerprint(name, new))
 
 
 def approved(path: Path, assistant: str, digest: str) -> bool:

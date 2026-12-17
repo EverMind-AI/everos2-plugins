@@ -1,0 +1,188 @@
+// An invitation never goes into a browser link, process arguments or a file.
+// A short-lived worker holds it in memory. Only a confirmed review may redeem it.
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
+import { AGENT_NAME } from "./constants.js";
+import { isLoopback, loadConfig } from "./config.js";
+import { redeemInvite } from "./join.js";
+import { reviewMarker } from "./pairing.js";
+
+const hash = value => createHash("sha256").update(value).digest("hex");
+const page = "/plugins/join";
+const lifetime = 600000;
+const manual = "If this computer is remote, open EverOS yourself and paste the original invitation in Join. Use a personal connection code to connect this assistant.";
+const failure = { ok: false, message: "EverOS: could not open the invitation. Check the service and request a new invitation if it expired. " + manual };
+
+export async function requestReview(config, target, code, secret, env) {
+  return startReview({ code, invitation: hash(secret), target, independent: config.independent,
+    baseline: reviewMarker(config).baseline }, env);
+}
+
+export function startReview(request, env) {
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--review"], {
+    stdio: ["pipe", "pipe", "ignore"], detached: true, env, windowsHide: true,
+  });
+  const response = new Promise(resolve => {
+    child.on("error", () => resolve(failure));
+    child.stdin.on("error", () => resolve(failure));
+    child.stdout.on("error", () => resolve(failure));
+    let reply = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", bytes => { reply += bytes; });
+    child.stdout.once("end", () => {
+      try { resolve(JSON.parse(reply)); } catch { resolve(failure); }
+    });
+  });
+  child.stdin.end(JSON.stringify(request));
+  child.unref();
+  return response;
+}
+
+function present(base, challenge, legacy) {
+  const match = challenge.slice(0, 8).toUpperCase();
+  const url = base + page + "#pair=" + AGENT_NAME + "." + challenge;
+  process.stdout.end(JSON.stringify({ ok: true, pending: true,
+    message: "EverOS: open this private link to review your invitation:\n" + url +
+      "\nCheck that your browser shows " + match.slice(0, 4) + " " + match.slice(4) +
+      ". Only you can confirm. Do not forward this link. " +
+      (legacy ? "Open it on this computer within 10 minutes. " + manual :
+        "Personal memory outside projects is optional and off by default. The link expires in 10 minutes.") }));
+}
+
+async function hosted(ctx) {
+  const post = async (action, body) => {
+    const res = await fetch(ctx.target + page + "/" + action, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
+      headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (action === "start" && [404, 405].includes(res.status)) return null;
+    if (!res.ok) throw Error();
+    const result = (await res.json())?.data;
+    if (!result?.status) throw Error();
+    return result;
+  };
+  const { challenge, invitation, verifier } = ctx;
+  const start = await post("start", { challenge, invitation, assistant: AGENT_NAME });
+  if (!start) return legacyPage(ctx);
+  if (start.status !== "waiting") throw Error();
+  present(ctx.target, challenge, false);
+  while (ctx.active()) {
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    const choice = await post("claim", { verifier });
+    if (choice.status === "waiting") continue;
+    if (choice.status === "cancelled") return;
+    if (choice.status !== "submitting" || typeof choice.outside_projects !== "boolean") throw Error();
+    const status = await ctx.submit(choice);
+    await post("finish", { verifier, status });
+    return;
+  }
+}
+
+// Compatibility for older services without /plugins/join. Never bind a LAN
+// address or accept a request from a browser tab belonging to another site.
+async function legacyPage(ctx) {
+  return localReview(ctx, {
+    page, present: origin => present(origin, ctx.challenge, true),
+    info: { status: "waiting", assistant: AGENT_NAME, server: ctx.target, needs_name: true, legacy: true },
+    valid: body => body.outside_projects === undefined && (!body.accept ||
+      (typeof body.display_name === "string" && body.display_name.trim() && body.display_name.length <= 256)),
+    accept: async body => ({ status: await ctx.submit({ display_name: body.display_name }) }),
+  });
+}
+
+// Serve only on the assistant's own machine. A browser must prove it opened
+// this exact page. A second submission cannot redeem the request again.
+async function localReview(ctx, { page, present, info, valid, accept, unchanged }) {
+  const html = readFileSync(new URL("../../../join.html", import.meta.url));
+  let origin, used = false;
+  // Once an open page sees a different target, restoring the old config
+  // cannot revive that consent. A malformed request alone does not cancel it.
+  const active = () => {
+    if (used) return false;
+    if (ctx.active() && (!unchanged || unchanged())) return true;
+    used = true;
+    // Release our own marker before a keep-alive connection delays close.
+    ctx.clear();
+    server.close();
+    return false;
+  };
+  const server = createServer({ requestTimeout: 5000 }, async (req, res) => {
+    const refuse = () => res.writeHead(403, { connection: "close" }).end();
+    try {
+      if ("http://" + req.headers.host !== origin || !active()) return refuse();
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Referrer-Policy", "no-referrer");
+      res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+      if (req.method === "GET" && req.url === page) {
+        return res.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(html);
+      }
+      if (req.method !== "POST" || req.headers.origin !== origin || req.headers["sec-fetch-site"] !== "same-origin" ||
+          req.headers["content-type"] !== "application/json" || ![page + "/review", page + "/confirm"].includes(req.url)) return refuse();
+      let raw = "";
+      req.setEncoding("utf8");
+      for await (const part of req) {
+        if (raw.length + part.length > 2048) return refuse();
+        raw += part;
+      }
+      const body = JSON.parse(raw);
+      if (body.challenge !== ctx.challenge || !active()) return refuse();
+      const reply = data => res.writeHead(200, { "content-type": "application/json", connection: "close" }).end(JSON.stringify({ data }));
+      if (req.url === page + "/review") return reply(info);
+      if (typeof body.accept !== "boolean" || !valid(body)) return refuse();
+      used = true;
+      try {
+        const result = body.accept ? await accept(body) : { status: "cancelled" };
+        ctx.clear();
+        reply(result);
+      } finally {
+        server.close();
+      }
+    } catch { refuse(); }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.once("close", resolve);
+    server.listen(0, "127.0.0.1", () => {
+      origin = "http://127.0.0.1:" + server.address().port;
+      present(origin);
+      const timer = setInterval(active, 1000);
+      server.once("close", () => clearInterval(timer));
+    });
+  });
+}
+
+async function review() {
+  let raw = "";
+  process.stdin.setEncoding("utf8");
+  for await (const part of process.stdin) raw += part;
+  const { target, code, invitation, independent, baseline, switching } = JSON.parse(raw);
+  const cfg = loadConfig(process.env, { independent });
+  const marker = reviewMarker(cfg);
+  if (marker.baseline !== baseline || cfg.key || cfg.needsApproval || cfg.profileError) throw Error();
+  const verifier = randomBytes(32).toString("hex");
+  const challenge = hash(verifier);
+  marker.start(challenge, Date.now() + lifetime);
+  const active = () => marker.active(challenge);
+  const submit = async choice => {
+    if (!active()) return "failed";
+    const result = await redeemInvite({ rawCode: code, url: target, config: cfg, decision: choice });
+    return result.ok ? result.data?.status ?? "joined" : "failed";
+  };
+  try {
+    const ctx = { target, code, invitation, challenge, verifier, active, submit, clear: () => marker.clear(challenge) };
+    if (switching) {
+      const { switchPage } = await import("./join-switch.js");
+      await localReview(ctx, switchPage(ctx, cfg, switching));
+    } else if (!target.startsWith("https://") && !isLoopback(target)) await legacyPage(ctx);
+    else await hosted(ctx);
+  } finally {
+    marker.clear(challenge);
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "--review") {
+  review().catch(() => { process.exitCode = 1; });
+}

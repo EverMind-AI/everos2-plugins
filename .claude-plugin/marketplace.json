@@ -9,7 +9,7 @@
     {
       "name": "everos",
       "source": "./claude-code",
-      "description": "EverOS 2.0 memory for Claude Code - automatic recall, capture and session seal, plus the engine's memory tools over MCP.",
+      "description": "Connect Claude Code to EverOS 2.0 or join a project by invitation. Review your memory settings before saving work.",
       "version": "2.0.0-dev.0",
       "license": "Apache-2.0"
     }

@@ -1,11 +1,11 @@
 {
   "name": "everos",
   "version": "2.0.0-dev.0",
-  "description": "EverOS 2.0 memory for Claude Code. Recalls relevant memories before every prompt, saves each finished turn with its full tool-call trajectory into the session's project, seals the session on exit, and gives the agent the engine's memory tools over MCP. Uses a local connection per assistant and keeps existing shared EverOS profiles.",
+  "description": "Connect Claude Code to EverOS 2.0 or join a project by invitation. Use a verified connection to recall relevant memories and save work within the scope you choose.",
   "author": {
     "name": "EverMind AI",
     "url": "https://evermind.ai/"
   },
   "license": "Apache-2.0",
-  "keywords": ["memory", "recall", "persistence", "everos", "mcp"]
+  "keywords": ["everos", "everos2", "everos2.0", "memory", "recall", "mcp"]
 }

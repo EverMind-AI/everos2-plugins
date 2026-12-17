@@ -38,6 +38,7 @@ const CONNECTION_SCOPED_KEYS = [
   "recalls",
   "project",
   "boundProject",
+  "initialProject",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -204,6 +205,8 @@ function parseConnectionFields(raw) {
   const committedMessageIds = stringList(raw?.committedMessageIds, STATE_MAX_COMMITTED_IDS);
   return {
     destination,
+    ...(raw?.initialProject === null || (typeof raw?.initialProject === "string" && raw.initialProject)
+      ? { initialProject: raw.initialProject } : {}),
     ...(destination === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {}),
     ...(typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId)
       ? { engineSessionId: raw.engineSessionId } : {}),

@@ -1,5 +1,6 @@
 // Browser consent for this installation. Only the public challenge is shared.
 // The verifier and the resulting key never enter the tool response or argv.
+import store from "./profile-store.cjs";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -7,13 +8,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGENT_NAME } from "./constants.js";
 import { loadConfig, normalizeUrl, readJsonObject } from "./config.js";
-import { cloudSettings, verifyConnection } from "./connection.js";
+import { cloudSettings, keyLimit, credentialStatus, verifyConnection } from "./service.js";
 import { deviceName, writeClientConfig } from "./join.js";
+import { afterJoin, useChinese } from "./connection-summary.js";
 
 const hash = value => createHash("sha256").update(value).digest("hex");
 const claimPath = "/console/everos2/assistant-claims";
 const failure = message => ({ ok: false, message: "EverOS: " + message });
-const paused = "Existing credentials were kept. Use a separate profile or reconnect explicitly.";
+const paused = "Existing credentials were kept. Type everos profile list or everos profile add here followed by the invitation or connect.";
 const fileFor = cfg => cfg.clientConfig + "." + AGENT_NAME + "." + hash(cfg.profile).slice(0, 12) + ".pair";
 const baseline = cfg => hash(JSON.stringify([cfg.clientConfig, cfg.profile, cfg.url, cfg.key, cfg.profileSnapshot]));
 const fixed = env => ["EVEROS_AUTH__CLIENT_CONFIG", "EVEROS_PROFILE", "EVEROS_KEY", "EVEROS_URL"].some(k => env[k]?.trim());
@@ -30,49 +32,74 @@ function running(pid) {
 }
 function launch(file, state, env) {
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--resume", ...(state.independent ? ["--independent"] : [])],
-    { stdio: "ignore", detached: true, env, windowsHide: true });
+    { stdio: ["pipe", "ignore", "ignore"], detached: true, env, windowsHide: true });
+  child.on("error", () => {});
+  child.stdin.on("error", () => {});
   child.unref();
   state.pid = child.pid;
-  save(file, state);
+  try { save(file, state); }
+  finally { child.stdin.end(); }
+}
+
+// The detached review worker keeps the invitation in memory. Superseding
+// the request or changing the selected profile invalidates its confirmation.
+export function reviewMarker(cfg) {
+  const file = fileFor(cfg);
+  const id = baseline(cfg);
+  const mine = (review, checkTime = true) => {
+    const state = readJsonObject(file);
+    return state.baseline === id && state.review === review && state.pid === process.pid && (!checkTime || state.until > Date.now());
+  };
+  return {
+    baseline: id,
+    start: (review, until) => save(file, { review, until, baseline: id, pid: process.pid }),
+    active: review => mine(review) && cfg.isCurrent(),
+    clear: review => { if (mine(review, false)) fs.rmSync(file, { force: true }); },
+  };
 }
 
 // Never expose the verifier, challenge, raw server errors or an invitation.
-export function pairingStatus(config) {
+function selections(config, env) {
+  const choices = [config];
+  if (config.independent || fixed(env)) return choices;
+  try {
+    const extra = loadConfig(env, { independent: true });
+    if (extra.globalFile === config.globalFile && fileFor(extra) !== fileFor(config)) choices.push(extra);
+  } catch { /* An explicit local override cannot be paired independently. */ }
+  return choices;
+}
+
+export function pairingStatus(config, env = process.env) {
   if (!config.clientConfig || !config.profile) return null;
+  return selections(config, env).map(statusFor).find(Boolean) ?? null;
+}
+function statusFor(config) {
   const state = readJsonObject(fileFor(config));
   if (state.baseline !== baseline(config) || !(state.until > Date.now())) return null;
+  if (state.review && running(state.pid)) return { connection: "pending", next: "Review the invitation in your browser. Only you can confirm it." };
   if (state.verifier) return { connection: "pending", next: "Finish the existing browser request or wait for approval. Do not start a second request." };
-  if (state.failure === "key_limit") return { connection: "key_limit", next: "No credential was issued. Review unused keys and plan limits in this space, then reconnect. Never disconnect another assistant automatically." };
-  if (state.failure) return { connection: "not_authorized", next: "The request could not be completed. Check the account and space before starting again." };
+  if (state.failure === "select") return { connection: "needs_confirmation", next: "Verified a different identity. Type everos profile list to choose it or keep the current target." };
+  if (state.failure === "key_limit") return { connection: "key_limit", next: keyLimit };
+  if (state.failure) return { connection: "not_authorized", next: "The request could not be completed. Check the identity and service before starting again." };
   return null;
 }
 
-export function resumePairing(env = process.env) {
-  const cfg = loadConfig(env);
-  const file = fileFor(cfg);
-  const state = readJsonObject(file);
-  if (state.verifier && state.until > Date.now() && baseline(cfg) === state.baseline && !running(state.pid)) launch(file, state, env);
+export function cancelPairing(config, env) {
+  for (const cfg of selections(config, env)) {
+    const file = fileFor(cfg);
+    if (readJsonObject(file).baseline === baseline(cfg)) fs.rmSync(file, { force: true });
+  }
 }
 
-// Only locally configured Cloud origins can start browser pairing. Old code-only
-// and self-hosted invitations continue down the original redemption path.
-export function cloudInvite(raw, config, env) {
-  const { web, gateway } = cloudSettings(config, env);
-  const text = String(raw ?? "").trim();
-  if (text === "cloud") return "cloud";
-  if (/^[a-z2-7]{26}$/i.test(text)) {
-    // Preserve a legacy hexadecimal secret on a configured OSS connection.
-    if (/^[a-f2-7]+$/i.test(text) && config.url && normalizeUrl(config.url) !== gateway) return null;
-    return gateway && web ? text.toUpperCase() : false;
+export function resumePairing(env = process.env) {
+  for (const cfg of selections(loadConfig(env), env)) {
+    const file = fileFor(cfg);
+    const state = readJsonObject(file);
+    if (state.verifier && state.until > Date.now() && baseline(cfg) === state.baseline && !running(state.pid)) launch(file, state, env);
   }
-  const urls = text.match(/https?:\/\/[^\s<>"']+\/join\/[^\s<>"']+/gi) ?? [];
-  if (!urls.length) return null;
-  if (urls.length !== 1 || !web) return false;
-  const link = new URL(urls[0].replace(/[),。，。]+$/, ""));
-  if (link.origin !== new URL(web).origin || link.username || link.password || link.hash || link.search) return false;
-  const code = /^\/join\/([a-z2-7]{26}|evr-inv-[a-z2-7]+)$/i.exec(link.pathname)?.[1];
-  return !code ? false : code.length === 26 ? code.toUpperCase() : code.toLowerCase();
 }
+
+export { cloudInvite } from "./service.js";
 
 async function post(gateway, body, key, signal, fetchImpl = fetch) {
   const headers = { "content-type": "application/json" };
@@ -87,13 +114,20 @@ async function post(gateway, body, key, signal, fetchImpl = fetch) {
 export async function startPairing(code, config, env, fetchImpl, signal) {
   const { gateway, web } = cloudSettings(config, env);
   if (!web || !gateway || (config.url && normalizeUrl(config.url) !== gateway && (config.key || env.EVEROS_URL?.trim()))) {
-    return failure("Check the configured Cloud service. " + paused);
+    return failure("Check the configured EverOS address" + (gateway ? " (" + gateway + ")" : "") + ". " + paused);
   }
-  if (config.key && code.length === 26) {
+  const auth = await credentialStatus(config, gateway, fetchImpl, signal);
+  if (auth === "unverified") return failure("Cannot verify this service. Check your network or VPN and try again.");
+  if (auth === "pending_approval") return failure("Your request is still waiting for approval.");
+  if (auth === "management") return failure("Use a personal connection from Agent tools.");
+  if (auth === "verified" && code.length === 26) {
     try {
       const { data, error } = await post(gateway, { team_code: code }, config.key, signal, fetchImpl);
-      if (data?.key_reused && await verifyConnection({ target: gateway, data, cloud: true, device: true, key: config.key, fetchImpl, signal })) {
-        return { ok: true, message: "EverOS: already a member of this team. Verified and reused the existing connection." };
+      let me;
+      if (data?.key_reused && await verifyConnection({ target: gateway, data, cloud: true, device: true,
+        key: config.key, fetchImpl, signal, onVerified: value => { me = value; } })) {
+        const { message } = await afterJoin({ ...config, fetchImpl }, signal, me, { reused: true, zh: useChinese(config, env) });
+        return { ok: true, message };
       }
       if (error !== "target_mismatch") return failure(paused);
     } catch { return failure("Cannot verify this invitation. " + paused); }
@@ -111,11 +145,11 @@ export async function startPairing(code, config, env, fetchImpl, signal) {
   const challenge = hash(state.verifier);
   const match = challenge.slice(0, 8).toUpperCase();
   const target = code === "cloud" ? "assistant" : code;
-  const suffix = config.key && !fixed(env) ? ".connected" : "";
+  const suffix = auth === "verified" && !fixed(env) ? ".connected" : "";
   const url = new URL("/join/" + target, web).href + "#pair=" + AGENT_NAME + "." + challenge + suffix;
   return { ok: true, pending: true, message: "EverOS: open this private link to review and authorize your assistant:\n" + url +
     "\nCheck that your browser shows " + match.slice(0,4) + " " + match.slice(4) +
-    ". Never forward this link. No key or connection code is needed. If approval is required, connection finishes automatically after approval before the invitation expires." };
+    ". Review the memory options yourself. Never forward this link. Connection finishes after any required approval." };
 }
 
 async function watch() {
@@ -133,38 +167,57 @@ async function watch() {
       && target.gateway === gateway && target.web === web && state.gateway === gateway && state.web === web;
   };
   if (!state.verifier || !mine()) return;
+  let rejected = false;
   const body = { verifier: state.verifier, assistant: AGENT_NAME, device_name: deviceName(), context_hash: state.context };
   let delay = 1300;
+  // Serialize one claim and its verified save with other local writers.
+  // Release before sleeping, including while the user or an admin decides.
+  async function claim() {
+    if (!mine()) return "done";
+    const { status, data, error } = await post(gateway, body, rejected ? null : cfg.key, AbortSignal.timeout(15000));
+    if (!rejected && cfg.key && (status === 401 || error === "target_mismatch") &&
+        await credentialStatus(cfg, gateway, fetch, AbortSignal.timeout(10000)) === "rejected") {
+      rejected = true;
+      return "retry";
+    }
+    if (status >= 400 && status < 500 && status !== 429) {
+      if (mine()) save(file, { baseline: state.baseline, until: Date.now() + 600000,
+        failure: error === "key_limit" ? error : "not_authorized" });
+      return "done";
+    }
+    if (data?.status === "joined") {
+      const switched = !rejected && data.switched === true && cfg.key && !fixed(process.env);
+      const key = data.key_reused ? (!rejected && cfg.key) : data.key;
+      if ((cfg.key && !data.key_reused && !switched && !rejected) || (data.key_reused && data.key) || !key || !mine()) return "done";
+      const valid = await verifyConnection({ target: gateway, data, device: true, cloud: true, key,
+        fetchImpl: fetch, signal: AbortSignal.timeout(15000) });
+      if (!valid || !mine()) return "done";
+      if (!data.key_reused) {
+        const name = writeClientConfig(cfg.clientConfig, { url: gateway, key, subject: data.subject_id,
+          profile: cfg.profile, spaceId: data.space_id, assistant: AGENT_NAME,
+          recover: rejected, independent: Boolean(switched || cfg.independent), expected: cfg.profileSnapshot, authorized: true, globalFile: cfg.globalFile });
+        if (rejected && name !== cfg.profile) {
+          save(file, { baseline: baseline(current()), until: Date.now() + 600000, failure: "select" });
+          return "done";
+        }
+      }
+      return "done";
+    }
+    if (["pending_approval", "confirming"].includes(data?.status)) {
+      const expiry = Date.parse(data.expires_at);
+      if (!Number.isFinite(expiry) || !mine()) return "done";
+      if (state.until !== expiry) { state.until = expiry; save(file, state); }
+      delay = Math.min(delay * 1.5, 60000);
+    } else if (data?.status !== "awaiting_confirmation") {
+      delay = Math.min(delay * 2, 30000);
+    }
+    return "wait";
+  }
   while (Date.now() < state.until && mine()) {
     try {
-      const { status, data, error } = await post(gateway, body, cfg.key, AbortSignal.timeout(15000));
-      if (status >= 400 && status < 500 && status !== 429) {
-        if (mine()) save(file, { baseline: state.baseline, until: Date.now() + 600000,
-          failure: error === "key_limit" ? error : "not_authorized" });
-        return;
-      }
-      if (data?.status === "joined") {
-        const switched = data.switched === true && cfg.key && !fixed(process.env);
-        const key = data.key_reused ? cfg.key : data.key;
-        if ((cfg.key && !data.key_reused && !switched) || (data.key_reused && data.key) || !key || !mine()) break;
-        const valid = await verifyConnection({ target: gateway, data, device: true, cloud: true, key,
-          fetchImpl: fetch, signal: AbortSignal.timeout(15000) });
-        if (!valid || !mine()) break;
-        if (!data.key_reused) {
-          writeClientConfig(cfg.clientConfig, { url: gateway, key, subject: data.subject_id,
-            profile: cfg.profile, spaceId: data.space_id, assistant: AGENT_NAME,
-            independent: Boolean(switched || cfg.independent), expected: cfg.profileSnapshot, authorized: true, globalFile: cfg.globalFile });
-        }
-        break;
-      }
-      if (["pending_approval", "confirming"].includes(data?.status)) {
-        const expiry = Date.parse(data.expires_at);
-        if (!Number.isFinite(expiry) || !mine()) break;
-        if (state.until !== expiry) { state.until = expiry; save(file, state); }
-        delay = Math.min(delay * 1.5, 60000);
-      } else if (data?.status !== "awaiting_confirmation") {
-        delay = Math.min(delay * 2, 30000);
-      }
+      const outcome = await store.withJoinLock(cfg.globalFile ?? cfg.clientConfig, undefined, claim);
+      if (outcome === "done") break;
+      if (outcome === "retry") continue;
     } catch { delay = Math.min(delay * 2, 30000); }
     await new Promise(resolve => setTimeout(resolve, delay));
   }
@@ -172,5 +225,7 @@ async function watch() {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "--resume") {
-  watch().catch(() => { process.exitCode = 1; });
+  // The parent closes stdin only after publishing this child's pid.
+  process.stdin.resume();
+  process.stdin.once("end", () => watch().catch(() => { process.exitCode = 1; }));
 }

@@ -24,7 +24,7 @@ async function progress(root, request, run) {
   const next = [];
   if (run?.ok === null) next.push("Sync is running. Check status later.");
   if (run?.ok === false) next.push("Sync failed. Check the source and its authorization in project settings.");
-  if (run?.skipped?.registered_elsewhere) next.push("Source already registered by another connector in this space. Use the existing source or choose a different scope. No ownership was changed.");
+  if (run?.skipped?.registered_elsewhere) next.push("Source already registered by another connector. Use the existing source or choose a different scope. No ownership was changed.");
   if (run?.skipped?.restricted_not_acknowledged) next.push("Review the restricted source in project settings before importing.");
   if (cold?.held) next.push("Publish the project introduction to release waiting extraction.");
   if (cold?.extraction?.failed) next.push("Inspect failed processing in project settings.");
@@ -47,7 +47,7 @@ export async function connector({ args, projects, request, review, requireProjec
   const collection = root + "/connectors";
   const target = { project_id, project: project.name };
   const authorize = web
-    ? "Open " + web + " in your browser. In this space, select the project, Sources, then the connector to authorize it."
+    ? "Open " + web + " in your browser. Select the project, Sources, then the connector to authorize it."
     : "Open this project's connector settings in EverOS to authorize it.";
   const owned = row => {
     if (!row?.id || row.project_id !== project_id || (connector_id && row.id !== connector_id)) stop("Connector and project must match.");

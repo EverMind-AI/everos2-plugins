@@ -45,6 +45,24 @@ export function ensureMessageId(message) {
   return { ...message, message_id };
 }
 
+// A transcript can outlive a connection. Never replay an old segment or
+// an unassignable compaction to the newly selected identity.
+export function forCurrentConnection(rows, state, key) {
+  const auth = state.turnAuth ?? {};
+  if (state.connKey && state.connKey !== key) return [];
+  const mixed = Object.keys(state.savedConnections ?? {}).length ||
+    Object.values(auth).some(turn => turn.connKey && turn.connKey !== key);
+  if (!mixed) return rows;
+  let start = rows.length;
+  while (start > 0) {
+    const row = rows[start - 1];
+    const turn = row.turnId && auth[row.turnId];
+    if (row.compactionId || !turn || turn.denied || turn.connKey !== key) break;
+    start--;
+  }
+  return rows.slice(start);
+}
+
 /** Replay a single transcript snapshot after its destination and upload switch are authorized. */
 export async function syncHistory(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
   const connKey = connectionKey(config);
@@ -55,13 +73,18 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
   // Parse transcript ONCE so emptiness check, compaction policy, message
   // conversion, and frontier updates all operate on the exact same snapshot.
   const scan = snapshot ?? await scanCompactions(transcriptPath);
-  const allTagged = scanToTaggedMessages(scan, {
+  const rows = scanToTaggedMessages(scan, {
     userId,
     agentId: AGENT_NAME,
     prompts: state.prompts,
     includeCompactions: "all",
     emptyCompactionSummary: false,
   }).filter((t) => t.message.role !== "user" || parseCommand(t.message.content) === null);
+
+  const allTagged = forCurrentConnection(rows, state, connKey);
+  if (rows.length && !allTagged.length) {
+    return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent.";
+  }
 
   const saveEmptyFloor = async () => {
     if (messageIds) return;
@@ -253,7 +276,7 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
   if (fullSync) onSynced?.(committed);
   const after = readStateDetail(config.dataDir, hostSessionId).state;
   const project = after.boundProject ?? after.project;
-  const where = project ? `project ${project.name}` : "your personal space";
+  const where = project ? `project ${project.name}` : "your personal memory";
   const retry = committed < messages.length ? ` Run ${SYNC_COMMAND} again to retry the remaining messages.` : "";
   return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
 }

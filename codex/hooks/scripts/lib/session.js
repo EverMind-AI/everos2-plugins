@@ -1,8 +1,8 @@
 import { normalizeRemote, resolveAnchors } from "./anchors.js";
 import { maybeConsolidate, scheduleIdleConsolidation } from "./consolidate.js";
-import { ADD_MAX_MESSAGES, AGENT_NAME } from "./constants.js";
-import { EverosError } from "./everos.js";
-import { applyConnectionScope, engineSessionIdFor, mutateState, nextEngineSessionId, readState, readStateDetail, replaceEngineIdentity, sessionIdFor } from "./state.js";
+import { ADD_MAX_MESSAGES, AGENT_NAME, COMMAND_PREFIX } from "./constants.js";
+import { assistantScope, EverosError } from "./everos.js";
+import { applyConnectionScope, connectionKey, engineSessionIdFor, mutateState, nextEngineSessionId, readState, readStateDetail, replaceEngineIdentity, sessionIdFor } from "./state.js";
 
 /** Desired engine session write mode for a plugin memory setting (`undefined` lets the engine default to `auto`). */
 export function wantedWriteMode(memory) {
@@ -68,7 +68,7 @@ function noteProject(dataDir, hostSessionId, projectId, mode) {
 }
 
 /** An explicit session binding wins over every directory anchor. */
-export async function openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey }) {
+export async function openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey, resolved = false }) {
   const mode = wantedWriteMode(memory);
   const base = sessionIdFor(hostSessionId);
   // Explicit project sync verifies the target on its own engine before saving
@@ -114,7 +114,7 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
     try {
       const session = project
         ? await openOrVerifyMode(client, { id, agent: { name: AGENT_NAME }, project_id: project, ...(mode ? { mode } : {}) }, signal, debug)
-        : await openWithAnchors(client, id, personal ? [] : resolveAnchors(cwd), mode, signal, debug);
+        : await openWithAnchors(client, id, personal || resolved ? [] : resolveAnchors(cwd), mode, signal, debug);
       checkLatest(session);
       saveIdentity(session?.project_id === null);
       return session;
@@ -144,11 +144,14 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
  * Auto mode keeps an existing session's destination on 409. Explicit locks
  * refuse conflicts; personal mode verifies the engine binding in openSession.
  */
-export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug }) {
+export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+  const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal });
+  if (!allowed) throw new EverosError(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
   let project;
   let lastSeq = 1;
   try {
-    const session = await openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug });
+    const session = await openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug,
+      projectId: allowed.project?.id, resolved: !allowed.unrestricted });
     project = session?.project_id;
     lastSeq = session?.last_seq ?? 0;
     if (readState(dataDir, hostSessionId).destination === "personal" && project !== null) {
@@ -170,6 +173,9 @@ export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd,
     // Unknown is not personal, and must not reuse an earlier cached project.
     noteProject(dataDir, hostSessionId, project);
     debug(`session ${engineSessionIdFor(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
+  }
+  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
+    throw new EverosError(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
   }
   return { id: engineSessionIdFor(dataDir, hostSessionId), project, lastSeq };
 }
@@ -211,7 +217,7 @@ export async function whereSessionGoes(client, opts) {
 }
 
 export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal }) {
-  const { destination, boundProject, writeMode } = readState(dataDir, hostSessionId);
+  const { destination, boundProject, writeMode, initialProject } = readState(dataDir, hostSessionId);
   if (destination === "personal") return { project: null, writeMode };
   if (destination === "project") return { project: boundProject, writeMode };
   const named = (id) => (id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null);
@@ -221,10 +227,11 @@ export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me,
     const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
     return { project: existing.project_id === undefined ? undefined : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
-    if (error.status !== 404) return { project: undefined, writeMode };
+    if (error.status !== 404 && !(error.status === 410 && initialProject !== undefined)) return { project: undefined, writeMode };
   }
+  if (initialProject !== undefined) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors(cwd);
-  const mine = (me?.projects ?? []).filter((p) => p.access !== "viewer");
+  const mine = (me?.projects ?? []).filter(writable);
   if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
   let held;
   try {
@@ -240,7 +247,42 @@ export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me,
     const found = hits(attempt);
     if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
   }
-  return { project: null, writeMode };
+  return { project: undefined, writeMode };
+}
+
+function writable(p) {
+  return !p.archived_at && (p.access === "member" || p.access === "admin");
+}
+
+export async function automaticDestination(client, options) {
+  const { hostSessionId, dataDir, signal } = options;
+  const start = readStateDetail(dataDir, hostSessionId);
+  if (!start.ok || !start.state.upload) return null;
+  const scope = await assistantScope(client, signal);
+  if (!scope) return null;
+  // A personal space or explicit full consent keeps the existing engine-side
+  // resolution and recovery protocol. Never discard a previously pinned target.
+  if (scope.outside_projects && scope.project_ids === null && start.state.initialProject === undefined) {
+    return { unrestricted: true };
+  }
+  const me = options.me ?? await client.me(signal);
+  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  const where = await sessionLocation(client, { ...options, me });
+  if (where.project === undefined) return null;
+  const id = where.project?.id ?? null;
+  // A blocked session has no server record. Pin it locally too so moving
+  // to a different checkout cannot enable capture of its earlier turns.
+  const saved = mutateState(dataDir, hostSessionId, (state) => {
+    if (state.connKey !== start.state.connKey || !state.upload) return null;
+    if (state.destination !== "auto" || state.initialProject !== undefined) return null;
+    return { ...state, initialProject: id };
+  });
+  if (!saved.ok || saved.state.connKey !== start.state.connKey || !saved.state.upload ||
+      saved.state.destination !== start.state.destination ||
+      (saved.state.destination === "auto" && saved.state.initialProject !== id)) return null;
+  if (id === null) return scope.outside_projects ? where : null;
+  if (!me.projects.some((p) => p.id === id && writable(p))) return null;
+  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
 }
 
 function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
@@ -388,4 +430,54 @@ export async function seal(client, { hostSessionId, dataDir, signal, debug }) {
   mutateState(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
   return true;
+}
+
+/** Only an explicit 404 or a confirmed personal session permits a personal lock. */
+export async function lockPersonal(client, hostSessionId, config, signal, expectedGen) {
+  const key = connectionKey(config);
+  const binding = () => applyConnectionScope(readState(config.dataDir, hostSessionId), key).state;
+  const engineId = (state) => state.engineSessionId ?? sessionIdFor(hostSessionId);
+  const probe = async (id) => {
+    try {
+      const found = await client.getSession(id, signal);
+      if (found?.project_id === undefined) throw new Error("the engine did not confirm this session's destination");
+      return found;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      return null;
+    }
+  };
+  const before = binding();
+  let session = await probe(engineId(before));
+  if (!session) {
+    // Re-probe if a concurrent open/sync updated session state while our 404 was in flight.
+    const current = binding();
+    if (
+      engineId(current) !== engineId(before)
+      || (current.project?.id && current.project.id !== before.project?.id)
+      || (current.wrote && !before.wrote)
+    ) {
+      session = await probe(engineId(current));
+    }
+  }
+  if (session && session.project_id !== null) {
+    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
+    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${COMMAND_PREFIX}personal, or forget this session in the EverOS Console first.`;
+  }
+  const saved = mutateState(config.dataDir, hostSessionId, (state) => {
+    if (expectedGen !== undefined && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const next = {
+      ...applyConnectionScope(state, key).state,
+      privacyGen: (state.privacyGen ?? 0) + 1,
+      destination: "personal",
+      project: null,
+      personalConfirmed: session?.project_id === null,
+    };
+    delete next.boundProject;
+    delete next.live;
+    delete next.liveShown;
+    return next;
+  });
+  if (!saved.ok) return "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
+  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
 }

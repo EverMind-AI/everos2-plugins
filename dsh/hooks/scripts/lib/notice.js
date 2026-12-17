@@ -6,7 +6,7 @@ import { maybeConsolidate } from "./consolidate.js";
 import { probeEngineStatus } from "./engine-status.js";
 import { createClient, deadline, describeError } from "./everos.js";
 import { neutralizeFenceTokens } from "./render.js";
-import { sessionLocation } from "./session.js";
+import { automaticDestination, sessionLocation } from "./session.js";
 import { COMMAND_PREFIX, ME_TIMEOUT_MS } from "./constants.js";
 import {
   claimWarning,
@@ -103,16 +103,17 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
   if (!me?.subject) {
     return warnOnce("EverOS: this key manages the engine and is no subject's — give the plugin a subject's key. Memory is off.");
   }
+  const options = {
+    hostSessionId: sessionId, dataDir: config.dataDir, cwd: input.cwd ?? process.cwd(),
+    me, signal: deadline(ME_TIMEOUT_MS),
+  };
   const [where, engineStatus] = await Promise.all([
-    sessionLocation(client, {
-      hostSessionId: sessionId,
-      dataDir: config.dataDir,
-      cwd: input.cwd ?? process.cwd(),
-      me,
-      signal: deadline(ME_TIMEOUT_MS),
-    }),
+    automaticDestination(client, options)
+      .then((result) => result?.unrestricted ? sessionLocation(client, options) : result)
+      .catch(() => null),
     statusTask,
   ]);
+  if (!where) return { systemMessage: "EverOS: automatic recall and capture are paused here. Check this connection’s memory scope and the project anchor." };
   const patch = {
     engineStatus,
     project: where.project,

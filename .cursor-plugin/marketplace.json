@@ -10,7 +10,7 @@
     {
       "name": "everos",
       "source": "./cursor",
-      "description": "EverOS 2.0 memory for Cursor - automatic recall, capture and session seal, plus the engine's memory tools over MCP."
+      "description": "Connect Cursor to EverOS 2.0 or join a project by invitation. Review what Cursor can remember before you start."
     }
   ]
 }

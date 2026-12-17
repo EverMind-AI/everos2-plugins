@@ -1,3 +1,4 @@
+import { automaticDestination } from "./session.js";
 import { execFileSync } from "node:child_process";
 import { ACTIVITY_MAX_PATHS, AGENT_NAME, GIT_TIMEOUT_MS } from "./constants.js";
 import { readState, engineSessionIdFor, updateState } from "./state.js";
@@ -70,11 +71,13 @@ export async function reportActivity(client, { hostSessionId, dataDir, cwd, sign
   }
   const projectId = state.project?.id;
   if (!projectId || !state.upload) return null;
+  const allowed = await automaticDestination(client, { hostSessionId, dataDir, cwd, signal }).catch(() => null);
+  if (!allowed?.unrestricted && allowed?.project?.id !== projectId) return null;
   const work = gitWork(cwd, git) ?? { branch: null, base_sha: null, paths: [] };
   // Re-check upload/destination right before sending so a concurrent /everos:off
   // or /everos:personal during gitWork never leaks branch/paths.
   const fresh = readState(dataDir, hostSessionId);
-  if (!fresh.upload || fresh.destination === "personal" || !fresh.project?.id) return null;
+  if (!fresh.upload || fresh.destination === "personal" || fresh.project?.id !== projectId) return null;
   const session = engineSessionIdFor(dataDir, hostSessionId);
   let out;
   try {

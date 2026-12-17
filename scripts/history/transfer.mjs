@@ -35,7 +35,7 @@ export async function verifyDestination(config) {
     fetchImpl: (url, options) => fetch(url, { ...options, redirect: "error" }),
   });
   const me = await client.me(deadline(10000)).catch(error => {
-    throw new Error("Cannot verify personal space: " + describeError(error));
+    throw new Error("Could not verify your EverOS identity. " + describeError(error));
   });
   if (!me?.subject?.id || (config.subject && me.subject.id !== config.subject)) {
     throw new Error("The engine did not confirm this profile's personal identity. Check your connection.");
@@ -81,6 +81,11 @@ export function localState(item, config, { allowProject = false, sourceRoots = h
       const detail = readStateDetail(dataDir, sid);
       if (!detail.ok) return { blocked: "unreadable privacy state" };
       if (detail.missing) continue;
+      if ((detail.state.connKey && detail.state.connKey !== key) ||
+          Object.keys(detail.state.savedConnections ?? {}).length ||
+          Object.values(detail.state.turnAuth ?? {}).some(turn => turn.connKey && turn.connKey !== key)) {
+        return { blocked: "session belongs to another connection or spans connections" };
+      }
       const { state } = applyConnectionScope(detail.state, key);
       if (!state.upload || state.hadOffGap) return { blocked: "upload off or private interval" };
       if (!allowProject && hermesLineageSet.has(sid) && [state, detail.state].some(s => s.destination === "project" || s.boundProject || s.project)) {

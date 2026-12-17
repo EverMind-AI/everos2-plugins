@@ -108,7 +108,7 @@ export async function lockPersonal(client, hostSessionId, config, signal, expect
       connKey: key,
     };
   }, { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS });
-  if (!saved.ok || !saved.written) return "EverOS: could not lock this session to personal space.";
+  if (!saved.ok || !saved.written) return "EverOS: could not bind this session to personal memory.";
   return null;
 }
 

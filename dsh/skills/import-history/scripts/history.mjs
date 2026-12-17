@@ -37,968 +37,8 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
-// clients/plugins/antigravity/hooks/scripts/lib/profile-store.cjs
-var require_profile_store = __commonJS({
-  "clients/plugins/antigravity/hooks/scripts/lib/profile-store.cjs"(exports, module) {
-    var fs20 = __require("node:fs");
-    var path15 = __require("node:path");
-    var { createHash: createHash22, randomBytes } = __require("node:crypto");
-    var text = (v) => typeof v === "string" && v.trim();
-    var object = (v) => v && typeof v === "object" && !Array.isArray(v);
-    var valid = (v) => object(v) && text(v.url) && text(v.key);
-    var fields = ["url", "key", "subject", "space_id"];
-    var digest = (value) => createHash22("sha256").update(JSON.stringify(value)).digest("hex");
-    var clone = (value) => Object.assign(/* @__PURE__ */ Object.create(null), value);
-    function nameOf(name) {
-      if (!text(name) || name.trim() !== name || [...name].length > 128 || /[\x00-\x1f\x7f-\x9f]/.test(name) || ["__proto__", "prototype", "constructor"].includes(name)) {
-        throw new Error("Invalid profile name.");
-      }
-      return name;
-    }
-    function load(file) {
-      let d = {};
-      try {
-        d = JSON.parse(fs20.readFileSync(file, "utf8"));
-      } catch (error) {
-        if (error.code !== "ENOENT") throw new Error("Unreadable client configuration.");
-      }
-      if (!object(d) || "profiles" in d && !object(d.profiles) || "assistants" in d && !object(d.assistants)) {
-        throw new Error("Invalid client configuration.");
-      }
-      if ("default" in d && "current" in d && d.default !== d.current) {
-        throw new Error("Conflicting default and current profiles.");
-      }
-      const profiles = clone(d.profiles);
-      if (!d.profiles && ("url" in d || "key" in d) && !valid(d)) throw new Error("Incomplete client configuration.");
-      if (!d.profiles && valid(d)) profiles.default = Object.fromEntries(fields.filter((k) => k in d).map((k) => [k, d[k]]));
-      const assistants = clone(d.assistants);
-      for (const [name, entry] of Object.entries(profiles)) {
-        nameOf(name);
-        if (!valid(entry)) throw new Error("Invalid profile URL or key.");
-      }
-      Object.values(assistants).forEach(nameOf);
-      const selected = "default" in d ? d.default : d.current ?? (profiles.default ? "default" : null);
-      if (selected !== null) nameOf(selected);
-      delete d.current;
-      return { ...d, default: selected, profiles, assistants };
-    }
-    function atomic(file, value) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const tmp = file + "." + randomBytes(10).toString("hex") + ".tmp";
-      const fd = fs20.openSync(tmp, "wx", 384);
-      try {
-        try {
-          fs20.writeFileSync(fd, value);
-          fs20.fsyncSync(fd);
-        } finally {
-          fs20.closeSync(fd);
-        }
-        fs20.renameSync(tmp, file);
-      } finally {
-        fs20.rmSync(tmp, { force: true });
-      }
-    }
-    function update(file, change) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const lock = file + ".profiles-lock";
-      for (let tries = 0; ; tries++) {
-        try {
-          fs20.mkdirSync(lock, { mode: 448 });
-          break;
-        } catch (error) {
-          if (error.code !== "EEXIST" || tries >= 100) throw new Error("Client configuration busy. Retry later.");
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-        }
-      }
-      try {
-        const data = load(file);
-        const result = change(data);
-        for (const [name, entry] of Object.entries(data.profiles)) {
-          nameOf(name);
-          if (!valid(entry)) throw new Error("Invalid profile URL or key.");
-        }
-        const active = data.default === null ? {} : data.profiles[data.default] ?? {};
-        for (const k of fields) {
-          delete data[k];
-          if (k in active) data[k] = active[k];
-        }
-        atomic(file, JSON.stringify(data, null, 2) + "\n");
-        return result;
-      } finally {
-        fs20.rmdirSync(lock);
-      }
-    }
-    function fingerprint(name, profile) {
-      return digest([name, ...fields.map((k) => profile[k] || "")]);
-    }
-    function receipt(file, host) {
-      if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      return path15.join(file + ".approvals", host);
-    }
-    function approved(file, host, target) {
-      try {
-        return fs20.readFileSync(receipt(file, host), "utf8").trim() === target;
-      } catch {
-        return false;
-      }
-    }
-    function approve(file, host, target) {
-      atomic(receipt(file, host), target + "\n");
-    }
-    function nextName(profiles, stem) {
-      let name = nameOf(stem);
-      for (let n = 2; name in profiles; n++) name = stem.slice(0, 115) + "-" + n;
-      return name;
-    }
-    function select(file, host, env, independent) {
-      const explicit = text(env.EVEROS_PROFILE);
-      const pinned = text(env.EVEROS_AUTH__CLIENT_CONFIG);
-      const override = explicit || text(env.EVEROS_KEY) && text(env.EVEROS_URL);
-      if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      const global = load(file);
-      const bound = global.assistants[host];
-      const old = path15.join(path15.dirname(file), "assistants", host, "client.json");
-      const legacy = !override && !pinned && !bound && !independent && fs20.existsSync(old);
-      const data = legacy ? load(old) : global;
-      const source = legacy ? old : file;
-      const name = independent ? nextName(data.profiles, host) : explicit || !override && bound || data.default || "default";
-      nameOf(name);
-      const entry = !independent && (explicit || bound || data.default) ? data.profiles[name] : void 0;
-      if (!entry && !independent && !override && (bound || data.default || legacy)) {
-        throw new Error("The selected profile is missing. Repair the binding before connecting.");
-      }
-      const tag = entry && fingerprint(name, entry);
-      const pending = tag && !explicit && !text(env.EVEROS_KEY) && !bound && !legacy && !approved(source, host, tag);
-      return {
-        file: source,
-        name,
-        entry: entry || {},
-        pending: pending ? tag : null,
-        snapshot: snapshot(global, host, name, legacy ? data : null),
-        legacy,
-        globalFile: file
-      };
-    }
-    function snapshot(data, host, name, prior = null) {
-      const bound = data.assistants[host];
-      return digest([data.default, bound, data.profiles[name], data.profiles[bound || data.default], prior]);
-    }
-    function write(file, {
-      url,
-      key,
-      subject,
-      spaceId,
-      deviceReceipt,
-      profile,
-      env = process.env,
-      assistant,
-      independent = false,
-      expected,
-      authorized: authorized8 = false,
-      globalFile = file
-    }) {
-      if (!text(url) || !text(key)) throw new Error("Missing profile URL or key.");
-      const explicit = text(env.EVEROS_PROFILE);
-      const legacy = globalFile !== file;
-      const saved = update(globalFile, (data) => {
-        let name = nameOf(profile || explicit || data.default || "default");
-        if (expected && snapshot(data, assistant, name, legacy ? load(file) : null) !== expected) {
-          throw new Error("The connection changed before saving. Start again.");
-        }
-        const previous = data.profiles[name];
-        const changed = previous && (previous.key !== key || previous.url !== url || previous.subject && subject && subject !== previous.subject || previous.space_id && spaceId && previous.space_id !== spaceId);
-        if (legacy || independent || assistant && changed) {
-          if (!assistant) throw new Error("Missing assistant.");
-          name = nextName(data.profiles, previous || legacy ? assistant : name);
-          data.assistants[assistant] = name;
-        } else if (!data.default || !explicit && !assistant) {
-          data.default = name;
-        }
-        const entry = { ...data.profiles[name], url, key, subject: subject ?? null };
-        if (changed) delete entry.device_receipt;
-        if (deviceReceipt) entry.device_receipt = deviceReceipt;
-        if (changed) delete entry.space_id;
-        if (spaceId) entry.space_id = spaceId;
-        data.profiles[name] = entry;
-        return { name, entry };
-      });
-      if (assistant && authorized8) approve(globalFile, assistant, fingerprint(saved.name, saved.entry));
-      return saved.name;
-    }
-    module.exports = { load, select, write, approve, approved, fingerprint, nextName, update };
-  }
-});
-
-// clients/plugins/pi/hooks/scripts/lib/profile-store.cjs
-var require_profile_store2 = __commonJS({
-  "clients/plugins/pi/hooks/scripts/lib/profile-store.cjs"(exports, module) {
-    var fs20 = __require("node:fs");
-    var path15 = __require("node:path");
-    var { createHash: createHash22, randomBytes } = __require("node:crypto");
-    var text = (v) => typeof v === "string" && v.trim();
-    var object = (v) => v && typeof v === "object" && !Array.isArray(v);
-    var valid = (v) => object(v) && text(v.url) && text(v.key);
-    var fields = ["url", "key", "subject", "space_id"];
-    var digest = (value) => createHash22("sha256").update(JSON.stringify(value)).digest("hex");
-    var clone = (value) => Object.assign(/* @__PURE__ */ Object.create(null), value);
-    function nameOf(name) {
-      if (!text(name) || name.trim() !== name || [...name].length > 128 || /[\x00-\x1f\x7f-\x9f]/.test(name) || ["__proto__", "prototype", "constructor"].includes(name)) {
-        throw new Error("Invalid profile name.");
-      }
-      return name;
-    }
-    function load(file) {
-      let d = {};
-      try {
-        d = JSON.parse(fs20.readFileSync(file, "utf8"));
-      } catch (error) {
-        if (error.code !== "ENOENT") throw new Error("Unreadable client configuration.");
-      }
-      if (!object(d) || "profiles" in d && !object(d.profiles) || "assistants" in d && !object(d.assistants)) {
-        throw new Error("Invalid client configuration.");
-      }
-      if ("default" in d && "current" in d && d.default !== d.current) {
-        throw new Error("Conflicting default and current profiles.");
-      }
-      const profiles = clone(d.profiles);
-      if (!d.profiles && ("url" in d || "key" in d) && !valid(d)) throw new Error("Incomplete client configuration.");
-      if (!d.profiles && valid(d)) profiles.default = Object.fromEntries(fields.filter((k) => k in d).map((k) => [k, d[k]]));
-      const assistants = clone(d.assistants);
-      for (const [name, entry] of Object.entries(profiles)) {
-        nameOf(name);
-        if (!valid(entry)) throw new Error("Invalid profile URL or key.");
-      }
-      Object.values(assistants).forEach(nameOf);
-      const selected = "default" in d ? d.default : d.current ?? (profiles.default ? "default" : null);
-      if (selected !== null) nameOf(selected);
-      delete d.current;
-      return { ...d, default: selected, profiles, assistants };
-    }
-    function atomic(file, value) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const tmp = file + "." + randomBytes(10).toString("hex") + ".tmp";
-      const fd = fs20.openSync(tmp, "wx", 384);
-      try {
-        try {
-          fs20.writeFileSync(fd, value);
-          fs20.fsyncSync(fd);
-        } finally {
-          fs20.closeSync(fd);
-        }
-        fs20.renameSync(tmp, file);
-      } finally {
-        fs20.rmSync(tmp, { force: true });
-      }
-    }
-    function update(file, change) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const lock = file + ".profiles-lock";
-      for (let tries = 0; ; tries++) {
-        try {
-          fs20.mkdirSync(lock, { mode: 448 });
-          break;
-        } catch (error) {
-          if (error.code !== "EEXIST" || tries >= 100) throw new Error("Client configuration busy. Retry later.");
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-        }
-      }
-      try {
-        const data = load(file);
-        const result = change(data);
-        for (const [name, entry] of Object.entries(data.profiles)) {
-          nameOf(name);
-          if (!valid(entry)) throw new Error("Invalid profile URL or key.");
-        }
-        const active = data.default === null ? {} : data.profiles[data.default] ?? {};
-        for (const k of fields) {
-          delete data[k];
-          if (k in active) data[k] = active[k];
-        }
-        atomic(file, JSON.stringify(data, null, 2) + "\n");
-        return result;
-      } finally {
-        fs20.rmdirSync(lock);
-      }
-    }
-    function fingerprint(name, profile) {
-      return digest([name, ...fields.map((k) => profile[k] || "")]);
-    }
-    function receipt(file, host) {
-      if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      return path15.join(file + ".approvals", host);
-    }
-    function approved(file, host, target) {
-      try {
-        return fs20.readFileSync(receipt(file, host), "utf8").trim() === target;
-      } catch {
-        return false;
-      }
-    }
-    function approve(file, host, target) {
-      atomic(receipt(file, host), target + "\n");
-    }
-    function nextName(profiles, stem) {
-      let name = nameOf(stem);
-      for (let n = 2; name in profiles; n++) name = stem.slice(0, 115) + "-" + n;
-      return name;
-    }
-    function select(file, host, env, independent) {
-      const explicit = text(env.EVEROS_PROFILE);
-      const pinned = text(env.EVEROS_AUTH__CLIENT_CONFIG);
-      const override = explicit || text(env.EVEROS_KEY) && text(env.EVEROS_URL);
-      if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      const global = load(file);
-      const bound = global.assistants[host];
-      const old = path15.join(path15.dirname(file), "assistants", host, "client.json");
-      const legacy = !override && !pinned && !bound && !independent && fs20.existsSync(old);
-      const data = legacy ? load(old) : global;
-      const source = legacy ? old : file;
-      const name = independent ? nextName(data.profiles, host) : explicit || !override && bound || data.default || "default";
-      nameOf(name);
-      const entry = !independent && (explicit || bound || data.default) ? data.profiles[name] : void 0;
-      if (!entry && !independent && !override && (bound || data.default || legacy)) {
-        throw new Error("The selected profile is missing. Repair the binding before connecting.");
-      }
-      const tag = entry && fingerprint(name, entry);
-      const pending = tag && !explicit && !text(env.EVEROS_KEY) && !bound && !legacy && !approved(source, host, tag);
-      return {
-        file: source,
-        name,
-        entry: entry || {},
-        pending: pending ? tag : null,
-        snapshot: snapshot(global, host, name, legacy ? data : null),
-        legacy,
-        globalFile: file
-      };
-    }
-    function snapshot(data, host, name, prior = null) {
-      const bound = data.assistants[host];
-      return digest([data.default, bound, data.profiles[name], data.profiles[bound || data.default], prior]);
-    }
-    function write(file, {
-      url,
-      key,
-      subject,
-      spaceId,
-      deviceReceipt,
-      profile,
-      env = process.env,
-      assistant,
-      independent = false,
-      expected,
-      authorized: authorized8 = false,
-      globalFile = file
-    }) {
-      if (!text(url) || !text(key)) throw new Error("Missing profile URL or key.");
-      const explicit = text(env.EVEROS_PROFILE);
-      const legacy = globalFile !== file;
-      const saved = update(globalFile, (data) => {
-        let name = nameOf(profile || explicit || data.default || "default");
-        if (expected && snapshot(data, assistant, name, legacy ? load(file) : null) !== expected) {
-          throw new Error("The connection changed before saving. Start again.");
-        }
-        const previous = data.profiles[name];
-        const changed = previous && (previous.key !== key || previous.url !== url || previous.subject && subject && subject !== previous.subject || previous.space_id && spaceId && previous.space_id !== spaceId);
-        if (legacy || independent || assistant && changed) {
-          if (!assistant) throw new Error("Missing assistant.");
-          name = nextName(data.profiles, previous || legacy ? assistant : name);
-          data.assistants[assistant] = name;
-        } else if (!data.default || !explicit && !assistant) {
-          data.default = name;
-        }
-        const entry = { ...data.profiles[name], url, key, subject: subject ?? null };
-        if (changed) delete entry.device_receipt;
-        if (deviceReceipt) entry.device_receipt = deviceReceipt;
-        if (changed) delete entry.space_id;
-        if (spaceId) entry.space_id = spaceId;
-        data.profiles[name] = entry;
-        return { name, entry };
-      });
-      if (assistant && authorized8) approve(globalFile, assistant, fingerprint(saved.name, saved.entry));
-      return saved.name;
-    }
-    module.exports = { load, select, write, approve, approved, fingerprint, nextName, update };
-  }
-});
-
-// clients/plugins/opencode/hooks/scripts/lib/profile-store.cjs
-var require_profile_store3 = __commonJS({
-  "clients/plugins/opencode/hooks/scripts/lib/profile-store.cjs"(exports, module) {
-    var fs20 = __require("node:fs");
-    var path15 = __require("node:path");
-    var { createHash: createHash22, randomBytes } = __require("node:crypto");
-    var text = (v) => typeof v === "string" && v.trim();
-    var object = (v) => v && typeof v === "object" && !Array.isArray(v);
-    var valid = (v) => object(v) && text(v.url) && text(v.key);
-    var fields = ["url", "key", "subject", "space_id"];
-    var digest = (value) => createHash22("sha256").update(JSON.stringify(value)).digest("hex");
-    var clone = (value) => Object.assign(/* @__PURE__ */ Object.create(null), value);
-    function nameOf(name) {
-      if (!text(name) || name.trim() !== name || [...name].length > 128 || /[\x00-\x1f\x7f-\x9f]/.test(name) || ["__proto__", "prototype", "constructor"].includes(name)) {
-        throw new Error("Invalid profile name.");
-      }
-      return name;
-    }
-    function load(file) {
-      let d = {};
-      try {
-        d = JSON.parse(fs20.readFileSync(file, "utf8"));
-      } catch (error) {
-        if (error.code !== "ENOENT") throw new Error("Unreadable client configuration.");
-      }
-      if (!object(d) || "profiles" in d && !object(d.profiles) || "assistants" in d && !object(d.assistants)) {
-        throw new Error("Invalid client configuration.");
-      }
-      if ("default" in d && "current" in d && d.default !== d.current) {
-        throw new Error("Conflicting default and current profiles.");
-      }
-      const profiles = clone(d.profiles);
-      if (!d.profiles && ("url" in d || "key" in d) && !valid(d)) throw new Error("Incomplete client configuration.");
-      if (!d.profiles && valid(d)) profiles.default = Object.fromEntries(fields.filter((k) => k in d).map((k) => [k, d[k]]));
-      const assistants = clone(d.assistants);
-      for (const [name, entry] of Object.entries(profiles)) {
-        nameOf(name);
-        if (!valid(entry)) throw new Error("Invalid profile URL or key.");
-      }
-      Object.values(assistants).forEach(nameOf);
-      const selected = "default" in d ? d.default : d.current ?? (profiles.default ? "default" : null);
-      if (selected !== null) nameOf(selected);
-      delete d.current;
-      return { ...d, default: selected, profiles, assistants };
-    }
-    function atomic(file, value) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const tmp = file + "." + randomBytes(10).toString("hex") + ".tmp";
-      const fd = fs20.openSync(tmp, "wx", 384);
-      try {
-        try {
-          fs20.writeFileSync(fd, value);
-          fs20.fsyncSync(fd);
-        } finally {
-          fs20.closeSync(fd);
-        }
-        fs20.renameSync(tmp, file);
-      } finally {
-        fs20.rmSync(tmp, { force: true });
-      }
-    }
-    function update(file, change) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const lock = file + ".profiles-lock";
-      for (let tries = 0; ; tries++) {
-        try {
-          fs20.mkdirSync(lock, { mode: 448 });
-          break;
-        } catch (error) {
-          if (error.code !== "EEXIST" || tries >= 100) throw new Error("Client configuration busy. Retry later.");
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-        }
-      }
-      try {
-        const data = load(file);
-        const result = change(data);
-        for (const [name, entry] of Object.entries(data.profiles)) {
-          nameOf(name);
-          if (!valid(entry)) throw new Error("Invalid profile URL or key.");
-        }
-        const active = data.default === null ? {} : data.profiles[data.default] ?? {};
-        for (const k of fields) {
-          delete data[k];
-          if (k in active) data[k] = active[k];
-        }
-        atomic(file, JSON.stringify(data, null, 2) + "\n");
-        return result;
-      } finally {
-        fs20.rmdirSync(lock);
-      }
-    }
-    function fingerprint(name, profile) {
-      return digest([name, ...fields.map((k) => profile[k] || "")]);
-    }
-    function receipt(file, host) {
-      if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      return path15.join(file + ".approvals", host);
-    }
-    function approved(file, host, target) {
-      try {
-        return fs20.readFileSync(receipt(file, host), "utf8").trim() === target;
-      } catch {
-        return false;
-      }
-    }
-    function approve(file, host, target) {
-      atomic(receipt(file, host), target + "\n");
-    }
-    function nextName(profiles, stem) {
-      let name = nameOf(stem);
-      for (let n = 2; name in profiles; n++) name = stem.slice(0, 115) + "-" + n;
-      return name;
-    }
-    function select(file, host, env, independent) {
-      const explicit = text(env.EVEROS_PROFILE);
-      const pinned = text(env.EVEROS_AUTH__CLIENT_CONFIG);
-      const override = explicit || text(env.EVEROS_KEY) && text(env.EVEROS_URL);
-      if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      const global = load(file);
-      const bound = global.assistants[host];
-      const old = path15.join(path15.dirname(file), "assistants", host, "client.json");
-      const legacy = !override && !pinned && !bound && !independent && fs20.existsSync(old);
-      const data = legacy ? load(old) : global;
-      const source = legacy ? old : file;
-      const name = independent ? nextName(data.profiles, host) : explicit || !override && bound || data.default || "default";
-      nameOf(name);
-      const entry = !independent && (explicit || bound || data.default) ? data.profiles[name] : void 0;
-      if (!entry && !independent && !override && (bound || data.default || legacy)) {
-        throw new Error("The selected profile is missing. Repair the binding before connecting.");
-      }
-      const tag = entry && fingerprint(name, entry);
-      const pending = tag && !explicit && !text(env.EVEROS_KEY) && !bound && !legacy && !approved(source, host, tag);
-      return {
-        file: source,
-        name,
-        entry: entry || {},
-        pending: pending ? tag : null,
-        snapshot: snapshot(global, host, name, legacy ? data : null),
-        legacy,
-        globalFile: file
-      };
-    }
-    function snapshot(data, host, name, prior = null) {
-      const bound = data.assistants[host];
-      return digest([data.default, bound, data.profiles[name], data.profiles[bound || data.default], prior]);
-    }
-    function write(file, {
-      url,
-      key,
-      subject,
-      spaceId,
-      deviceReceipt,
-      profile,
-      env = process.env,
-      assistant,
-      independent = false,
-      expected,
-      authorized: authorized8 = false,
-      globalFile = file
-    }) {
-      if (!text(url) || !text(key)) throw new Error("Missing profile URL or key.");
-      const explicit = text(env.EVEROS_PROFILE);
-      const legacy = globalFile !== file;
-      const saved = update(globalFile, (data) => {
-        let name = nameOf(profile || explicit || data.default || "default");
-        if (expected && snapshot(data, assistant, name, legacy ? load(file) : null) !== expected) {
-          throw new Error("The connection changed before saving. Start again.");
-        }
-        const previous = data.profiles[name];
-        const changed = previous && (previous.key !== key || previous.url !== url || previous.subject && subject && subject !== previous.subject || previous.space_id && spaceId && previous.space_id !== spaceId);
-        if (legacy || independent || assistant && changed) {
-          if (!assistant) throw new Error("Missing assistant.");
-          name = nextName(data.profiles, previous || legacy ? assistant : name);
-          data.assistants[assistant] = name;
-        } else if (!data.default || !explicit && !assistant) {
-          data.default = name;
-        }
-        const entry = { ...data.profiles[name], url, key, subject: subject ?? null };
-        if (changed) delete entry.device_receipt;
-        if (deviceReceipt) entry.device_receipt = deviceReceipt;
-        if (changed) delete entry.space_id;
-        if (spaceId) entry.space_id = spaceId;
-        data.profiles[name] = entry;
-        return { name, entry };
-      });
-      if (assistant && authorized8) approve(globalFile, assistant, fingerprint(saved.name, saved.entry));
-      return saved.name;
-    }
-    module.exports = { load, select, write, approve, approved, fingerprint, nextName, update };
-  }
-});
-
-// clients/plugins/dsh/hooks/scripts/lib/profile-store.cjs
-var require_profile_store4 = __commonJS({
-  "clients/plugins/dsh/hooks/scripts/lib/profile-store.cjs"(exports, module) {
-    var fs20 = __require("node:fs");
-    var path15 = __require("node:path");
-    var { createHash: createHash22, randomBytes } = __require("node:crypto");
-    var text = (v) => typeof v === "string" && v.trim();
-    var object = (v) => v && typeof v === "object" && !Array.isArray(v);
-    var valid = (v) => object(v) && text(v.url) && text(v.key);
-    var fields = ["url", "key", "subject", "space_id"];
-    var digest = (value) => createHash22("sha256").update(JSON.stringify(value)).digest("hex");
-    var clone = (value) => Object.assign(/* @__PURE__ */ Object.create(null), value);
-    function nameOf(name) {
-      if (!text(name) || name.trim() !== name || [...name].length > 128 || /[\x00-\x1f\x7f-\x9f]/.test(name) || ["__proto__", "prototype", "constructor"].includes(name)) {
-        throw new Error("Invalid profile name.");
-      }
-      return name;
-    }
-    function load(file) {
-      let d = {};
-      try {
-        d = JSON.parse(fs20.readFileSync(file, "utf8"));
-      } catch (error) {
-        if (error.code !== "ENOENT") throw new Error("Unreadable client configuration.");
-      }
-      if (!object(d) || "profiles" in d && !object(d.profiles) || "assistants" in d && !object(d.assistants)) {
-        throw new Error("Invalid client configuration.");
-      }
-      if ("default" in d && "current" in d && d.default !== d.current) {
-        throw new Error("Conflicting default and current profiles.");
-      }
-      const profiles = clone(d.profiles);
-      if (!d.profiles && ("url" in d || "key" in d) && !valid(d)) throw new Error("Incomplete client configuration.");
-      if (!d.profiles && valid(d)) profiles.default = Object.fromEntries(fields.filter((k) => k in d).map((k) => [k, d[k]]));
-      const assistants = clone(d.assistants);
-      for (const [name, entry] of Object.entries(profiles)) {
-        nameOf(name);
-        if (!valid(entry)) throw new Error("Invalid profile URL or key.");
-      }
-      Object.values(assistants).forEach(nameOf);
-      const selected = "default" in d ? d.default : d.current ?? (profiles.default ? "default" : null);
-      if (selected !== null) nameOf(selected);
-      delete d.current;
-      return { ...d, default: selected, profiles, assistants };
-    }
-    function atomic(file, value) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const tmp = file + "." + randomBytes(10).toString("hex") + ".tmp";
-      const fd = fs20.openSync(tmp, "wx", 384);
-      try {
-        try {
-          fs20.writeFileSync(fd, value);
-          fs20.fsyncSync(fd);
-        } finally {
-          fs20.closeSync(fd);
-        }
-        fs20.renameSync(tmp, file);
-      } finally {
-        fs20.rmSync(tmp, { force: true });
-      }
-    }
-    function update(file, change) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const lock = file + ".profiles-lock";
-      for (let tries = 0; ; tries++) {
-        try {
-          fs20.mkdirSync(lock, { mode: 448 });
-          break;
-        } catch (error) {
-          if (error.code !== "EEXIST" || tries >= 100) throw new Error("Client configuration busy. Retry later.");
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-        }
-      }
-      try {
-        const data = load(file);
-        const result = change(data);
-        for (const [name, entry] of Object.entries(data.profiles)) {
-          nameOf(name);
-          if (!valid(entry)) throw new Error("Invalid profile URL or key.");
-        }
-        const active = data.default === null ? {} : data.profiles[data.default] ?? {};
-        for (const k of fields) {
-          delete data[k];
-          if (k in active) data[k] = active[k];
-        }
-        atomic(file, JSON.stringify(data, null, 2) + "\n");
-        return result;
-      } finally {
-        fs20.rmdirSync(lock);
-      }
-    }
-    function fingerprint(name, profile) {
-      return digest([name, ...fields.map((k) => profile[k] || "")]);
-    }
-    function receipt(file, host) {
-      if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      return path15.join(file + ".approvals", host);
-    }
-    function approved(file, host, target) {
-      try {
-        return fs20.readFileSync(receipt(file, host), "utf8").trim() === target;
-      } catch {
-        return false;
-      }
-    }
-    function approve(file, host, target) {
-      atomic(receipt(file, host), target + "\n");
-    }
-    function nextName(profiles, stem) {
-      let name = nameOf(stem);
-      for (let n = 2; name in profiles; n++) name = stem.slice(0, 115) + "-" + n;
-      return name;
-    }
-    function select(file, host, env, independent) {
-      const explicit = text(env.EVEROS_PROFILE);
-      const pinned = text(env.EVEROS_AUTH__CLIENT_CONFIG);
-      const override = explicit || text(env.EVEROS_KEY) && text(env.EVEROS_URL);
-      if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      const global = load(file);
-      const bound = global.assistants[host];
-      const old = path15.join(path15.dirname(file), "assistants", host, "client.json");
-      const legacy = !override && !pinned && !bound && !independent && fs20.existsSync(old);
-      const data = legacy ? load(old) : global;
-      const source = legacy ? old : file;
-      const name = independent ? nextName(data.profiles, host) : explicit || !override && bound || data.default || "default";
-      nameOf(name);
-      const entry = !independent && (explicit || bound || data.default) ? data.profiles[name] : void 0;
-      if (!entry && !independent && !override && (bound || data.default || legacy)) {
-        throw new Error("The selected profile is missing. Repair the binding before connecting.");
-      }
-      const tag = entry && fingerprint(name, entry);
-      const pending = tag && !explicit && !text(env.EVEROS_KEY) && !bound && !legacy && !approved(source, host, tag);
-      return {
-        file: source,
-        name,
-        entry: entry || {},
-        pending: pending ? tag : null,
-        snapshot: snapshot(global, host, name, legacy ? data : null),
-        legacy,
-        globalFile: file
-      };
-    }
-    function snapshot(data, host, name, prior = null) {
-      const bound = data.assistants[host];
-      return digest([data.default, bound, data.profiles[name], data.profiles[bound || data.default], prior]);
-    }
-    function write(file, {
-      url,
-      key,
-      subject,
-      spaceId,
-      deviceReceipt,
-      profile,
-      env = process.env,
-      assistant,
-      independent = false,
-      expected,
-      authorized: authorized8 = false,
-      globalFile = file
-    }) {
-      if (!text(url) || !text(key)) throw new Error("Missing profile URL or key.");
-      const explicit = text(env.EVEROS_PROFILE);
-      const legacy = globalFile !== file;
-      const saved = update(globalFile, (data) => {
-        let name = nameOf(profile || explicit || data.default || "default");
-        if (expected && snapshot(data, assistant, name, legacy ? load(file) : null) !== expected) {
-          throw new Error("The connection changed before saving. Start again.");
-        }
-        const previous = data.profiles[name];
-        const changed = previous && (previous.key !== key || previous.url !== url || previous.subject && subject && subject !== previous.subject || previous.space_id && spaceId && previous.space_id !== spaceId);
-        if (legacy || independent || assistant && changed) {
-          if (!assistant) throw new Error("Missing assistant.");
-          name = nextName(data.profiles, previous || legacy ? assistant : name);
-          data.assistants[assistant] = name;
-        } else if (!data.default || !explicit && !assistant) {
-          data.default = name;
-        }
-        const entry = { ...data.profiles[name], url, key, subject: subject ?? null };
-        if (changed) delete entry.device_receipt;
-        if (deviceReceipt) entry.device_receipt = deviceReceipt;
-        if (changed) delete entry.space_id;
-        if (spaceId) entry.space_id = spaceId;
-        data.profiles[name] = entry;
-        return { name, entry };
-      });
-      if (assistant && authorized8) approve(globalFile, assistant, fingerprint(saved.name, saved.entry));
-      return saved.name;
-    }
-    module.exports = { load, select, write, approve, approved, fingerprint, nextName, update };
-  }
-});
-
-// clients/plugins/cursor/hooks/scripts/lib/profile-store.cjs
-var require_profile_store5 = __commonJS({
-  "clients/plugins/cursor/hooks/scripts/lib/profile-store.cjs"(exports, module) {
-    var fs20 = __require("node:fs");
-    var path15 = __require("node:path");
-    var { createHash: createHash22, randomBytes } = __require("node:crypto");
-    var text = (v) => typeof v === "string" && v.trim();
-    var object = (v) => v && typeof v === "object" && !Array.isArray(v);
-    var valid = (v) => object(v) && text(v.url) && text(v.key);
-    var fields = ["url", "key", "subject", "space_id"];
-    var digest = (value) => createHash22("sha256").update(JSON.stringify(value)).digest("hex");
-    var clone = (value) => Object.assign(/* @__PURE__ */ Object.create(null), value);
-    function nameOf(name) {
-      if (!text(name) || name.trim() !== name || [...name].length > 128 || /[\x00-\x1f\x7f-\x9f]/.test(name) || ["__proto__", "prototype", "constructor"].includes(name)) {
-        throw new Error("Invalid profile name.");
-      }
-      return name;
-    }
-    function load(file) {
-      let d = {};
-      try {
-        d = JSON.parse(fs20.readFileSync(file, "utf8"));
-      } catch (error) {
-        if (error.code !== "ENOENT") throw new Error("Unreadable client configuration.");
-      }
-      if (!object(d) || "profiles" in d && !object(d.profiles) || "assistants" in d && !object(d.assistants)) {
-        throw new Error("Invalid client configuration.");
-      }
-      if ("default" in d && "current" in d && d.default !== d.current) {
-        throw new Error("Conflicting default and current profiles.");
-      }
-      const profiles = clone(d.profiles);
-      if (!d.profiles && ("url" in d || "key" in d) && !valid(d)) throw new Error("Incomplete client configuration.");
-      if (!d.profiles && valid(d)) profiles.default = Object.fromEntries(fields.filter((k) => k in d).map((k) => [k, d[k]]));
-      const assistants = clone(d.assistants);
-      for (const [name, entry] of Object.entries(profiles)) {
-        nameOf(name);
-        if (!valid(entry)) throw new Error("Invalid profile URL or key.");
-      }
-      Object.values(assistants).forEach(nameOf);
-      const selected = "default" in d ? d.default : d.current ?? (profiles.default ? "default" : null);
-      if (selected !== null) nameOf(selected);
-      delete d.current;
-      return { ...d, default: selected, profiles, assistants };
-    }
-    function atomic(file, value) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const tmp = file + "." + randomBytes(10).toString("hex") + ".tmp";
-      const fd = fs20.openSync(tmp, "wx", 384);
-      try {
-        try {
-          fs20.writeFileSync(fd, value);
-          fs20.fsyncSync(fd);
-        } finally {
-          fs20.closeSync(fd);
-        }
-        fs20.renameSync(tmp, file);
-      } finally {
-        fs20.rmSync(tmp, { force: true });
-      }
-    }
-    function update(file, change) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const lock = file + ".profiles-lock";
-      for (let tries = 0; ; tries++) {
-        try {
-          fs20.mkdirSync(lock, { mode: 448 });
-          break;
-        } catch (error) {
-          if (error.code !== "EEXIST" || tries >= 100) throw new Error("Client configuration busy. Retry later.");
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-        }
-      }
-      try {
-        const data = load(file);
-        const result = change(data);
-        for (const [name, entry] of Object.entries(data.profiles)) {
-          nameOf(name);
-          if (!valid(entry)) throw new Error("Invalid profile URL or key.");
-        }
-        const active = data.default === null ? {} : data.profiles[data.default] ?? {};
-        for (const k of fields) {
-          delete data[k];
-          if (k in active) data[k] = active[k];
-        }
-        atomic(file, JSON.stringify(data, null, 2) + "\n");
-        return result;
-      } finally {
-        fs20.rmdirSync(lock);
-      }
-    }
-    function fingerprint(name, profile) {
-      return digest([name, ...fields.map((k) => profile[k] || "")]);
-    }
-    function receipt(file, host) {
-      if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      return path15.join(file + ".approvals", host);
-    }
-    function approved(file, host, target) {
-      try {
-        return fs20.readFileSync(receipt(file, host), "utf8").trim() === target;
-      } catch {
-        return false;
-      }
-    }
-    function approve(file, host, target) {
-      atomic(receipt(file, host), target + "\n");
-    }
-    function nextName(profiles, stem) {
-      let name = nameOf(stem);
-      for (let n = 2; name in profiles; n++) name = stem.slice(0, 115) + "-" + n;
-      return name;
-    }
-    function select(file, host, env, independent) {
-      const explicit = text(env.EVEROS_PROFILE);
-      const pinned = text(env.EVEROS_AUTH__CLIENT_CONFIG);
-      const override = explicit || text(env.EVEROS_KEY) && text(env.EVEROS_URL);
-      if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      const global = load(file);
-      const bound = global.assistants[host];
-      const old = path15.join(path15.dirname(file), "assistants", host, "client.json");
-      const legacy = !override && !pinned && !bound && !independent && fs20.existsSync(old);
-      const data = legacy ? load(old) : global;
-      const source = legacy ? old : file;
-      const name = independent ? nextName(data.profiles, host) : explicit || !override && bound || data.default || "default";
-      nameOf(name);
-      const entry = !independent && (explicit || bound || data.default) ? data.profiles[name] : void 0;
-      if (!entry && !independent && !override && (bound || data.default || legacy)) {
-        throw new Error("The selected profile is missing. Repair the binding before connecting.");
-      }
-      const tag = entry && fingerprint(name, entry);
-      const pending = tag && !explicit && !text(env.EVEROS_KEY) && !bound && !legacy && !approved(source, host, tag);
-      return {
-        file: source,
-        name,
-        entry: entry || {},
-        pending: pending ? tag : null,
-        snapshot: snapshot(global, host, name, legacy ? data : null),
-        legacy,
-        globalFile: file
-      };
-    }
-    function snapshot(data, host, name, prior = null) {
-      const bound = data.assistants[host];
-      return digest([data.default, bound, data.profiles[name], data.profiles[bound || data.default], prior]);
-    }
-    function write(file, {
-      url,
-      key,
-      subject,
-      spaceId,
-      deviceReceipt,
-      profile,
-      env = process.env,
-      assistant,
-      independent = false,
-      expected,
-      authorized: authorized8 = false,
-      globalFile = file
-    }) {
-      if (!text(url) || !text(key)) throw new Error("Missing profile URL or key.");
-      const explicit = text(env.EVEROS_PROFILE);
-      const legacy = globalFile !== file;
-      const saved = update(globalFile, (data) => {
-        let name = nameOf(profile || explicit || data.default || "default");
-        if (expected && snapshot(data, assistant, name, legacy ? load(file) : null) !== expected) {
-          throw new Error("The connection changed before saving. Start again.");
-        }
-        const previous = data.profiles[name];
-        const changed = previous && (previous.key !== key || previous.url !== url || previous.subject && subject && subject !== previous.subject || previous.space_id && spaceId && previous.space_id !== spaceId);
-        if (legacy || independent || assistant && changed) {
-          if (!assistant) throw new Error("Missing assistant.");
-          name = nextName(data.profiles, previous || legacy ? assistant : name);
-          data.assistants[assistant] = name;
-        } else if (!data.default || !explicit && !assistant) {
-          data.default = name;
-        }
-        const entry = { ...data.profiles[name], url, key, subject: subject ?? null };
-        if (changed) delete entry.device_receipt;
-        if (deviceReceipt) entry.device_receipt = deviceReceipt;
-        if (changed) delete entry.space_id;
-        if (spaceId) entry.space_id = spaceId;
-        data.profiles[name] = entry;
-        return { name, entry };
-      });
-      if (assistant && authorized8) approve(globalFile, assistant, fingerprint(saved.name, saved.entry));
-      return saved.name;
-    }
-    module.exports = { load, select, write, approve, approved, fingerprint, nextName, update };
-  }
-});
-
 // clients/plugins/claude-code/hooks/scripts/lib/profile-store.cjs
-var require_profile_store6 = __commonJS({
+var require_profile_store = __commonJS({
   "clients/plugins/claude-code/hooks/scripts/lib/profile-store.cjs"(exports, module) {
     var fs20 = __require("node:fs");
     var path15 = __require("node:path");
@@ -1026,7 +66,7 @@ var require_profile_store6 = __commonJS({
         throw new Error("Invalid client configuration.");
       }
       if ("default" in d && "current" in d && d.default !== d.current) {
-        throw new Error("Conflicting default and current profiles.");
+        throw new Error("Conflicting default and current profiles. Review both targets, then use everos profile use NAME --repair.");
       }
       const profiles = clone(d.profiles);
       if (!d.profiles && ("url" in d || "key" in d) && !valid(d)) throw new Error("Incomplete client configuration.");
@@ -1037,8 +77,11 @@ var require_profile_store6 = __commonJS({
         if (!valid(entry)) throw new Error("Invalid profile URL or key.");
       }
       Object.values(assistants).forEach(nameOf);
-      const selected = "default" in d ? d.default : d.current ?? (profiles.default ? "default" : null);
+      const selected = "default" in d ? d.default : "current" in d ? d.current : profiles.default ? "default" : null;
       if (selected !== null) nameOf(selected);
+      if (!d.assistants && d.profiles && "current" in d) {
+        recoverBindings(file, profiles, selected, assistants);
+      }
       delete d.current;
       return { ...d, default: selected, profiles, assistants };
     }
@@ -1058,212 +101,104 @@ var require_profile_store6 = __commonJS({
         fs20.rmSync(tmp, { force: true });
       }
     }
-    function update(file, change) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const lock = file + ".profiles-lock";
-      for (let tries = 0; ; tries++) {
-        try {
-          fs20.mkdirSync(lock, { mode: 448 });
-          break;
-        } catch (error) {
-          if (error.code !== "EEXIST" || tries >= 100) throw new Error("Client configuration busy. Retry later.");
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-        }
-      }
+    function recoverBindings(file, profiles, current, assistants) {
+      let hosts2;
       try {
-        const data = load(file);
-        const result = change(data);
-        for (const [name, entry] of Object.entries(data.profiles)) {
-          nameOf(name);
-          if (!valid(entry)) throw new Error("Invalid profile URL or key.");
-        }
-        const active = data.default === null ? {} : data.profiles[data.default] ?? {};
-        for (const k of fields) {
-          delete data[k];
-          if (k in active) data[k] = active[k];
-        }
-        atomic(file, JSON.stringify(data, null, 2) + "\n");
-        return result;
-      } finally {
-        fs20.rmdirSync(lock);
-      }
-    }
-    function fingerprint(name, profile) {
-      return digest([name, ...fields.map((k) => profile[k] || "")]);
-    }
-    function receipt(file, host) {
-      if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      return path15.join(file + ".approvals", host);
-    }
-    function approved(file, host, target) {
-      try {
-        return fs20.readFileSync(receipt(file, host), "utf8").trim() === target;
-      } catch {
-        return false;
-      }
-    }
-    function approve(file, host, target) {
-      atomic(receipt(file, host), target + "\n");
-    }
-    function nextName(profiles, stem) {
-      let name = nameOf(stem);
-      for (let n = 2; name in profiles; n++) name = stem.slice(0, 115) + "-" + n;
-      return name;
-    }
-    function select(file, host, env, independent) {
-      const explicit = text(env.EVEROS_PROFILE);
-      const pinned = text(env.EVEROS_AUTH__CLIENT_CONFIG);
-      const override = explicit || text(env.EVEROS_KEY) && text(env.EVEROS_URL);
-      if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
-      const global = load(file);
-      const bound = global.assistants[host];
-      const old = path15.join(path15.dirname(file), "assistants", host, "client.json");
-      const legacy = !override && !pinned && !bound && !independent && fs20.existsSync(old);
-      const data = legacy ? load(old) : global;
-      const source = legacy ? old : file;
-      const name = independent ? nextName(data.profiles, host) : explicit || !override && bound || data.default || "default";
-      nameOf(name);
-      const entry = !independent && (explicit || bound || data.default) ? data.profiles[name] : void 0;
-      if (!entry && !independent && !override && (bound || data.default || legacy)) {
-        throw new Error("The selected profile is missing. Repair the binding before connecting.");
-      }
-      const tag = entry && fingerprint(name, entry);
-      const pending = tag && !explicit && !text(env.EVEROS_KEY) && !bound && !legacy && !approved(source, host, tag);
-      return {
-        file: source,
-        name,
-        entry: entry || {},
-        pending: pending ? tag : null,
-        snapshot: snapshot(global, host, name, legacy ? data : null),
-        legacy,
-        globalFile: file
-      };
-    }
-    function snapshot(data, host, name, prior = null) {
-      const bound = data.assistants[host];
-      return digest([data.default, bound, data.profiles[name], data.profiles[bound || data.default], prior]);
-    }
-    function write(file, {
-      url,
-      key,
-      subject,
-      spaceId,
-      deviceReceipt,
-      profile,
-      env = process.env,
-      assistant,
-      independent = false,
-      expected,
-      authorized: authorized8 = false,
-      globalFile = file
-    }) {
-      if (!text(url) || !text(key)) throw new Error("Missing profile URL or key.");
-      const explicit = text(env.EVEROS_PROFILE);
-      const legacy = globalFile !== file;
-      const saved = update(globalFile, (data) => {
-        let name = nameOf(profile || explicit || data.default || "default");
-        if (expected && snapshot(data, assistant, name, legacy ? load(file) : null) !== expected) {
-          throw new Error("The connection changed before saving. Start again.");
-        }
-        const previous = data.profiles[name];
-        const changed = previous && (previous.key !== key || previous.url !== url || previous.subject && subject && subject !== previous.subject || previous.space_id && spaceId && previous.space_id !== spaceId);
-        if (legacy || independent || assistant && changed) {
-          if (!assistant) throw new Error("Missing assistant.");
-          name = nextName(data.profiles, previous || legacy ? assistant : name);
-          data.assistants[assistant] = name;
-        } else if (!data.default || !explicit && !assistant) {
-          data.default = name;
-        }
-        const entry = { ...data.profiles[name], url, key, subject: subject ?? null };
-        if (changed) delete entry.device_receipt;
-        if (deviceReceipt) entry.device_receipt = deviceReceipt;
-        if (changed) delete entry.space_id;
-        if (spaceId) entry.space_id = spaceId;
-        data.profiles[name] = entry;
-        return { name, entry };
-      });
-      if (assistant && authorized8) approve(globalFile, assistant, fingerprint(saved.name, saved.entry));
-      return saved.name;
-    }
-    module.exports = { load, select, write, approve, approved, fingerprint, nextName, update };
-  }
-});
-
-// clients/plugins/codex/hooks/scripts/lib/profile-store.cjs
-var require_profile_store7 = __commonJS({
-  "clients/plugins/codex/hooks/scripts/lib/profile-store.cjs"(exports, module) {
-    var fs20 = __require("node:fs");
-    var path15 = __require("node:path");
-    var { createHash: createHash22, randomBytes } = __require("node:crypto");
-    var text = (v) => typeof v === "string" && v.trim();
-    var object = (v) => v && typeof v === "object" && !Array.isArray(v);
-    var valid = (v) => object(v) && text(v.url) && text(v.key);
-    var fields = ["url", "key", "subject", "space_id"];
-    var digest = (value) => createHash22("sha256").update(JSON.stringify(value)).digest("hex");
-    var clone = (value) => Object.assign(/* @__PURE__ */ Object.create(null), value);
-    function nameOf(name) {
-      if (!text(name) || name.trim() !== name || [...name].length > 128 || /[\x00-\x1f\x7f-\x9f]/.test(name) || ["__proto__", "prototype", "constructor"].includes(name)) {
-        throw new Error("Invalid profile name.");
-      }
-      return name;
-    }
-    function load(file) {
-      let d = {};
-      try {
-        d = JSON.parse(fs20.readFileSync(file, "utf8"));
+        hosts2 = fs20.readdirSync(file + ".approvals");
       } catch (error) {
-        if (error.code !== "ENOENT") throw new Error("Unreadable client configuration.");
+        if (error.code === "ENOENT") return;
+        throw new Error("Cannot read previous EverOS connections.");
       }
-      if (!object(d) || "profiles" in d && !object(d.profiles) || "assistants" in d && !object(d.assistants)) {
-        throw new Error("Invalid client configuration.");
+      const targets = /* @__PURE__ */ new Map();
+      for (const [name, profile] of Object.entries(profiles)) {
+        const hash2 = fingerprint(name, profile);
+        targets.set(hash2, targets.has(hash2) ? null : name);
       }
-      if ("default" in d && "current" in d && d.default !== d.current) {
-        throw new Error("Conflicting default and current profiles.");
-      }
-      const profiles = clone(d.profiles);
-      if (!d.profiles && ("url" in d || "key" in d) && !valid(d)) throw new Error("Incomplete client configuration.");
-      if (!d.profiles && valid(d)) profiles.default = Object.fromEntries(fields.filter((k) => k in d).map((k) => [k, d[k]]));
-      const assistants = clone(d.assistants);
-      for (const [name, entry] of Object.entries(profiles)) {
-        nameOf(name);
-        if (!valid(entry)) throw new Error("Invalid profile URL or key.");
-      }
-      Object.values(assistants).forEach(nameOf);
-      const selected = "default" in d ? d.default : d.current ?? (profiles.default ? "default" : null);
-      if (selected !== null) nameOf(selected);
-      delete d.current;
-      return { ...d, default: selected, profiles, assistants };
-    }
-    function atomic(file, value) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const tmp = file + "." + randomBytes(10).toString("hex") + ".tmp";
-      const fd = fs20.openSync(tmp, "wx", 384);
-      try {
+      for (const host of hosts2) {
+        if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) continue;
+        let previous;
         try {
-          fs20.writeFileSync(fd, value);
-          fs20.fsyncSync(fd);
-        } finally {
-          fs20.closeSync(fd);
+          previous = remembered(file, host);
+        } catch {
+          continue;
         }
-        fs20.renameSync(tmp, file);
+        const name = targets.get(previous);
+        if (name && name !== current) assistants[host] = name;
+      }
+    }
+    function reap(lock) {
+      try {
+        const st = fs20.lstatSync(lock);
+        if (!st.isDirectory()) return;
+        const names = fs20.readdirSync(lock);
+        if (names.length === 0) {
+          if (Date.now() - st.mtimeMs < 6e4) return;
+        } else {
+          const match = names.length === 1 && /^([1-9][0-9]{0,9})-[0-9a-f]{24}$/.exec(names[0]);
+          if (!match) return;
+          try {
+            process.kill(Number(match[1]), 0);
+            return;
+          } catch (e) {
+            if (e.code !== "ESRCH") return;
+          }
+          fs20.unlinkSync(path15.join(lock, names[0]));
+        }
+        fs20.rmdirSync(lock);
+      } catch {
+      }
+    }
+    function acquire2(lock) {
+      try {
+        fs20.mkdirSync(lock, { mode: 448 });
+      } catch (e) {
+        if (e.code !== "EEXIST") throw e;
+        reap(lock);
+        return null;
+      }
+      const owner = path15.join(lock, process.pid + "-" + randomBytes(12).toString("hex"));
+      try {
+        fs20.writeFileSync(owner, "", { mode: 384, flag: "wx" });
+      } catch (e) {
+        fs20.rmdirSync(lock);
+        throw e;
+      }
+      return () => {
+        fs20.unlinkSync(owner);
+        fs20.rmdirSync(lock);
+      };
+    }
+    async function withJoinLock(file, signal, run2) {
+      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
+      const until = Date.now() + 15e3;
+      while (!signal?.aborted && Date.now() < until) {
+        const release = acquire2(file + ".join-lock");
+        if (release) {
+          try {
+            return await run2();
+          } finally {
+            release();
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      throw new Error("A connection is in progress. Check EverOS status before retrying.");
+    }
+    function withProfiles(file, run2) {
+      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
+      let release;
+      for (let tries = 0; !(release = acquire2(file + ".profiles-lock")); tries++) {
+        if (tries >= 100) throw new Error("Client configuration busy. Retry later.");
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+      try {
+        return run2(load(file));
       } finally {
-        fs20.rmSync(tmp, { force: true });
+        release();
       }
     }
     function update(file, change) {
-      fs20.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-      const lock = file + ".profiles-lock";
-      for (let tries = 0; ; tries++) {
-        try {
-          fs20.mkdirSync(lock, { mode: 448 });
-          break;
-        } catch (error) {
-          if (error.code !== "EEXIST" || tries >= 100) throw new Error("Client configuration busy. Retry later.");
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-        }
-      }
-      try {
-        const data = load(file);
+      return withProfiles(file, (data) => {
         const result = change(data);
         for (const [name, entry] of Object.entries(data.profiles)) {
           nameOf(name);
@@ -1274,11 +209,16 @@ var require_profile_store7 = __commonJS({
           delete data[k];
           if (k in active) data[k] = active[k];
         }
+        data.current = data.default;
+        for (const [host, name] of Object.entries(data.assistants)) {
+          const entry = data.profiles[name];
+          if (!entry) continue;
+          const tag = fingerprint(name, entry);
+          if (!approved(file, host, tag)) approve(file, host, tag);
+        }
         atomic(file, JSON.stringify(data, null, 2) + "\n");
         return result;
-      } finally {
-        fs20.rmdirSync(lock);
-      }
+      });
     }
     function fingerprint(name, profile) {
       return digest([name, ...fields.map((k) => profile[k] || "")]);
@@ -1286,6 +226,14 @@ var require_profile_store7 = __commonJS({
     function receipt(file, host) {
       if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
       return path15.join(file + ".approvals", host);
+    }
+    function remembered(file, host) {
+      try {
+        return fs20.readFileSync(receipt(file, host), "utf8").trim();
+      } catch (e) {
+        if (e.code === "ENOENT") return null;
+        throw new Error("Cannot read the previous connection.");
+      }
     }
     function approved(file, host, target) {
       try {
@@ -1297,20 +245,66 @@ var require_profile_store7 = __commonJS({
     function approve(file, host, target) {
       atomic(receipt(file, host), target + "\n");
     }
+    function rememberBinding(file, host, name, tag) {
+      if (approved(file, host, tag)) return;
+      withProfiles(file, (data) => {
+        const entry = data.profiles[name];
+        if (data.assistants[host] !== name || !entry || fingerprint(name, entry) !== tag)
+          throw new Error("The selected connection changed. Check status again.");
+        approve(file, host, tag);
+      });
+    }
+    function rememberInitial(file, host, tag) {
+      const previous = remembered(file, host);
+      if (previous !== null) return previous === tag;
+      const dest = receipt(file, host);
+      try {
+        fs20.mkdirSync(path15.dirname(dest), { recursive: true, mode: 448 });
+        fs20.writeFileSync(dest, tag + "\n", { mode: 384, flag: "wx" });
+        return true;
+      } catch (e) {
+        if (e.code === "EEXIST") return remembered(file, host) === tag;
+        if (["EROFS", "EACCES", "EPERM"].includes(e.code)) return true;
+        throw new Error("Could not read the saved connection.");
+      }
+    }
+    function replaceReceipts(file, name, previous, entry) {
+      const old = fingerprint(name, previous);
+      const dir = path15.dirname(receipt(file, "codex"));
+      if (!fs20.existsSync(dir)) return;
+      for (const host of fs20.readdirSync(dir)) {
+        if (/^[a-z][a-z0-9-]{0,63}$/.test(host) && approved(file, host, old)) {
+          approve(file, host, fingerprint(name, entry));
+        }
+      }
+    }
     function nextName(profiles, stem) {
       let name = nameOf(stem);
       for (let n = 2; name in profiles; n++) name = stem.slice(0, 115) + "-" + n;
       return name;
     }
-    function select(file, host, env, independent) {
+    function select(file, host, env, independent, useDefault = false) {
       const explicit = text(env.EVEROS_PROFILE);
       const pinned = text(env.EVEROS_AUTH__CLIENT_CONFIG);
       const override = explicit || text(env.EVEROS_KEY) && text(env.EVEROS_URL);
       if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
       const global = load(file);
-      const bound = global.assistants[host];
+      const bound = !useDefault && global.assistants[host];
       const old = path15.join(path15.dirname(file), "assistants", host, "client.json");
-      const legacy = !override && !pinned && !bound && !independent && fs20.existsSync(old);
+      const legacy = !useDefault && !override && !pinned && !bound && !independent && fs20.existsSync(old) && remembered(file, host) === null;
+      if (legacy) {
+        const prior = load(old);
+        const item = prior.profiles[prior.default];
+        if (item && Object.keys(prior.profiles).length === 1) {
+          update(file, (pool) => {
+            if (pool.assistants[host]) return;
+            const name2 = Object.keys(pool.profiles).find((k) => fields.every((field) => pool.profiles[k][field] === item[field])) ?? nextName(pool.profiles, host);
+            pool.profiles[name2] ??= item;
+            pool.assistants[host] = name2;
+          });
+          return select(file, host, env, independent, useDefault);
+        }
+      }
       const data = legacy ? load(old) : global;
       const source = legacy ? old : file;
       const name = independent ? nextName(data.profiles, host) : explicit || !override && bound || data.default || "default";
@@ -1320,7 +314,9 @@ var require_profile_store7 = __commonJS({
         throw new Error("The selected profile is missing. Repair the binding before connecting.");
       }
       const tag = entry && fingerprint(name, entry);
-      const pending = tag && !explicit && !text(env.EVEROS_KEY) && !bound && !legacy && !approved(source, host, tag);
+      const remember = tag && !useDefault && !explicit && !text(env.EVEROS_KEY) && !legacy;
+      if (remember && bound) rememberBinding(source, host, name, tag);
+      const pending = remember && !bound && !rememberInitial(source, host, tag);
       return {
         file: source,
         name,
@@ -1347,7 +343,8 @@ var require_profile_store7 = __commonJS({
       independent = false,
       expected,
       authorized: authorized8 = false,
-      globalFile = file
+      globalFile = file,
+      recover = false
     }) {
       if (!text(url) || !text(key)) throw new Error("Missing profile URL or key.");
       const explicit = text(env.EVEROS_PROFILE);
@@ -1359,11 +356,23 @@ var require_profile_store7 = __commonJS({
         }
         const previous = data.profiles[name];
         const changed = previous && (previous.key !== key || previous.url !== url || previous.subject && subject && subject !== previous.subject || previous.space_id && spaceId && previous.space_id !== spaceId);
-        if (legacy || independent || assistant && changed) {
+        const replacing = recover && !legacy && !independent && previous && previous.url.replace(/\/+$/, "") === url && subject && previous.subject === subject && (previous.space_id ?? null) === (spaceId ?? null);
+        if (recover && !replacing && previous && changed) {
+          const fresh = nextName(data.profiles, assistant);
+          const entry2 = { url, key, subject: subject ?? null };
+          if (spaceId) entry2.space_id = spaceId;
+          if (deviceReceipt) entry2.device_receipt = deviceReceipt;
+          data.profiles[fresh] = entry2;
+          return { name: fresh, entry: entry2, inactive: true };
+        }
+        if (changed && explicit && !replacing && assistant) {
+          throw new Error("EVEROS_PROFILE pins a different identity. Keep it or unset it before selecting another connection.");
+        }
+        if (legacy || independent || assistant && changed && !replacing) {
           if (!assistant) throw new Error("Missing assistant.");
           name = nextName(data.profiles, previous || legacy ? assistant : name);
           data.assistants[assistant] = name;
-        } else if (!data.default || !explicit && !assistant) {
+        } else if (!previous && !data.default || !explicit && !assistant && !replacing) {
           data.default = name;
         }
         const entry = { ...data.profiles[name], url, key, subject: subject ?? null };
@@ -1372,12 +381,13 @@ var require_profile_store7 = __commonJS({
         if (changed) delete entry.space_id;
         if (spaceId) entry.space_id = spaceId;
         data.profiles[name] = entry;
-        return { name, entry };
+        return { name, entry, replacing, previous };
       });
-      if (assistant && authorized8) approve(globalFile, assistant, fingerprint(saved.name, saved.entry));
+      if (saved.replacing) replaceReceipts(globalFile, saved.name, saved.previous, saved.entry);
+      if (!saved.inactive && assistant && authorized8) approve(globalFile, assistant, fingerprint(saved.name, saved.entry));
       return saved.name;
     }
-    module.exports = { load, select, write, approve, approved, fingerprint, nextName, update };
+    module.exports = { load, select, write, approve, approved, replaceReceipts, fingerprint, nextName, update, withJoinLock };
   }
 });
 
@@ -1411,13 +421,26 @@ __export(transcript_exports, {
 });
 
 // clients/plugins/claude-code/hooks/scripts/lib/credentials.js
+var CREDENTIAL_RE = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
+var BARE_TEAM_CODE_RE = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
+var JOIN_TOOL_TAIL = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
 function includesCredential(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return /(?:^|[^a-z0-9])[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i.test(text);
+  return CREDENTIAL_RE.test(text) || BARE_TEAM_CODE_RE.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+}
+function isJoinToolName(name) {
+  const raw = unwrapString(name);
+  if (!raw) return false;
+  const mcpServer = /^(?:mcp:)?mcp__(.+?)__.+$/i.exec(raw)?.[1];
+  if (mcpServer && !/everos/i.test(mcpServer)) return false;
+  const prefix = /^([^.:/]+)[.:/][^.:/]+$/.exec(raw)?.[1];
+  if (prefix && !/^(?:everos|mcp)$/i.test(prefix) && !/everos/i.test(prefix)) return false;
+  const tail = raw.split(/__|[.:/]/).at(-1) ?? "";
+  return JOIN_TOOL_TAIL.test(tail);
 }
 function isSetupMessage(message) {
   if (includesCredential(message)) return true;
-  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].includes("everos_join");
+  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].some(isJoinToolName);
   return [message?.tool_calls, message?.toolCalls, message?.content].some(
     (list) => Array.isArray(list) && list.some(isJoin)
   );
@@ -1575,6 +598,7 @@ var CONNECTION_SCOPED_KEYS = [
   "recalls",
   "project",
   "boundProject",
+  "initialProject",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -1683,6 +707,7 @@ function parseConnectionFields(raw) {
   const committedMessageIds = stringList(raw?.committedMessageIds, STATE_MAX_COMMITTED_IDS);
   return {
     destination: destination2,
+    ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -2109,6 +1134,8 @@ var COMMAND = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*
 var SKILL_LINK = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 function parseCommand(prompt) {
   const raw = String(prompt ?? "").trim();
+  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
+  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
   if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
   if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
@@ -2810,13 +1837,26 @@ __export(transcript_exports2, {
 });
 
 // clients/plugins/codex/hooks/scripts/lib/credentials.js
+var CREDENTIAL_RE2 = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
+var BARE_TEAM_CODE_RE2 = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
+var JOIN_TOOL_TAIL2 = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
 function includesCredential2(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return /(?:^|[^a-z0-9])[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i.test(text);
+  return CREDENTIAL_RE2.test(text) || BARE_TEAM_CODE_RE2.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+}
+function isJoinToolName2(name) {
+  const raw = unwrapString2(name);
+  if (!raw) return false;
+  const mcpServer = /^(?:mcp:)?mcp__(.+?)__.+$/i.exec(raw)?.[1];
+  if (mcpServer && !/everos/i.test(mcpServer)) return false;
+  const prefix = /^([^.:/]+)[.:/][^.:/]+$/.exec(raw)?.[1];
+  if (prefix && !/^(?:everos|mcp)$/i.test(prefix) && !/everos/i.test(prefix)) return false;
+  const tail = raw.split(/__|[.:/]/).at(-1) ?? "";
+  return JOIN_TOOL_TAIL2.test(tail);
 }
 function isSetupMessage2(message) {
   if (includesCredential2(message)) return true;
-  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].includes("everos_join");
+  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].some(isJoinToolName2);
   return [message?.tool_calls, message?.toolCalls, message?.content].some(
     (list) => Array.isArray(list) && list.some(isJoin)
   );
@@ -2961,6 +2001,7 @@ var CONNECTION_SCOPED_KEYS2 = [
   "recalls",
   "project",
   "boundProject",
+  "initialProject",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -3069,6 +2110,7 @@ function parseConnectionFields2(raw) {
   const committedMessageIds = stringList2(raw?.committedMessageIds, STATE_MAX_COMMITTED_IDS2);
   return {
     destination: destination2,
+    ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -3485,6 +2527,8 @@ var COMMAND2 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]
 var SKILL_LINK2 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 function parseCommand2(prompt) {
   const raw = String(prompt ?? "").trim();
+  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
+  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
   if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
   if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
@@ -3598,20 +2642,52 @@ function firstMillis2(entries) {
   }
   return Date.now();
 }
+var COMPACTION_ATTACHMENT_NAME = "compaction.json";
+var COMPACTION_ATTACHMENT_MIME = "application/vnd.everos.compaction+json";
+var MAX_COMPACTION_PAYLOAD_BYTES = 2 * 1024 * 1024;
 function compactionId2(entry, entryIndex) {
   if (typeof entry?.id === "string" && entry.id !== "") return entry.id;
   if (typeof entry?.payload?.id === "string" && entry.payload.id !== "") return entry.payload.id;
   const anchor = Number.isInteger(entry?.ordinal) ? `ord:${entry.ordinal}` : `idx:${entryIndex}`;
   return createHash4("sha256").update(`codex:compact:${anchor}:${entry?.timestamp ?? ""}`).digest("hex").slice(0, 24);
 }
+function extractEncryptedCompaction(entry) {
+  const history = entry?.payload?.replacement_history;
+  if (!Array.isArray(history)) return null;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const item = history[i];
+    if (!item || typeof item !== "object" || item.type !== "compaction") continue;
+    const enc = item.encrypted_content;
+    if (typeof enc !== "string" || enc.trim() === "") continue;
+    const whitelisted = {
+      type: "compaction",
+      ...typeof item.id === "string" && item.id !== "" ? { id: item.id } : {},
+      encrypted_content: enc
+    };
+    const json = JSON.stringify(whitelisted);
+    if (Buffer.byteLength(json, "utf8") > MAX_COMPACTION_PAYLOAD_BYTES) return null;
+    return whitelisted;
+  }
+  return null;
+}
 function compactionMessage2(compaction) {
-  return {
+  const msg = {
     message_id: `compaction:${compaction.id}`.slice(0, MESSAGE_ID_MAX_LEN2),
     sender_id: "host",
     role: "compaction",
     timestamp: compaction.timestamp,
     content: ""
   };
+  if (compaction.encrypted) {
+    msg.attachments = [
+      {
+        name: COMPACTION_ATTACHMENT_NAME,
+        content_type: COMPACTION_ATTACHMENT_MIME,
+        data_base64: Buffer.from(JSON.stringify(compaction.encrypted), "utf8").toString("base64")
+      }
+    ];
+  }
+  return msg;
 }
 function scanTranscript2(entries, { baseIndex = 0, initialTurnId = null } = {}) {
   const list = entries ?? [];
@@ -3645,12 +2721,14 @@ function scanTranscript2(entries, { baseIndex = 0, initialTurnId = null } = {}) 
     previousTs = ts;
     if (entry?.type === "compacted") {
       flushSegment();
+      const encrypted = extractEncryptedCompaction(entry);
       const compaction = {
         id: compactionId2(entry, idx),
         entryIndex: idx,
         timestamp: ts,
         summary: "",
-        afterTurnId: lastTurn
+        afterTurnId: lastTurn,
+        ...encrypted ? { encrypted } : {}
       };
       compactions.push(compaction);
       events.push({ kind: "compaction", compaction });
@@ -4125,7 +3203,7 @@ __export(transcript_exports3, {
   readLatestTurn: () => readLatestTurn,
   scanCompactions: () => scanCompactions3,
   scanCompactionsIncremental: () => scanCompactionsIncremental3,
-  scanToTaggedMessages: () => scanToTaggedMessages3,
+  scanToTaggedMessages: () => scanToTaggedMessages4,
   transcriptFloor: () => transcriptFloor3,
   turnToTaggedMessages: () => turnToTaggedMessages4
 });
@@ -4192,6 +3270,8 @@ var COMMAND3 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]
 var SKILL_LINK3 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 function parseCommand3(prompt) {
   const raw = String(prompt ?? "").trim();
+  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
+  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
   if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
   if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
@@ -4219,13 +3299,26 @@ function parseCommand3(prompt) {
 }
 
 // clients/plugins/antigravity/hooks/scripts/lib/credentials.js
+var CREDENTIAL_RE3 = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
+var BARE_TEAM_CODE_RE3 = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
+var JOIN_TOOL_TAIL3 = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
 function includesCredential3(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return /(?:^|[^a-z0-9])[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i.test(text);
+  return CREDENTIAL_RE3.test(text) || BARE_TEAM_CODE_RE3.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+}
+function isJoinToolName3(name) {
+  const raw = unwrapString3(name);
+  if (!raw) return false;
+  const mcpServer = /^(?:mcp:)?mcp__(.+?)__.+$/i.exec(raw)?.[1];
+  if (mcpServer && !/everos/i.test(mcpServer)) return false;
+  const prefix = /^([^.:/]+)[.:/][^.:/]+$/.exec(raw)?.[1];
+  if (prefix && !/^(?:everos|mcp)$/i.test(prefix) && !/everos/i.test(prefix)) return false;
+  const tail = raw.split(/__|[.:/]/).at(-1) ?? "";
+  return JOIN_TOOL_TAIL3.test(tail);
 }
 function isSetupMessage3(message) {
   if (includesCredential3(message)) return true;
-  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].includes("everos_join");
+  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].some(isJoinToolName3);
   return [message?.tool_calls, message?.toolCalls, message?.content].some(
     (list) => Array.isArray(list) && list.some(isJoin)
   );
@@ -4317,1212 +3410,6 @@ function omitMemoryCleanupTurns3(items, getMessage = (item) => item) {
 
 // clients/plugins/antigravity/hooks/scripts/lib/generic-turn.js
 import crypto from "node:crypto";
-
-// clients/plugins/antigravity/hooks/scripts/lib/config.js
-var import_profile_store = __toESM(require_profile_store(), 1);
-
-// clients/plugins/antigravity/hooks/scripts/lib/state-data.js
-var LEDGER_KEYS3 = ["tasks", "lines", "states", "constraints", "experiences"];
-var ENGINE_SESSION_KEYS3 = [
-  "ledger",
-  "allowedTurns",
-  "allowedTurnsPath",
-  "appliedCompactions",
-  "appliedFileId",
-  "engineCompactions",
-  "engineCompactionCount",
-  "pendingCompactions",
-  "hasEngineTurns",
-  "syncIntent"
-];
-var LOCAL_FRONTIER_KEYS3 = [
-  "lastCommittedTurnId",
-  "lastCommittedEntryIndex",
-  "committedTranscriptPath",
-  "committedFileId",
-  "committedMessageIds",
-  "transcriptCursor"
-];
-var ENGINE_HISTORY_KEYS3 = [...ENGINE_SESSION_KEYS3, ...LOCAL_FRONTIER_KEYS3];
-var CONNECTION_SCOPED_KEYS3 = [
-  "wrote",
-  "recalls",
-  "project",
-  "boundProject",
-  "destination",
-  "engineSessionId",
-  "personalConfirmed",
-  "intent",
-  "live",
-  "liveShown",
-  "writeMode",
-  "engineStatus",
-  "compactionGen",
-  ...ENGINE_HISTORY_KEYS3
-];
-var MAX_SAVED_CONNECTIONS3 = 8;
-function isPlainObject3(v) {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-function stringList3(raw, max) {
-  if (!Array.isArray(raw)) return [];
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const item of raw) {
-    if (typeof item !== "string" || !item || seen.has(item)) continue;
-    seen.add(item);
-    out.push(item);
-  }
-  return out.length > max ? out.slice(-max) : out;
-}
-function nonEmptyLedger3(raw) {
-  if (!isPlainObject3(raw)) return void 0;
-  const parsed = {};
-  let any = false;
-  for (const key of LEDGER_KEYS3) {
-    const list = stringList3(raw[key], STATE_MAX_LEDGER_IDS3);
-    parsed[key] = list;
-    if (list.length > 0) any = true;
-  }
-  return any ? parsed : void 0;
-}
-function parseTurnAuth3(raw) {
-  if (!isPlainObject3(raw)) return void 0;
-  const out = {};
-  const keys = Object.keys(raw).slice(-STATE_MAX_PROMPTS3);
-  for (const k of keys) {
-    const v = raw[k];
-    if (!isPlainObject3(v) || !Number.isInteger(v.privacyGen) || v.privacyGen < 0) continue;
-    out[k] = {
-      privacyGen: v.privacyGen,
-      ...typeof v.connKey === "string" && v.connKey ? { connKey: v.connKey } : {},
-      ...v.denied === true ? { denied: true } : {}
-    };
-  }
-  return Object.keys(out).length > 0 ? out : void 0;
-}
-function parseCursor3(raw) {
-  if (!isPlainObject3(raw)) return void 0;
-  if (typeof raw.path !== "string" || !raw.path || !Number.isInteger(raw.offset) || raw.offset < 0 || !Number.isInteger(raw.baseIndex) || raw.baseIndex < 0) {
-    return void 0;
-  }
-  return {
-    path: raw.path,
-    offset: raw.offset,
-    baseIndex: raw.baseIndex,
-    ...Number.isFinite(raw.ino) ? { ino: raw.ino } : {},
-    ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {},
-    ...typeof raw.anchorHash === "string" && raw.anchorHash ? { anchorHash: raw.anchorHash } : {},
-    ...typeof raw.activeTurnId === "string" && raw.activeTurnId ? { activeTurnId: raw.activeTurnId } : {}
-  };
-}
-function parsePrivacyFloor3(raw) {
-  if (!isPlainObject3(raw)) return void 0;
-  if (typeof raw.path !== "string" || !raw.path || !Number.isInteger(raw.entryIndex) || raw.entryIndex < -1 || !Number.isInteger(raw.privacyGen) || raw.privacyGen < 0) {
-    return void 0;
-  }
-  return {
-    path: raw.path,
-    entryIndex: raw.entryIndex,
-    privacyGen: raw.privacyGen,
-    ...Number.isFinite(raw.ino) ? { ino: raw.ino } : {},
-    ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {}
-  };
-}
-function parseSyncIntent3(raw) {
-  if (!isPlainObject3(raw)) return void 0;
-  if (!Number.isInteger(raw.engineLastSeqAtStart) || raw.engineLastSeqAtStart < 0 || !raw.fileId && !raw.transcriptPath) {
-    return void 0;
-  }
-  const plannedCompactions = stringList3(raw.plannedCompactions, STATE_MAX_COMPACTIONS3);
-  return {
-    engineLastSeqAtStart: raw.engineLastSeqAtStart,
-    ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {},
-    ...typeof raw.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
-    ...plannedCompactions.length > 0 ? { plannedCompactions } : {},
-    ...Number.isInteger(raw.frontierBefore) && raw.frontierBefore >= -1 ? { frontierBefore: raw.frontierBefore } : {}
-  };
-}
-function parseConnectionFields3(raw) {
-  const bound = isPlainObject3(raw?.boundProject) && typeof raw.boundProject.id === "string" && raw.boundProject.id.trim();
-  const destination2 = ["auto", "personal", "project"].includes(raw?.destination) ? raw.destination : raw?.destination === void 0 && bound ? "project" : "auto";
-  const ledger = nonEmptyLedger3(raw?.ledger);
-  const allowedTurns = stringList3(raw?.allowedTurns, STATE_MAX_ALLOWED_TURNS3);
-  const appliedCompactions = stringList3(raw?.appliedCompactions ?? raw?.seenCompactions, STATE_MAX_COMPACTIONS3);
-  const engineCompactions = stringList3(raw?.engineCompactions, STATE_MAX_COMPACTIONS3);
-  const pendingCompactions = stringList3(raw?.pendingCompactions, STATE_MAX_COMPACTIONS3);
-  const engineCompactionCount = Number.isInteger(raw?.engineCompactionCount) && raw.engineCompactionCount >= engineCompactions.length ? raw.engineCompactionCount : engineCompactions.length;
-  const transcriptCursor = parseCursor3(raw?.transcriptCursor);
-  const syncIntent = parseSyncIntent3(raw?.syncIntent);
-  const committedMessageIds = stringList3(raw?.committedMessageIds, STATE_MAX_COMMITTED_IDS3);
-  return {
-    destination: destination2,
-    ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
-    ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
-    wrote: raw?.wrote === true,
-    recalls: Number.isInteger(raw?.recalls) && raw.recalls >= 0 ? raw.recalls : 0,
-    ...isPlainObject3(raw?.boundProject) && typeof raw.boundProject.id === "string" && raw.boundProject.id ? { boundProject: { id: raw.boundProject.id, name: String(raw.boundProject.name ?? raw.boundProject.id) } } : {},
-    ...typeof raw?.intent === "string" && raw.intent ? { intent: raw.intent } : {},
-    ...isPlainObject3(raw?.live) ? { live: raw.live } : {},
-    ...typeof raw?.liveShown === "string" ? { liveShown: raw.liveShown } : {},
-    ...raw?.project === null || isPlainObject3(raw?.project) && typeof raw.project.id === "string" ? { project: raw.project && { id: raw.project.id, name: String(raw.project.name ?? raw.project.id) } } : {},
-    ...["auto", "work", "chat"].includes(raw?.writeMode) ? { writeMode: raw.writeMode } : {},
-    ...isPlainObject3(raw?.engineStatus) && typeof raw.engineStatus.key === "string" ? { engineStatus: raw.engineStatus } : {},
-    ...ledger ? { ledger } : {},
-    ...allowedTurns.length > 0 ? { allowedTurns } : {},
-    ...typeof raw?.allowedTurnsPath === "string" && raw.allowedTurnsPath ? { allowedTurnsPath: raw.allowedTurnsPath } : {},
-    ...Number.isInteger(raw?.compactionGen) && raw.compactionGen > 0 ? { compactionGen: raw.compactionGen } : {},
-    ...appliedCompactions.length > 0 ? { appliedCompactions } : {},
-    ...typeof raw?.appliedFileId === "string" && raw.appliedFileId ? { appliedFileId: raw.appliedFileId } : {},
-    ...engineCompactions.length > 0 ? { engineCompactions } : {},
-    ...engineCompactionCount > 0 ? { engineCompactionCount } : {},
-    ...pendingCompactions.length > 0 ? { pendingCompactions } : {},
-    ...typeof raw?.lastCommittedTurnId === "string" && raw.lastCommittedTurnId ? { lastCommittedTurnId: raw.lastCommittedTurnId } : {},
-    ...Number.isInteger(raw?.lastCommittedEntryIndex) && raw.lastCommittedEntryIndex >= 0 ? { lastCommittedEntryIndex: raw.lastCommittedEntryIndex } : {},
-    ...typeof raw?.committedTranscriptPath === "string" && raw.committedTranscriptPath ? { committedTranscriptPath: raw.committedTranscriptPath } : {},
-    ...typeof raw?.committedFileId === "string" && raw.committedFileId ? { committedFileId: raw.committedFileId } : {},
-    ...committedMessageIds.length > 0 ? { committedMessageIds } : {},
-    ...raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {},
-    ...transcriptCursor ? { transcriptCursor } : {},
-    ...syncIntent ? { syncIntent } : {}
-  };
-}
-function parseSavedConnections3(raw) {
-  if (!isPlainObject3(raw)) return void 0;
-  const out = {};
-  for (const key of Object.keys(raw).slice(-MAX_SAVED_CONNECTIONS3)) {
-    if (isPlainObject3(raw[key])) out[key] = parseConnectionFields3(raw[key]);
-  }
-  return Object.keys(out).length > 0 ? out : void 0;
-}
-function isValidDiskState3(raw) {
-  if (!isPlainObject3(raw)) return false;
-  if ("upload" in raw && typeof raw.upload !== "boolean") return false;
-  if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
-  if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
-  if ("compactionGen" in raw && (!Number.isInteger(raw.compactionGen) || raw.compactionGen < 0)) return false;
-  if ("turnAuth" in raw && !isPlainObject3(raw.turnAuth)) return false;
-  if ("privacyFloor" in raw && !isPlainObject3(raw.privacyFloor)) return false;
-  return true;
-}
-function parseState3(raw) {
-  const connFields = parseConnectionFields3(raw);
-  const turnAuth = parseTurnAuth3(raw?.turnAuth);
-  const privacyFloor = parsePrivacyFloor3(raw?.privacyFloor);
-  const savedConnections = parseSavedConnections3(raw?.savedConnections);
-  return {
-    wrote: connFields.wrote,
-    warned: raw?.warned === true,
-    recalls: connFields.recalls,
-    prompts: isPlainObject3(raw?.prompts) ? raw.prompts : {},
-    upload: raw?.upload !== false,
-    ...typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
-    ...Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {},
-    ...raw?.hadOffGap === true ? { hadOffGap: true } : {},
-    ...turnAuth ? { turnAuth } : {},
-    ...privacyFloor ? { privacyFloor } : {},
-    ...typeof raw?.connKey === "string" && raw.connKey ? { connKey: raw.connKey } : {},
-    ...savedConnections ? { savedConnections } : {},
-    ...connFields
-  };
-}
-function extractConnectionFields3(state) {
-  const snap = {};
-  for (const key of CONNECTION_SCOPED_KEYS3) {
-    if (key in state) snap[key] = state[key];
-  }
-  return parseConnectionFields3(snap);
-}
-function applyConnectionScope3(cur, nextKey) {
-  if (!nextKey) return { state: cur, changed: false, switched: false };
-  if (!cur.connKey) {
-    return { state: { ...cur, connKey: nextKey }, changed: true, switched: false };
-  }
-  if (cur.connKey === nextKey) {
-    return { state: cur, changed: false, switched: false };
-  }
-  const saved = { ...cur.savedConnections ?? {} };
-  saved[cur.connKey] = extractConnectionFields3(cur);
-  const restored = saved[nextKey] ? parseConnectionFields3(saved[nextKey]) : parseConnectionFields3({});
-  delete saved[nextKey];
-  const next = {
-    warned: cur.warned,
-    prompts: cur.prompts,
-    upload: cur.upload,
-    ...cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {},
-    ...cur.privacyGen ? { privacyGen: cur.privacyGen } : {},
-    ...cur.hadOffGap ? { hadOffGap: true } : {},
-    ...cur.turnAuth ? { turnAuth: cur.turnAuth } : {},
-    ...cur.privacyFloor ? { privacyFloor: cur.privacyFloor } : {},
-    connKey: nextKey,
-    ...Object.keys(saved).length > 0 ? { savedConnections: saved } : {},
-    ...restored
-  };
-  if (cur.destination === "personal") {
-    next.destination = "personal";
-    next.project = null;
-    next.personalConfirmed = restored.destination === "personal" && restored.personalConfirmed === true;
-    delete next.boundProject;
-    delete next.live;
-    delete next.liveShown;
-  }
-  return { state: next, changed: true, switched: true };
-}
-function replaceEngineIdentity3(state, id) {
-  if (state.engineSessionId === id) return state;
-  const next = { ...state, engineSessionId: id, wrote: false, compactionGen: (state.compactionGen ?? 0) + 1 };
-  for (const key of ENGINE_SESSION_KEYS3) delete next[key];
-  return next;
-}
-
-// clients/plugins/antigravity/hooks/scripts/lib/agent-memory.js
-var AGENT_TYPE_SET3 = new Set(AGENT_MEMORY_TYPES3);
-
-// clients/plugins/antigravity/hooks/scripts/lib/everos.js
-var EverosError = class extends Error {
-  constructor(status2, code, message, details) {
-    super(message);
-    this.name = "EverosError";
-    this.status = status2;
-    this.code = code;
-    this.details = details ?? null;
-  }
-};
-
-// clients/plugins/antigravity/hooks/scripts/lib/connection.js
-var import_profile_store2 = __toESM(require_profile_store(), 1);
-
-// clients/plugins/antigravity/hooks/scripts/lib/state.js
-import fs5 from "node:fs";
-import path3 from "node:path";
-import { createHash as createHash5 } from "node:crypto";
-var EMPTY3 = () => ({ wrote: false, warned: false, recalls: 0, prompts: {}, upload: true, destination: "auto" });
-var SLEEP_BUFFER3 = new Int32Array(new SharedArrayBuffer(4));
-var CORRUPT_LOCK_REAP_MS3 = 6e4;
-function sleepSync3(ms) {
-  if (ms > 0) Atomics.wait(SLEEP_BUFFER3, 0, 0, ms);
-}
-function connectionKey3(config, subject = config?.subject ?? null) {
-  if (!config || !config.url && !config.key) return null;
-  const keyTag = config.key ? createHash5("sha256").update(config.key).digest("hex").slice(0, 12) : null;
-  return JSON.stringify([config.url ?? null, config.profile ?? "default", subject ?? config.subject ?? null, keyTag]);
-}
-function sessionIdFor3(hostSessionId) {
-  const raw = String(hostSessionId ?? "").trim();
-  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : `h${createHash5("sha256").update(raw).digest("hex").slice(0, 40)}`;
-}
-function engineSessionIdFor3(dataDir, hostSessionId) {
-  return readState3(dataDir, hostSessionId).engineSessionId || sessionIdFor3(hostSessionId);
-}
-function nextEngineSessionId3(baseId, attempt) {
-  if (!Number.isSafeInteger(attempt) || attempt < 2) throw new RangeError("invalid session attempt");
-  const suffix = `-r${attempt}`;
-  return `${sessionIdFor3(baseId).slice(0, 64 - suffix.length)}${suffix}`;
-}
-function stateDir3(dataDir) {
-  return path3.join(dataDir, "state");
-}
-function statePath3(dataDir, hostSessionId) {
-  return path3.join(stateDir3(dataDir), `${sessionIdFor3(hostSessionId)}.json`);
-}
-function readStateDetail3(dataDir, hostSessionId) {
-  const file = statePath3(dataDir, hostSessionId);
-  try {
-    const raw = JSON.parse(fs5.readFileSync(file, "utf8"));
-    if (!isValidDiskState3(raw)) {
-      return { ok: false, missing: false, state: { ...EMPTY3(), upload: false }, reason: "corrupt" };
-    }
-    return { ok: true, missing: false, state: parseState3(raw) };
-  } catch (error) {
-    if (error?.code === "ENOENT") {
-      return { ok: true, missing: true, state: EMPTY3() };
-    }
-    return { ok: false, missing: false, state: { ...EMPTY3(), upload: false }, reason: "read_error", error };
-  }
-}
-function readState3(dataDir, hostSessionId) {
-  return readStateDetail3(dataDir, hostSessionId).state;
-}
-function isPidAlive3(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
-  }
-}
-function tryReapDeadLock3(lockPath) {
-  let statBefore;
-  let text;
-  try {
-    statBefore = fs5.statSync(lockPath);
-    text = fs5.readFileSync(lockPath, "utf8");
-  } catch {
-    return false;
-  }
-  let dead = false;
-  if (text.trim() !== "") {
-    try {
-      const parsed = JSON.parse(text);
-      if (Number.isInteger(parsed?.pid) && parsed.pid > 0) {
-        if (isPidAlive3(parsed.pid)) return false;
-        dead = true;
-      }
-    } catch {
-    }
-  }
-  if (!dead && Date.now() - statBefore.mtimeMs <= CORRUPT_LOCK_REAP_MS3) {
-    return false;
-  }
-  try {
-    const statAfter = fs5.statSync(lockPath);
-    if (statAfter.ino !== statBefore.ino || statAfter.mtimeMs !== statBefore.mtimeMs) {
-      return false;
-    }
-    fs5.unlinkSync(lockPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-function acquireLock3(lockPath, timeoutMs) {
-  const deadline8 = Date.now() + Math.max(0, timeoutMs);
-  let delay = 5;
-  while (true) {
-    try {
-      const fd = fs5.openSync(lockPath, "wx", 384);
-      try {
-        fs5.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
-      } finally {
-        fs5.closeSync(fd);
-      }
-      return true;
-    } catch (error) {
-      if (error?.code !== "EEXIST") return false;
-      if (tryReapDeadLock3(lockPath)) continue;
-      const left = deadline8 - Date.now();
-      if (left <= 0) return false;
-      sleepSync3(Math.min(delay, left));
-      delay = Math.min(delay * 2, 25);
-    }
-  }
-}
-function releaseLock3(lockPath) {
-  try {
-    fs5.unlinkSync(lockPath);
-  } catch {
-  }
-}
-function atomicWrite3(file, state) {
-  const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
-  try {
-    fs5.writeFileSync(temp, JSON.stringify(state), { mode: 384 });
-    fs5.chmodSync(temp, 384);
-    fs5.renameSync(temp, file);
-    return true;
-  } catch {
-    try {
-      fs5.unlinkSync(temp);
-    } catch {
-    }
-    return false;
-  }
-}
-function mutateState3(dataDir, hostSessionId, mutator, options = {}) {
-  const timeoutMs = options.timeoutMs ?? STATE_LOCK_TIMEOUT_MS3;
-  const allowCorruptReset = options.allowCorruptReset === true;
-  const file = statePath3(dataDir, hostSessionId);
-  const lockPath = `${file}.lock`;
-  try {
-    fs5.mkdirSync(path3.dirname(file), { recursive: true });
-  } catch {
-    return { ok: false, written: false, reason: "io_error", state: null };
-  }
-  if (!acquireLock3(lockPath, timeoutMs)) {
-    return { ok: false, written: false, reason: "lock_timeout", state: null };
-  }
-  try {
-    const loaded = readStateDetail3(dataDir, hostSessionId);
-    if (!loaded.ok && !allowCorruptReset) {
-      return { ok: false, written: false, reason: loaded.reason ?? "read_error", state: null };
-    }
-    const base = loaded.ok ? loaded.state : EMPTY3();
-    const next = mutator(base, { loadedOk: loaded.ok, missing: loaded.missing });
-    if (next === null || next === void 0) {
-      return { ok: true, written: false, state: base };
-    }
-    const normalized = parseState3(next);
-    if (!atomicWrite3(file, normalized)) {
-      return { ok: false, written: false, reason: "io_error", state: null };
-    }
-    return { ok: true, written: true, state: normalized };
-  } finally {
-    releaseLock3(lockPath);
-  }
-}
-
-// clients/plugins/antigravity/hooks/scripts/lib/sync-history.js
-import { createHash as createHash6 } from "node:crypto";
-
-// clients/plugins/antigravity/hooks/scripts/lib/compaction.js
-function hasTrustedFrontier(state, scan, transcriptPath = null) {
-  if (state?.committedFileId && scan?.fileId) return true;
-  if (Number.isInteger(state?.lastCommittedEntryIndex) && state.lastCommittedEntryIndex >= 0 && (!state.committedTranscriptPath || !transcriptPath || state.committedTranscriptPath === transcriptPath)) {
-    return true;
-  }
-  if (state?.lastCommittedTurnId && scan?.turnEnd?.has(state.lastCommittedTurnId)) return true;
-  return false;
-}
-function fileHeadHash(fileId) {
-  if (typeof fileId !== "string") return null;
-  const sep = fileId.indexOf(":");
-  return sep !== -1 ? fileId.slice(sep + 1) : null;
-}
-function overlapFrontier(scan, state) {
-  let best = -1;
-  if (state?.lastCommittedTurnId) {
-    const tidIdx = scan?.turnEnd?.get(state.lastCommittedTurnId);
-    if (Number.isInteger(tidIdx)) best = Math.max(best, tidIdx);
-  }
-  if (Array.isArray(state?.committedMessageIds) && scan?.messageIndex instanceof Map) {
-    for (const mid of state.committedMessageIds) {
-      const idx = scan.messageIndex.get(mid);
-      if (Number.isInteger(idx)) best = Math.max(best, idx);
-    }
-  }
-  return best;
-}
-function frontierIndex(scan, state, transcriptPath = null) {
-  if (!scan) return Infinity;
-  if (state?.committedFileId && scan.fileId) {
-    if (state.committedFileId === scan.fileId) {
-      return Number.isInteger(state.lastCommittedEntryIndex) && state.lastCommittedEntryIndex >= 0 ? state.lastCommittedEntryIndex : -1;
-    }
-    const overlap = overlapFrontier(scan, state);
-    if (overlap >= 0) return overlap;
-    const oldHead = fileHeadHash(state.committedFileId);
-    const newHead = fileHeadHash(scan.fileId);
-    if (oldHead && newHead && oldHead === newHead) return Infinity;
-    return -1;
-  }
-  if (Number.isInteger(state?.lastCommittedEntryIndex) && state.lastCommittedEntryIndex >= 0 && (!state.committedTranscriptPath || !transcriptPath || state.committedTranscriptPath === transcriptPath)) {
-    return state.lastCommittedEntryIndex;
-  }
-  if (state?.lastCommittedTurnId) {
-    const idx = scan.turnEnd?.get(state.lastCommittedTurnId);
-    return idx !== void 0 ? idx : Infinity;
-  }
-  if (state?.hasEngineTurns || state?.wrote) {
-    return Infinity;
-  }
-  return -1;
-}
-function applyCompactionReset(cur, scan, candidateComps) {
-  if (!candidateComps?.length) return { next: cur, reset: false };
-  const applied = new Set(cur.appliedCompactions ?? []);
-  const sameFileGen = !cur.appliedFileId || !scan?.fileId || cur.appliedFileId === scan.fileId;
-  let maxAppliedIdx = -1;
-  if (sameFileGen) {
-    for (const c of scan?.compactions ?? []) {
-      if (applied.has(c.id) && c.entryIndex > maxAppliedIdx) maxAppliedIdx = c.entryIndex;
-    }
-  }
-  const fresh = candidateComps.filter((c) => !applied.has(c.id) && c.entryIndex > maxAppliedIdx);
-  if (fresh.length === 0) return { next: cur, reset: false };
-  const appliedCompactions = [...cur.appliedCompactions ?? [], ...fresh.map((c) => c.id)].slice(-STATE_MAX_COMPACTIONS3);
-  const next = {
-    ...cur,
-    compactionGen: (cur.compactionGen ?? 0) + 1,
-    appliedCompactions,
-    ...scan?.fileId ? { appliedFileId: scan.fileId } : {}
-  };
-  delete next.ledger;
-  return { next, reset: true };
-}
-function recordCommittedCompactions(cur, committedIds, { reset = false } = {}) {
-  const unique = [...new Set((committedIds ?? []).filter((id) => typeof id === "string" && id))];
-  if (reset) {
-    const next = { ...cur };
-    if (unique.length > 0) {
-      next.engineCompactions = unique.slice(-STATE_MAX_COMPACTIONS3);
-      next.engineCompactionCount = unique.length;
-    } else {
-      delete next.engineCompactions;
-      delete next.engineCompactionCount;
-    }
-    return next;
-  }
-  if (unique.length === 0) return cur;
-  const prevList = cur.engineCompactions ?? [];
-  const prevSet = new Set(prevList);
-  const added = unique.filter((id) => !prevSet.has(id));
-  if (added.length === 0) return cur;
-  const prevCount = Math.max(cur.engineCompactionCount ?? 0, prevList.length);
-  return {
-    ...cur,
-    engineCompactions: [...prevList, ...added].slice(-STATE_MAX_COMPACTIONS3),
-    engineCompactionCount: prevCount + added.length
-  };
-}
-function syncCompactionPolicy(scan, state, { engineLastSeq, transcriptPath = null }) {
-  if (!scan?.compactions?.length) return /* @__PURE__ */ new Set();
-  if (engineLastSeq === 0) {
-    return new Set(scan.compactions.map((c) => c.id));
-  }
-  const engineSet = new Set(state?.engineCompactions ?? []);
-  const intent = state?.syncIntent;
-  const intentMatches = Boolean(
-    intent && (intent.fileId && scan.fileId && intent.fileId === scan.fileId || !intent.fileId && intent.transcriptPath && intent.transcriptPath === transcriptPath)
-  );
-  if (intentMatches) {
-    if (intent.engineLastSeqAtStart === 0) {
-      return new Set(scan.compactions.filter((c) => !engineSet.has(c.id)).map((c) => c.id));
-    }
-    if (Number.isInteger(intent.frontierBefore) && intent.frontierBefore >= -1) {
-      return new Set(
-        scan.compactions.filter((c) => c.entryIndex > intent.frontierBefore && !engineSet.has(c.id)).map((c) => c.id)
-      );
-    }
-  }
-  if (hasTrustedFrontier(state, scan, transcriptPath)) {
-    const frontier = frontierIndex(scan, state, transcriptPath);
-    if (!Number.isFinite(frontier)) return /* @__PURE__ */ new Set();
-    return new Set(
-      scan.compactions.filter((c) => c.entryIndex > frontier && !engineSet.has(c.id)).map((c) => c.id)
-    );
-  }
-  return /* @__PURE__ */ new Set();
-}
-
-// clients/plugins/antigravity/hooks/scripts/lib/progress.js
-function summarizeBatch(entries) {
-  let endIndex = -1;
-  const compactionIds = [];
-  const messageIds = [];
-  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
-    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
-    if (compactionId3) compactionIds.push(compactionId3);
-    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
-  }
-  return { endIndex, compactionIds, messageIds };
-}
-function markComplete(next, scan, turnId) {
-  if (!turnId) return;
-  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
-  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
-}
-function advanceCommittedBatch(current, batch, {
-  scan,
-  transcriptPath,
-  compactions,
-  resetEngine = false,
-  sync = false,
-  completedTurn
-}) {
-  const { endIndex, compactionIds, messageIds } = batch;
-  const recorded = recordCommittedCompactions(current, compactionIds, { reset: resetEngine });
-  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
-  const next = { ...applyCompactionReset(recorded, scan, confirmed).next };
-  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
-  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
-  if (resetEngine || !sameFile) {
-    delete next.lastCommittedTurnId;
-    delete next.committedMessageIds;
-  }
-  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
-    next.lastCommittedEntryIndex = endIndex;
-    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
-    if (scan.fileId) next.committedFileId = scan.fileId;
-  }
-  if (!late && messageIds.length) {
-    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
-    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS3);
-  }
-  if (!late) markComplete(next, scan, completedTurn);
-  if (next.pendingCompactions?.length) {
-    const known = new Set(next.engineCompactions ?? []);
-    const remaining = next.pendingCompactions.filter(
-      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
-    );
-    if (remaining.length) next.pendingCompactions = remaining;
-    else delete next.pendingCompactions;
-  }
-  return next;
-}
-function stillAuthorized(cur, privacyGen, connKey) {
-  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
-}
-function createBatchCommitter({
-  dataDir,
-  sessionId,
-  privacyGen,
-  connKey,
-  scan,
-  transcriptPath,
-  tagged,
-  sync = false,
-  freshEngine = false,
-  onPersistenceFailure,
-  capturedTurn,
-  initialFileId
-}) {
-  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
-  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS3 } : {};
-  return (start2, end) => {
-    const entries = tagged.slice(start2, end);
-    const batch = summarizeBatch(entries);
-    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
-    const saved = mutateState3(dataDir, sessionId, (cur) => {
-      if (!stillAuthorized(cur, privacyGen, connKey)) return null;
-      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
-      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch(cur, batch, {
-        scan,
-        transcriptPath,
-        compactions,
-        sync,
-        completedTurn,
-        resetEngine: freshEngine && start2 === 0
-      });
-      if (capturedTurn && completedTurn) allowContext(next, capturedTurn, transcriptPath);
-      return next;
-    }, options);
-    if (!saved.ok) onPersistenceFailure?.("batch_progress");
-    return saved.ok && saved.written;
-  };
-}
-function allowContext(next, turnId, transcriptPath) {
-  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
-  const base = samePath ? next.allowedTurns ?? [] : [];
-  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
-  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-}
-
-// clients/plugins/antigravity/hooks/scripts/lib/anchors.js
-import { execFileSync } from "node:child_process";
-function defaultGitRunner(args, cwd) {
-  try {
-    const out = execFileSync("git", ["-C", cwd, ...args], {
-      encoding: "utf8",
-      // These run before the recall deadline starts, inside the hook's own timeout.
-      timeout: 1e3,
-      stdio: ["ignore", "pipe", "ignore"]
-    });
-    const trimmed = out.trim();
-    return trimmed === "" ? null : trimmed;
-  } catch {
-    return null;
-  }
-}
-function normalizeRemote(raw) {
-  let s = String(raw ?? "").trim();
-  if (!s) return null;
-  s = s.replace(/\/+$/, "").replace(/\.git$/, "");
-  let host;
-  let rest;
-  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(s);
-  if (scheme) {
-    if (scheme[1].toLowerCase() === "file") return scheme[2] || null;
-    const afterUser = scheme[2].replace(/^[^/@]*@/, "");
-    const slash = afterUser.indexOf("/");
-    host = slash === -1 ? afterUser : afterUser.slice(0, slash);
-    rest = slash === -1 ? "" : afterUser.slice(slash + 1);
-    host = host.replace(/:\d*$/, "");
-  } else {
-    const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.*)$/.exec(s);
-    if (!scp) return s;
-    host = scp[1];
-    rest = scp[2];
-  }
-  rest = rest.replace(/^\/+/, "");
-  if (!host) return null;
-  return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
-}
-function resolveAnchors(cwd, gitRunner = defaultGitRunner) {
-  const anchors = [];
-  const remote = normalizeRemote(gitRunner(["config", "--get", "remote.origin.url"], cwd));
-  if (remote) anchors.push(`git_remote=${remote}`);
-  const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
-  if (where) anchors.push(`path=${where}`);
-  return anchors;
-}
-
-// clients/plugins/antigravity/hooks/scripts/lib/consolidate.js
-var LEAF_TYPE_SET = new Set(AGENT_LEAF_TYPES3);
-var SLEEP_BUFFER4 = new Int32Array(new SharedArrayBuffer(4));
-
-// clients/plugins/antigravity/hooks/scripts/lib/session.js
-function wantedWriteMode(memory) {
-  return memory === "agent_memory" ? "work" : void 0;
-}
-async function openOrVerifyMode(client, body, signal, debug) {
-  try {
-    return await client.openSession(body, signal);
-  } catch (error) {
-    if (error.status !== 409 || !body.mode) throw error;
-    const { mode: _omitted, ...withoutMode } = body;
-    debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
-    try {
-      return await client.openSession(withoutMode, signal);
-    } catch (verifyError) {
-      verifyError.modeReverifyFailed = true;
-      throw verifyError;
-    }
-  }
-}
-async function openWithAnchors(client, id, anchors, mode, signal, debug) {
-  const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
-  for (const [i, attempt] of tries.entries()) {
-    try {
-      const body = { id, agent: { name: AGENT_NAME3 }, anchors: attempt, ...mode ? { mode } : {} };
-      return await openOrVerifyMode(client, body, signal, debug);
-    } catch (error) {
-      if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
-      debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
-    }
-  }
-  return null;
-}
-function noteProject(dataDir, hostSessionId, projectId, mode) {
-  const saved = mutateState3(dataDir, hostSessionId, (state) => {
-    const known = state.boundProject ?? state.project;
-    return {
-      ...state,
-      project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
-      personalConfirmed: state.destination === "personal" && projectId === null,
-      ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
-    };
-  });
-  if (!saved.ok) throw new Error("could not persist the session destination");
-}
-async function openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey }) {
-  const mode = wantedWriteMode(memory);
-  const base = sessionIdFor3(hostSessionId);
-  const currentBinding = () => applyConnectionScope3(readState3(dataDir, hostSessionId), bindingKey).state;
-  const binding = currentBinding();
-  let id = binding.engineSessionId ?? base;
-  const { boundProject, destination: destination2 } = binding;
-  const personal = destination2 === "personal";
-  if (personal && projectId) throw new EverosError(409, "conflict", "personal mode cannot open a project session");
-  const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
-  if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
-  const saveIdentity = (confirmedPersonal = false) => {
-    if (bindingKey) return;
-    const current = readState3(dataDir, hostSessionId);
-    const needId = id !== base && current.engineSessionId !== id;
-    const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
-    if (!needId && !needConfirm) return;
-    if (!mutateState3(dataDir, hostSessionId, (cur) => ({
-      ...needId ? replaceEngineIdentity3(cur, id) : cur,
-      ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
-    })).ok) {
-      throw new Error("could not persist the replacement session identity");
-    }
-  };
-  const requirePersonal = (session) => {
-    if (session?.project_id !== null) {
-      throw new EverosError(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    return session;
-  };
-  const checkLatest = (session) => {
-    const latest = currentBinding();
-    if (personal || latest.destination === "personal") return requirePersonal(session);
-    if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
-      throw new EverosError(409, "conflict", "session destination changed while opening; refusing to write to a different project");
-    }
-    return session;
-  };
-  const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
-  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId3(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
-  for (let probes = 0; ; probes += 1) {
-    try {
-      const session = project ? await openOrVerifyMode(client, { id, agent: { name: AGENT_NAME3 }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors(client, id, personal ? [] : resolveAnchors(cwd), mode, signal, debug);
-      checkLatest(session);
-      saveIdentity(session?.project_id === null);
-      return session;
-    } catch (error) {
-      const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
-      if (error.status === 409 && nowPersonal) {
-        const existing = requirePersonal(await client.getSession(id, signal));
-        saveIdentity(true);
-        return existing;
-      }
-      if (error.status === 409) saveIdentity();
-      if (error.status !== 410 || probes === 16) throw error;
-      id = nextEngineSessionId3(base, attempt++);
-    }
-  }
-}
-async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug }) {
-  let project;
-  let lastSeq = 1;
-  try {
-    const session = await openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug });
-    project = session?.project_id;
-    lastSeq = session?.last_seq ?? 0;
-    if (readState3(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    noteProject(dataDir, hostSessionId, project, session?.mode);
-    debug(`session ${session.id}: project ${project ?? "none"}`);
-  } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState3(dataDir, hostSessionId).destination !== "auto") throw error;
-    try {
-      const existing = await client.getSession(engineSessionIdFor3(dataDir, hostSessionId), signal);
-      project = existing.project_id;
-      lastSeq = existing.last_seq ?? 1;
-    } catch (probeError) {
-      debug(`session destination unknown: ${probeError.message}`);
-    }
-    if (readState3(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    noteProject(dataDir, hostSessionId, project);
-    debug(`session ${engineSessionIdFor3(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
-  }
-  return { id: engineSessionIdFor3(dataDir, hostSessionId), project, lastSeq };
-}
-function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
-  const detail = readStateDetail3(dataDir, hostSessionId);
-  return detail.ok && authorized(detail.state, expectedPrivacyGen, expectedConnKey);
-}
-function authorized(state, expectedPrivacyGen, expectedConnKey) {
-  if (!state.upload) return false;
-  if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
-  if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
-  return true;
-}
-async function addMessages(client, {
-  hostSessionId,
-  dataDir,
-  messages,
-  signal,
-  debug,
-  expectedPrivacyGen,
-  expectedConnKey,
-  onBatchCommitted,
-  onPersistenceFailure
-}) {
-  const id = engineSessionIdFor3(dataDir, hostSessionId);
-  let committed = 0;
-  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES3) {
-    if (!authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
-      debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
-      break;
-    }
-    const binding = readState3(dataDir, hostSessionId);
-    if (binding.destination === "personal" && !binding.personalConfirmed) {
-      throw new EverosError(409, "conflict", "personal session destination is unconfirmed");
-    }
-    if ((binding.engineSessionId ?? sessionIdFor3(hostSessionId)) !== id) break;
-    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES3);
-    const batch = messages.slice(start2, end);
-    try {
-      await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
-    } catch (error) {
-      debug?.(`add failed at offset ${start2}: ${error.message}`);
-      break;
-    }
-    committed += batch.length;
-    const wroteSave = mutateState3(dataDir, hostSessionId, (cur) => {
-      if (!authorized(cur, expectedPrivacyGen, expectedConnKey)) return null;
-      if ((cur.engineSessionId ?? sessionIdFor3(hostSessionId)) !== id) return null;
-      return { ...cur, wrote: true, hasEngineTurns: true };
-    });
-    if (!wroteSave.ok) {
-      debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
-      onPersistenceFailure?.("wrote_flag");
-      break;
-    }
-    if (!wroteSave.written) break;
-    if (typeof onBatchCommitted === "function") {
-      const keepGoing = onBatchCommitted(start2, end);
-      if (keepGoing === false) {
-        debug?.(`add stopped after batch offset=${start2}: batch commit handler requested stop`);
-        break;
-      }
-    }
-  }
-  return committed;
-}
-async function seal(client, { hostSessionId, dataDir, signal, debug }) {
-  const state = readState3(dataDir, hostSessionId);
-  if (!state.wrote) {
-    debug("nothing written since the last seal; nothing to seal");
-    return false;
-  }
-  const id = engineSessionIdFor3(dataDir, hostSessionId);
-  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
-  mutateState3(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
-  debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
-  return true;
-}
-
-// clients/plugins/antigravity/hooks/scripts/lib/sync-history.js
-var SYNC_COMMAND = COMMAND_PREFIX3 + "sync";
-function pythonJson(value) {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(pythonJson).join(", ")}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson(value[k])}`).join(", ")}}`;
-}
-function ensureMessageId(message) {
-  if (typeof message?.message_id === "string" && message.message_id) return message;
-  const canonical = pythonJson({
-    attachments: (message.attachments ?? []).map((a) => ({
-      content_type: a.content_type,
-      data_base64: a.data_base64,
-      name: a.name
-    })),
-    content: message.content ?? "",
-    role: message.role,
-    sender_id: message.sender_id,
-    sender_name: message.sender_name ?? null,
-    timestamp: message.timestamp,
-    tool_call_id: message.tool_call_id ?? null,
-    tool_calls: (message.tool_calls ?? []).map((tc) => ({
-      function: { arguments: tc.function.arguments, name: tc.function.name },
-      id: tc.id,
-      type: tc.type ?? "function"
-    }))
-  });
-  const message_id = "gen_msg_" + createHash6("md5").update(canonical, "utf8").digest("hex");
-  return { ...message, message_id };
-}
-async function syncHistory(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
-  const connKey = connectionKey3(config);
-  const state = readStateDetail3(config.dataDir, hostSessionId).state;
-  const transcriptPath = input.transcript_path ?? state.transcriptPath;
-  const userId = config.subject ?? "user";
-  const scan = snapshot ?? await scanCompactions3(transcriptPath);
-  const allTagged = scanToTaggedMessages3(scan, {
-    userId,
-    agentId: AGENT_NAME3,
-    prompts: state.prompts,
-    includeCompactions: "all",
-    emptyCompactionSummary: false
-  }).filter((t) => t.message.role !== "user" || parseCommand3(t.message.content) === null);
-  const saveEmptyFloor = async () => {
-    if (messageIds) return;
-    const floor = await transcriptFloor3(transcriptPath);
-    if (!floor) return;
-    mutateState3(
-      config.dataDir,
-      hostSessionId,
-      (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-          return null;
-        }
-        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
-      },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS3 }
-    );
-  };
-  if (!allTagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
-  }
-  if (engineLastSeq === null) {
-    const preOpen = readStateDetail3(config.dataDir, hostSessionId);
-    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
-      return "EverOS: sync stopped before opening session because upload state changed.";
-    }
-    const info = await ensureSessionDetail(client, {
-      hostSessionId,
-      dataDir: config.dataDir,
-      cwd: input.cwd ?? process.cwd(),
-      memory: config.memory,
-      signal,
-      debug
-    });
-    engineLastSeq = info.lastSeq;
-  }
-  const allowedCompactions = syncCompactionPolicy(scan, state, {
-    engineLastSeq: engineLastSeq ?? 0,
-    transcriptPath
-  });
-  const selected = messageIds ? new Set(messageIds) : null;
-  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
-  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
-  await onPrepared?.(tagged.map((t) => t.message));
-  if (!tagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
-  }
-  const prevIntentMatches = Boolean(
-    state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
-  );
-  const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
-  const syncIntent = prevIntentMatches ? state.syncIntent : {
-    engineLastSeqAtStart: engineLastSeq ?? 0,
-    ...scan.fileId ? { fileId: scan.fileId } : {},
-    ...transcriptPath ? { transcriptPath } : {},
-    ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
-    ...hasTrustedFrontier(state, scan, transcriptPath) ? { frontierBefore: frontierIndex(scan, state, transcriptPath) } : {}
-  };
-  let walAborted = false;
-  const walSave = mutateState3(
-    config.dataDir,
-    hostSessionId,
-    (cur) => {
-      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-        walAborted = true;
-        return null;
-      }
-      return { ...cur, syncIntent };
-    },
-    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS3 }
-  );
-  if (walAborted) {
-    return "EverOS: sync cancelled because upload state changed before sending messages.";
-  }
-  if (!walSave.ok) {
-    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND}.`;
-  }
-  let persistenceFailed = false;
-  const onPersistenceFailure = () => {
-    persistenceFailed = true;
-  };
-  const onBatchCommitted = createBatchCommitter({
-    dataDir: config.dataDir,
-    sessionId: hostSessionId,
-    privacyGen: syncGen,
-    connKey,
-    scan,
-    transcriptPath,
-    tagged,
-    sync: true,
-    freshEngine: engineLastSeq === 0,
-    onPersistenceFailure
-  });
-  const messages = tagged.map((t) => t.message);
-  const committed = await addMessages(client, {
-    hostSessionId,
-    dataDir: config.dataDir,
-    messages,
-    signal,
-    debug,
-    expectedPrivacyGen: syncGen,
-    expectedConnKey: connKey,
-    onBatchCommitted,
-    onPersistenceFailure
-  });
-  if (persistenceFailed) {
-    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND}.`;
-  }
-  const fullSync = committed === messages.length;
-  const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
-  if (fullSync) {
-    let abortedBySwitch = false;
-    const finalSave = mutateState3(
-      config.dataDir,
-      hostSessionId,
-      (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-          abortedBySwitch = true;
-          return null;
-        }
-        const next = { ...cur };
-        if (!selected) {
-          delete next.hadOffGap;
-          delete next.pendingCompactions;
-        }
-        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
-        const engineSet = new Set(next.engineCompactions ?? []);
-        const missingPlanned = (next.syncIntent?.plannedCompactions ?? []).filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
-        if (missingPlanned.length === 0) delete next.syncIntent;
-        const endIndex = selected ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1) : scan.lastEntryIndex;
-        const floor = next.privacyFloor;
-        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath && (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
-        if (transcriptPath && endIndex >= 0 && !laterFloor) {
-          next.privacyFloor = {
-            path: transcriptPath,
-            entryIndex: endIndex,
-            privacyGen: syncGen,
-            ...Number.isFinite(scan.ino) ? { ino: scan.ino } : {},
-            ...scan.fileId ? { fileId: scan.fileId } : {}
-          };
-        }
-        if (syncedTurns.length > 0) {
-          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath) ? [.../* @__PURE__ */ new Set([...next.allowedTurns ?? [], ...syncedTurns])] : syncedTurns;
-          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-        }
-        return next;
-      },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS3 }
-    );
-    if (abortedBySwitch) {
-      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
-    }
-    if (!finalSave.ok) {
-      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND}.`;
-    }
-  } else {
-    const latest = readStateDetail3(config.dataDir, hostSessionId);
-    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
-      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
-    }
-  }
-  if (fullSync) onSynced?.(committed);
-  const after = readStateDetail3(config.dataDir, hostSessionId).state;
-  const project = after.boundProject ?? after.project;
-  const where = project ? `project ${project.name}` : "your personal space";
-  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND} again to retry the remaining messages.` : "";
-  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
-}
-
-// clients/plugins/antigravity/hooks/scripts/lib/commands.js
-var typed = (name) => `${COMMAND_PREFIX3}${name}`;
-var SAVE_FAILED = "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
-async function lockPersonal(client, hostSessionId, config, signal, expectedGen) {
-  const key = connectionKey3(config);
-  const binding = () => applyConnectionScope3(readState3(config.dataDir, hostSessionId), key).state;
-  const engineId = (state) => state.engineSessionId ?? sessionIdFor3(hostSessionId);
-  const probe = async (id) => {
-    try {
-      const found = await client.getSession(id, signal);
-      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
-      return found;
-    } catch (error) {
-      if (error.status !== 404) throw error;
-      return null;
-    }
-  };
-  const before = binding();
-  let session = await probe(engineId(before));
-  if (!session) {
-    const current = binding();
-    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
-      session = await probe(engineId(current));
-    }
-  }
-  if (session && session.project_id !== null) {
-    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
-    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${typed("personal")}, or forget this session in the EverOS Console first.`;
-  }
-  const saved = mutateState3(config.dataDir, hostSessionId, (state) => {
-    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
-    const next = {
-      ...applyConnectionScope3(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
-      destination: "personal",
-      project: null,
-      personalConfirmed: session?.project_id === null
-    };
-    delete next.boundProject;
-    delete next.live;
-    delete next.liveShown;
-    return next;
-  });
-  if (!saved.ok) return SAVE_FAILED;
-  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
-}
-
-// clients/plugins/antigravity/hooks/scripts/lib/generic-turn.js
 var INJECTED_EVEROS_CONTEXT = /<everos_context\b[^>]*>[\s\S]*?<\/everos_context>/gi;
 var INJECTED_EVEROS_BLOCK = /(?:<everos_(?:memory|team_rules|live_work|project_overview)\b[^>]*>[\s\S]*?<\/everos_(?:memory|team_rules|live_work|project_overview)>|\[EverOS command result — tell the user verbatim[^\]]*\][\s\S]*?(?=\n\n|$))/gi;
 var INVITE_CODE_RE = /evr-inv-[a-z2-7]+/gi;
@@ -5726,10 +3613,570 @@ import fs7 from "node:fs/promises";
 import path4 from "node:path";
 
 // clients/plugins/antigravity/hooks/scripts/lib/generic-transcript.js
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import fs6 from "node:fs/promises";
+
+// clients/plugins/antigravity/hooks/scripts/lib/state.js
+import fs5 from "node:fs";
+import path3 from "node:path";
+import { createHash as createHash5 } from "node:crypto";
+
+// clients/plugins/antigravity/hooks/scripts/lib/state-data.js
+var LEDGER_KEYS3 = ["tasks", "lines", "states", "constraints", "experiences"];
+var ENGINE_SESSION_KEYS3 = [
+  "ledger",
+  "allowedTurns",
+  "allowedTurnsPath",
+  "appliedCompactions",
+  "appliedFileId",
+  "engineCompactions",
+  "engineCompactionCount",
+  "pendingCompactions",
+  "hasEngineTurns",
+  "syncIntent"
+];
+var LOCAL_FRONTIER_KEYS3 = [
+  "lastCommittedTurnId",
+  "lastCommittedEntryIndex",
+  "committedTranscriptPath",
+  "committedFileId",
+  "committedMessageIds",
+  "transcriptCursor"
+];
+var ENGINE_HISTORY_KEYS3 = [...ENGINE_SESSION_KEYS3, ...LOCAL_FRONTIER_KEYS3];
+var CONNECTION_SCOPED_KEYS3 = [
+  "wrote",
+  "recalls",
+  "project",
+  "boundProject",
+  "initialProject",
+  "destination",
+  "engineSessionId",
+  "personalConfirmed",
+  "intent",
+  "live",
+  "liveShown",
+  "writeMode",
+  "engineStatus",
+  "compactionGen",
+  ...ENGINE_HISTORY_KEYS3
+];
+var MAX_SAVED_CONNECTIONS3 = 8;
+function isPlainObject3(v) {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+function stringList3(raw, max) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of raw) {
+    if (typeof item !== "string" || !item || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out.length > max ? out.slice(-max) : out;
+}
+function nonEmptyLedger3(raw) {
+  if (!isPlainObject3(raw)) return void 0;
+  const parsed = {};
+  let any = false;
+  for (const key of LEDGER_KEYS3) {
+    const list = stringList3(raw[key], STATE_MAX_LEDGER_IDS3);
+    parsed[key] = list;
+    if (list.length > 0) any = true;
+  }
+  return any ? parsed : void 0;
+}
+function parseTurnAuth3(raw) {
+  if (!isPlainObject3(raw)) return void 0;
+  const out = {};
+  const keys = Object.keys(raw).slice(-STATE_MAX_PROMPTS3);
+  for (const k of keys) {
+    const v = raw[k];
+    if (!isPlainObject3(v) || !Number.isInteger(v.privacyGen) || v.privacyGen < 0) continue;
+    out[k] = {
+      privacyGen: v.privacyGen,
+      ...typeof v.connKey === "string" && v.connKey ? { connKey: v.connKey } : {},
+      ...v.denied === true ? { denied: true } : {}
+    };
+  }
+  return Object.keys(out).length > 0 ? out : void 0;
+}
+function parseCursor3(raw) {
+  if (!isPlainObject3(raw)) return void 0;
+  if (typeof raw.path !== "string" || !raw.path || !Number.isInteger(raw.offset) || raw.offset < 0 || !Number.isInteger(raw.baseIndex) || raw.baseIndex < 0) {
+    return void 0;
+  }
+  return {
+    path: raw.path,
+    offset: raw.offset,
+    baseIndex: raw.baseIndex,
+    ...Number.isFinite(raw.ino) ? { ino: raw.ino } : {},
+    ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {},
+    ...typeof raw.anchorHash === "string" && raw.anchorHash ? { anchorHash: raw.anchorHash } : {},
+    ...typeof raw.activeTurnId === "string" && raw.activeTurnId ? { activeTurnId: raw.activeTurnId } : {}
+  };
+}
+function parsePrivacyFloor3(raw) {
+  if (!isPlainObject3(raw)) return void 0;
+  if (typeof raw.path !== "string" || !raw.path || !Number.isInteger(raw.entryIndex) || raw.entryIndex < -1 || !Number.isInteger(raw.privacyGen) || raw.privacyGen < 0) {
+    return void 0;
+  }
+  return {
+    path: raw.path,
+    entryIndex: raw.entryIndex,
+    privacyGen: raw.privacyGen,
+    ...Number.isFinite(raw.ino) ? { ino: raw.ino } : {},
+    ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {}
+  };
+}
+function parseSyncIntent3(raw) {
+  if (!isPlainObject3(raw)) return void 0;
+  if (!Number.isInteger(raw.engineLastSeqAtStart) || raw.engineLastSeqAtStart < 0 || !raw.fileId && !raw.transcriptPath) {
+    return void 0;
+  }
+  const plannedCompactions = stringList3(raw.plannedCompactions, STATE_MAX_COMPACTIONS3);
+  return {
+    engineLastSeqAtStart: raw.engineLastSeqAtStart,
+    ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {},
+    ...typeof raw.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
+    ...plannedCompactions.length > 0 ? { plannedCompactions } : {},
+    ...Number.isInteger(raw.frontierBefore) && raw.frontierBefore >= -1 ? { frontierBefore: raw.frontierBefore } : {}
+  };
+}
+function parseConnectionFields3(raw) {
+  const bound = isPlainObject3(raw?.boundProject) && typeof raw.boundProject.id === "string" && raw.boundProject.id.trim();
+  const destination2 = ["auto", "personal", "project"].includes(raw?.destination) ? raw.destination : raw?.destination === void 0 && bound ? "project" : "auto";
+  const ledger = nonEmptyLedger3(raw?.ledger);
+  const allowedTurns = stringList3(raw?.allowedTurns, STATE_MAX_ALLOWED_TURNS3);
+  const appliedCompactions = stringList3(raw?.appliedCompactions ?? raw?.seenCompactions, STATE_MAX_COMPACTIONS3);
+  const engineCompactions = stringList3(raw?.engineCompactions, STATE_MAX_COMPACTIONS3);
+  const pendingCompactions = stringList3(raw?.pendingCompactions, STATE_MAX_COMPACTIONS3);
+  const engineCompactionCount = Number.isInteger(raw?.engineCompactionCount) && raw.engineCompactionCount >= engineCompactions.length ? raw.engineCompactionCount : engineCompactions.length;
+  const transcriptCursor = parseCursor3(raw?.transcriptCursor);
+  const syncIntent = parseSyncIntent3(raw?.syncIntent);
+  const committedMessageIds = stringList3(raw?.committedMessageIds, STATE_MAX_COMMITTED_IDS3);
+  return {
+    destination: destination2,
+    ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
+    ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
+    ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
+    wrote: raw?.wrote === true,
+    recalls: Number.isInteger(raw?.recalls) && raw.recalls >= 0 ? raw.recalls : 0,
+    ...isPlainObject3(raw?.boundProject) && typeof raw.boundProject.id === "string" && raw.boundProject.id ? { boundProject: { id: raw.boundProject.id, name: String(raw.boundProject.name ?? raw.boundProject.id) } } : {},
+    ...typeof raw?.intent === "string" && raw.intent ? { intent: raw.intent } : {},
+    ...isPlainObject3(raw?.live) ? { live: raw.live } : {},
+    ...typeof raw?.liveShown === "string" ? { liveShown: raw.liveShown } : {},
+    ...raw?.project === null || isPlainObject3(raw?.project) && typeof raw.project.id === "string" ? { project: raw.project && { id: raw.project.id, name: String(raw.project.name ?? raw.project.id) } } : {},
+    ...["auto", "work", "chat"].includes(raw?.writeMode) ? { writeMode: raw.writeMode } : {},
+    ...isPlainObject3(raw?.engineStatus) && typeof raw.engineStatus.key === "string" ? { engineStatus: raw.engineStatus } : {},
+    ...ledger ? { ledger } : {},
+    ...allowedTurns.length > 0 ? { allowedTurns } : {},
+    ...typeof raw?.allowedTurnsPath === "string" && raw.allowedTurnsPath ? { allowedTurnsPath: raw.allowedTurnsPath } : {},
+    ...Number.isInteger(raw?.compactionGen) && raw.compactionGen > 0 ? { compactionGen: raw.compactionGen } : {},
+    ...appliedCompactions.length > 0 ? { appliedCompactions } : {},
+    ...typeof raw?.appliedFileId === "string" && raw.appliedFileId ? { appliedFileId: raw.appliedFileId } : {},
+    ...engineCompactions.length > 0 ? { engineCompactions } : {},
+    ...engineCompactionCount > 0 ? { engineCompactionCount } : {},
+    ...pendingCompactions.length > 0 ? { pendingCompactions } : {},
+    ...typeof raw?.lastCommittedTurnId === "string" && raw.lastCommittedTurnId ? { lastCommittedTurnId: raw.lastCommittedTurnId } : {},
+    ...Number.isInteger(raw?.lastCommittedEntryIndex) && raw.lastCommittedEntryIndex >= 0 ? { lastCommittedEntryIndex: raw.lastCommittedEntryIndex } : {},
+    ...typeof raw?.committedTranscriptPath === "string" && raw.committedTranscriptPath ? { committedTranscriptPath: raw.committedTranscriptPath } : {},
+    ...typeof raw?.committedFileId === "string" && raw.committedFileId ? { committedFileId: raw.committedFileId } : {},
+    ...committedMessageIds.length > 0 ? { committedMessageIds } : {},
+    ...raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {},
+    ...transcriptCursor ? { transcriptCursor } : {},
+    ...syncIntent ? { syncIntent } : {}
+  };
+}
+function parseSavedConnections3(raw) {
+  if (!isPlainObject3(raw)) return void 0;
+  const out = {};
+  for (const key of Object.keys(raw).slice(-MAX_SAVED_CONNECTIONS3)) {
+    if (isPlainObject3(raw[key])) out[key] = parseConnectionFields3(raw[key]);
+  }
+  return Object.keys(out).length > 0 ? out : void 0;
+}
+function isValidDiskState3(raw) {
+  if (!isPlainObject3(raw)) return false;
+  if ("upload" in raw && typeof raw.upload !== "boolean") return false;
+  if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
+  if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
+  if ("compactionGen" in raw && (!Number.isInteger(raw.compactionGen) || raw.compactionGen < 0)) return false;
+  if ("turnAuth" in raw && !isPlainObject3(raw.turnAuth)) return false;
+  if ("privacyFloor" in raw && !isPlainObject3(raw.privacyFloor)) return false;
+  return true;
+}
+function parseState3(raw) {
+  const connFields = parseConnectionFields3(raw);
+  const turnAuth = parseTurnAuth3(raw?.turnAuth);
+  const privacyFloor = parsePrivacyFloor3(raw?.privacyFloor);
+  const savedConnections = parseSavedConnections3(raw?.savedConnections);
+  return {
+    wrote: connFields.wrote,
+    warned: raw?.warned === true,
+    recalls: connFields.recalls,
+    prompts: isPlainObject3(raw?.prompts) ? raw.prompts : {},
+    upload: raw?.upload !== false,
+    ...typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
+    ...Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {},
+    ...raw?.hadOffGap === true ? { hadOffGap: true } : {},
+    ...turnAuth ? { turnAuth } : {},
+    ...privacyFloor ? { privacyFloor } : {},
+    ...typeof raw?.connKey === "string" && raw.connKey ? { connKey: raw.connKey } : {},
+    ...savedConnections ? { savedConnections } : {},
+    ...connFields
+  };
+}
+function extractConnectionFields3(state) {
+  const snap = {};
+  for (const key of CONNECTION_SCOPED_KEYS3) {
+    if (key in state) snap[key] = state[key];
+  }
+  return parseConnectionFields3(snap);
+}
+function applyConnectionScope3(cur, nextKey) {
+  if (!nextKey) return { state: cur, changed: false, switched: false };
+  if (!cur.connKey) {
+    return { state: { ...cur, connKey: nextKey }, changed: true, switched: false };
+  }
+  if (cur.connKey === nextKey) {
+    return { state: cur, changed: false, switched: false };
+  }
+  const saved = { ...cur.savedConnections ?? {} };
+  saved[cur.connKey] = extractConnectionFields3(cur);
+  const restored = saved[nextKey] ? parseConnectionFields3(saved[nextKey]) : parseConnectionFields3({});
+  delete saved[nextKey];
+  const next = {
+    warned: cur.warned,
+    prompts: cur.prompts,
+    upload: cur.upload,
+    ...cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {},
+    ...cur.privacyGen ? { privacyGen: cur.privacyGen } : {},
+    ...cur.hadOffGap ? { hadOffGap: true } : {},
+    ...cur.turnAuth ? { turnAuth: cur.turnAuth } : {},
+    ...cur.privacyFloor ? { privacyFloor: cur.privacyFloor } : {},
+    connKey: nextKey,
+    ...Object.keys(saved).length > 0 ? { savedConnections: saved } : {},
+    ...restored
+  };
+  if (cur.destination === "personal") {
+    next.destination = "personal";
+    next.project = null;
+    next.personalConfirmed = restored.destination === "personal" && restored.personalConfirmed === true;
+    delete next.boundProject;
+    delete next.live;
+    delete next.liveShown;
+  }
+  return { state: next, changed: true, switched: true };
+}
+function replaceEngineIdentity3(state, id) {
+  if (state.engineSessionId === id) return state;
+  const next = { ...state, engineSessionId: id, wrote: false, compactionGen: (state.compactionGen ?? 0) + 1 };
+  for (const key of ENGINE_SESSION_KEYS3) delete next[key];
+  return next;
+}
+
+// clients/plugins/antigravity/hooks/scripts/lib/state.js
+var EMPTY3 = () => ({ wrote: false, warned: false, recalls: 0, prompts: {}, upload: true, destination: "auto" });
+var SLEEP_BUFFER3 = new Int32Array(new SharedArrayBuffer(4));
+var CORRUPT_LOCK_REAP_MS3 = 6e4;
+function sleepSync3(ms) {
+  if (ms > 0) Atomics.wait(SLEEP_BUFFER3, 0, 0, ms);
+}
+function connectionKey3(config, subject = config?.subject ?? null) {
+  if (!config || !config.url && !config.key) return null;
+  const keyTag = config.key ? createHash5("sha256").update(config.key).digest("hex").slice(0, 12) : null;
+  return JSON.stringify([config.url ?? null, config.profile ?? "default", subject ?? config.subject ?? null, keyTag]);
+}
+function sessionIdFor3(hostSessionId) {
+  const raw = String(hostSessionId ?? "").trim();
+  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : `h${createHash5("sha256").update(raw).digest("hex").slice(0, 40)}`;
+}
+function engineSessionIdFor3(dataDir, hostSessionId) {
+  return readState3(dataDir, hostSessionId).engineSessionId || sessionIdFor3(hostSessionId);
+}
+function nextEngineSessionId3(baseId, attempt) {
+  if (!Number.isSafeInteger(attempt) || attempt < 2) throw new RangeError("invalid session attempt");
+  const suffix = `-r${attempt}`;
+  return `${sessionIdFor3(baseId).slice(0, 64 - suffix.length)}${suffix}`;
+}
+function stateDir3(dataDir) {
+  return path3.join(dataDir, "state");
+}
+function statePath3(dataDir, hostSessionId) {
+  return path3.join(stateDir3(dataDir), `${sessionIdFor3(hostSessionId)}.json`);
+}
+function readStateDetail3(dataDir, hostSessionId) {
+  const file = statePath3(dataDir, hostSessionId);
+  try {
+    const raw = JSON.parse(fs5.readFileSync(file, "utf8"));
+    if (!isValidDiskState3(raw)) {
+      return { ok: false, missing: false, state: { ...EMPTY3(), upload: false }, reason: "corrupt" };
+    }
+    return { ok: true, missing: false, state: parseState3(raw) };
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return { ok: true, missing: true, state: EMPTY3() };
+    }
+    return { ok: false, missing: false, state: { ...EMPTY3(), upload: false }, reason: "read_error", error };
+  }
+}
+function readState3(dataDir, hostSessionId) {
+  return readStateDetail3(dataDir, hostSessionId).state;
+}
+function isPidAlive3(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+function tryReapDeadLock3(lockPath) {
+  let statBefore;
+  let text;
+  try {
+    statBefore = fs5.statSync(lockPath);
+    text = fs5.readFileSync(lockPath, "utf8");
+  } catch {
+    return false;
+  }
+  let dead = false;
+  if (text.trim() !== "") {
+    try {
+      const parsed = JSON.parse(text);
+      if (Number.isInteger(parsed?.pid) && parsed.pid > 0) {
+        if (isPidAlive3(parsed.pid)) return false;
+        dead = true;
+      }
+    } catch {
+    }
+  }
+  if (!dead && Date.now() - statBefore.mtimeMs <= CORRUPT_LOCK_REAP_MS3) {
+    return false;
+  }
+  try {
+    const statAfter = fs5.statSync(lockPath);
+    if (statAfter.ino !== statBefore.ino || statAfter.mtimeMs !== statBefore.mtimeMs) {
+      return false;
+    }
+    fs5.unlinkSync(lockPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function acquireLock3(lockPath, timeoutMs) {
+  const deadline8 = Date.now() + Math.max(0, timeoutMs);
+  let delay = 5;
+  while (true) {
+    try {
+      const fd = fs5.openSync(lockPath, "wx", 384);
+      try {
+        fs5.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+      } finally {
+        fs5.closeSync(fd);
+      }
+      return true;
+    } catch (error) {
+      if (error?.code !== "EEXIST") return false;
+      if (tryReapDeadLock3(lockPath)) continue;
+      const left = deadline8 - Date.now();
+      if (left <= 0) return false;
+      sleepSync3(Math.min(delay, left));
+      delay = Math.min(delay * 2, 25);
+    }
+  }
+}
+function releaseLock3(lockPath) {
+  try {
+    fs5.unlinkSync(lockPath);
+  } catch {
+  }
+}
+function atomicWrite3(file, state) {
+  const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+  try {
+    fs5.writeFileSync(temp, JSON.stringify(state), { mode: 384 });
+    fs5.chmodSync(temp, 384);
+    fs5.renameSync(temp, file);
+    return true;
+  } catch {
+    try {
+      fs5.unlinkSync(temp);
+    } catch {
+    }
+    return false;
+  }
+}
+function mutateState3(dataDir, hostSessionId, mutator, options = {}) {
+  const timeoutMs = options.timeoutMs ?? STATE_LOCK_TIMEOUT_MS3;
+  const allowCorruptReset = options.allowCorruptReset === true;
+  const file = statePath3(dataDir, hostSessionId);
+  const lockPath = `${file}.lock`;
+  try {
+    fs5.mkdirSync(path3.dirname(file), { recursive: true });
+  } catch {
+    return { ok: false, written: false, reason: "io_error", state: null };
+  }
+  if (!acquireLock3(lockPath, timeoutMs)) {
+    return { ok: false, written: false, reason: "lock_timeout", state: null };
+  }
+  try {
+    const loaded = readStateDetail3(dataDir, hostSessionId);
+    if (!loaded.ok && !allowCorruptReset) {
+      return { ok: false, written: false, reason: loaded.reason ?? "read_error", state: null };
+    }
+    const base = loaded.ok ? loaded.state : EMPTY3();
+    const next = mutator(base, { loadedOk: loaded.ok, missing: loaded.missing });
+    if (next === null || next === void 0) {
+      return { ok: true, written: false, state: base };
+    }
+    const normalized = parseState3(next);
+    if (!atomicWrite3(file, normalized)) {
+      return { ok: false, written: false, reason: "io_error", state: null };
+    }
+    return { ok: true, written: true, state: normalized };
+  } finally {
+    releaseLock3(lockPath);
+  }
+}
+
+// clients/plugins/antigravity/hooks/scripts/lib/compaction.js
+function hasTrustedFrontier(state, scan, transcriptPath = null) {
+  if (state?.committedFileId && scan?.fileId) return true;
+  if (Number.isInteger(state?.lastCommittedEntryIndex) && state.lastCommittedEntryIndex >= 0 && (!state.committedTranscriptPath || !transcriptPath || state.committedTranscriptPath === transcriptPath)) {
+    return true;
+  }
+  if (state?.lastCommittedTurnId && scan?.turnEnd?.has(state.lastCommittedTurnId)) return true;
+  return false;
+}
+function fileHeadHash(fileId) {
+  if (typeof fileId !== "string") return null;
+  const sep = fileId.indexOf(":");
+  return sep !== -1 ? fileId.slice(sep + 1) : null;
+}
+function overlapFrontier(scan, state) {
+  let best = -1;
+  if (state?.lastCommittedTurnId) {
+    const tidIdx = scan?.turnEnd?.get(state.lastCommittedTurnId);
+    if (Number.isInteger(tidIdx)) best = Math.max(best, tidIdx);
+  }
+  if (Array.isArray(state?.committedMessageIds) && scan?.messageIndex instanceof Map) {
+    for (const mid of state.committedMessageIds) {
+      const idx = scan.messageIndex.get(mid);
+      if (Number.isInteger(idx)) best = Math.max(best, idx);
+    }
+  }
+  return best;
+}
+function frontierIndex(scan, state, transcriptPath = null) {
+  if (!scan) return Infinity;
+  if (state?.committedFileId && scan.fileId) {
+    if (state.committedFileId === scan.fileId) {
+      return Number.isInteger(state.lastCommittedEntryIndex) && state.lastCommittedEntryIndex >= 0 ? state.lastCommittedEntryIndex : -1;
+    }
+    const overlap = overlapFrontier(scan, state);
+    if (overlap >= 0) return overlap;
+    const oldHead = fileHeadHash(state.committedFileId);
+    const newHead = fileHeadHash(scan.fileId);
+    if (oldHead && newHead && oldHead === newHead) return Infinity;
+    return -1;
+  }
+  if (Number.isInteger(state?.lastCommittedEntryIndex) && state.lastCommittedEntryIndex >= 0 && (!state.committedTranscriptPath || !transcriptPath || state.committedTranscriptPath === transcriptPath)) {
+    return state.lastCommittedEntryIndex;
+  }
+  if (state?.lastCommittedTurnId) {
+    const idx = scan.turnEnd?.get(state.lastCommittedTurnId);
+    return idx !== void 0 ? idx : Infinity;
+  }
+  if (state?.hasEngineTurns || state?.wrote) {
+    return Infinity;
+  }
+  return -1;
+}
+function applyCompactionReset(cur, scan, candidateComps) {
+  if (!candidateComps?.length) return { next: cur, reset: false };
+  const applied = new Set(cur.appliedCompactions ?? []);
+  const sameFileGen = !cur.appliedFileId || !scan?.fileId || cur.appliedFileId === scan.fileId;
+  let maxAppliedIdx = -1;
+  if (sameFileGen) {
+    for (const c of scan?.compactions ?? []) {
+      if (applied.has(c.id) && c.entryIndex > maxAppliedIdx) maxAppliedIdx = c.entryIndex;
+    }
+  }
+  const fresh = candidateComps.filter((c) => !applied.has(c.id) && c.entryIndex > maxAppliedIdx);
+  if (fresh.length === 0) return { next: cur, reset: false };
+  const appliedCompactions = [...cur.appliedCompactions ?? [], ...fresh.map((c) => c.id)].slice(-STATE_MAX_COMPACTIONS3);
+  const next = {
+    ...cur,
+    compactionGen: (cur.compactionGen ?? 0) + 1,
+    appliedCompactions,
+    ...scan?.fileId ? { appliedFileId: scan.fileId } : {}
+  };
+  delete next.ledger;
+  return { next, reset: true };
+}
+function recordCommittedCompactions(cur, committedIds, { reset = false } = {}) {
+  const unique = [...new Set((committedIds ?? []).filter((id) => typeof id === "string" && id))];
+  if (reset) {
+    const next = { ...cur };
+    if (unique.length > 0) {
+      next.engineCompactions = unique.slice(-STATE_MAX_COMPACTIONS3);
+      next.engineCompactionCount = unique.length;
+    } else {
+      delete next.engineCompactions;
+      delete next.engineCompactionCount;
+    }
+    return next;
+  }
+  if (unique.length === 0) return cur;
+  const prevList = cur.engineCompactions ?? [];
+  const prevSet = new Set(prevList);
+  const added = unique.filter((id) => !prevSet.has(id));
+  if (added.length === 0) return cur;
+  const prevCount = Math.max(cur.engineCompactionCount ?? 0, prevList.length);
+  return {
+    ...cur,
+    engineCompactions: [...prevList, ...added].slice(-STATE_MAX_COMPACTIONS3),
+    engineCompactionCount: prevCount + added.length
+  };
+}
+function syncCompactionPolicy(scan, state, { engineLastSeq, transcriptPath = null }) {
+  if (!scan?.compactions?.length) return /* @__PURE__ */ new Set();
+  if (engineLastSeq === 0) {
+    return new Set(scan.compactions.map((c) => c.id));
+  }
+  const engineSet = new Set(state?.engineCompactions ?? []);
+  const intent = state?.syncIntent;
+  const intentMatches = Boolean(
+    intent && (intent.fileId && scan.fileId && intent.fileId === scan.fileId || !intent.fileId && intent.transcriptPath && intent.transcriptPath === transcriptPath)
+  );
+  if (intentMatches) {
+    if (intent.engineLastSeqAtStart === 0) {
+      return new Set(scan.compactions.filter((c) => !engineSet.has(c.id)).map((c) => c.id));
+    }
+    if (Number.isInteger(intent.frontierBefore) && intent.frontierBefore >= -1) {
+      return new Set(
+        scan.compactions.filter((c) => c.entryIndex > intent.frontierBefore && !engineSet.has(c.id)).map((c) => c.id)
+      );
+    }
+  }
+  if (hasTrustedFrontier(state, scan, transcriptPath)) {
+    const frontier = frontierIndex(scan, state, transcriptPath);
+    if (!Number.isFinite(frontier)) return /* @__PURE__ */ new Set();
+    return new Set(
+      scan.compactions.filter((c) => c.entryIndex > frontier && !engineSet.has(c.id)).map((c) => c.id)
+    );
+  }
+  return /* @__PURE__ */ new Set();
+}
+
+// clients/plugins/antigravity/hooks/scripts/lib/generic-transcript.js
 function lineDigest3(text) {
-  return createHash7("sha256").update(String(text ?? "")).digest("hex").slice(0, 16);
+  return createHash6("sha256").update(String(text ?? "")).digest("hex").slice(0, 16);
 }
 function fileIdentity3(ino, rawText) {
   if (!Number.isFinite(ino)) return null;
@@ -5926,7 +4373,7 @@ function isCleanupTurn(scan, turnId) {
   }
   return false;
 }
-function scanToTaggedMessages4(scan, { userId = "user", agentId = AGENT_NAME3, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
+function scanToTaggedMessages3(scan, { userId = "user", agentId = AGENT_NAME3, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const staged = [];
   const knownByTurn = /* @__PURE__ */ new Map();
   const turnFirstIndex = /* @__PURE__ */ new Map();
@@ -5992,7 +4439,7 @@ function scanToTaggedMessages4(scan, { userId = "user", agentId = AGENT_NAME3, i
 }
 function turnToTaggedMessages3(scan, turnId, { userId = "user", agentId = AGENT_NAME3, allowedCompactions = /* @__PURE__ */ new Set(), emptyCompactionSummary = false } = {}) {
   if (!turnId) {
-    return scanToTaggedMessages4(scan, {
+    return scanToTaggedMessages3(scan, {
       userId,
       agentId,
       includeCompactions: allowedCompactions,
@@ -6302,8 +4749,8 @@ async function scanCompactionsIncremental3(transcriptPath) {
   const scan = await scanCompactions3(transcriptPath);
   return { scan, nextCursor: null };
 }
-function scanToTaggedMessages3(scan, opts = {}) {
-  return scanToTaggedMessages4(scan, { agentId: "antigravity", ...opts });
+function scanToTaggedMessages4(scan, opts = {}) {
+  return scanToTaggedMessages3(scan, { agentId: "antigravity", ...opts });
 }
 function turnToTaggedMessages4(scan, turnId, opts = {}) {
   return turnToTaggedMessages3(scan, turnId, { agentId: "antigravity", ...opts });
@@ -6318,12 +4765,12 @@ async function readConversationBefore3(transcriptPath, { allowedTurns, allowedTu
 }
 async function readAllMessages3(transcriptPath, { userId = "user", agentId = "antigravity", includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const scan = await scanCompactions3(transcriptPath);
-  return scanToTaggedMessages3(scan, { userId, agentId, includeCompactions, emptyCompactionSummary }).map((r) => r.message);
+  return scanToTaggedMessages4(scan, { userId, agentId, includeCompactions, emptyCompactionSummary }).map((r) => r.message);
 }
 async function readLatestTurn(transcriptPath, fallback, { userId = "user", agentId = "antigravity", turnKey = "agy" } = {}) {
   const scan = await scanCompactions3(transcriptPath);
   if (scan.lastUserWasCommand || isCleanupTurn(scan, scan.turnOrder?.at(-1))) return [];
-  const fromDisk = scanToTaggedMessages3(scan, { userId, agentId, includeCompactions: "none" }).map((r) => r.message);
+  const fromDisk = scanToTaggedMessages4(scan, { userId, agentId, includeCompactions: "none" }).map((r) => r.message);
   if (fromDisk.length) {
     let start2 = fromDisk.length - 1;
     while (start2 > 0 && fromDisk[start2].role !== "user") start2--;
@@ -6347,7 +4794,7 @@ __export(transcript_exports4, {
   replaceHostBranch: () => replaceHostBranch,
   scanCompactions: () => scanCompactions4,
   scanCompactionsIncremental: () => scanCompactionsIncremental4,
-  scanToTaggedMessages: () => scanToTaggedMessages5,
+  scanToTaggedMessages: () => scanToTaggedMessages6,
   transcriptFloor: () => transcriptFloor4,
   turnToTaggedMessages: () => turnToTaggedMessages6
 });
@@ -6415,6 +4862,8 @@ var COMMAND4 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]
 var SKILL_LINK4 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 function parseCommand4(prompt) {
   const raw = String(prompt ?? "").trim();
+  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
+  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
   if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
   if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
@@ -6444,7 +4893,7 @@ function parseCommand4(prompt) {
 // clients/plugins/pi/hooks/scripts/lib/state.js
 import fs8 from "node:fs";
 import path5 from "node:path";
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 
 // clients/plugins/pi/hooks/scripts/lib/state-data.js
 var LEDGER_KEYS4 = ["tasks", "lines", "states", "constraints", "experiences"];
@@ -6474,6 +4923,7 @@ var CONNECTION_SCOPED_KEYS4 = [
   "recalls",
   "project",
   "boundProject",
+  "initialProject",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -6582,6 +5032,7 @@ function parseConnectionFields4(raw) {
   const committedMessageIds = stringList4(raw?.committedMessageIds, STATE_MAX_COMMITTED_IDS4);
   return {
     destination: destination2,
+    ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -6702,19 +5153,19 @@ function replaceEngineIdentity4(state, id) {
 
 // clients/plugins/pi/hooks/scripts/lib/state.js
 var EMPTY4 = () => ({ wrote: false, warned: false, recalls: 0, prompts: {}, upload: true, destination: "auto" });
-var SLEEP_BUFFER5 = new Int32Array(new SharedArrayBuffer(4));
+var SLEEP_BUFFER4 = new Int32Array(new SharedArrayBuffer(4));
 var CORRUPT_LOCK_REAP_MS4 = 6e4;
 function sleepSync4(ms) {
-  if (ms > 0) Atomics.wait(SLEEP_BUFFER5, 0, 0, ms);
+  if (ms > 0) Atomics.wait(SLEEP_BUFFER4, 0, 0, ms);
 }
 function connectionKey4(config, subject = config?.subject ?? null) {
   if (!config || !config.url && !config.key) return null;
-  const keyTag = config.key ? createHash8("sha256").update(config.key).digest("hex").slice(0, 12) : null;
+  const keyTag = config.key ? createHash7("sha256").update(config.key).digest("hex").slice(0, 12) : null;
   return JSON.stringify([config.url ?? null, config.profile ?? "default", subject ?? config.subject ?? null, keyTag]);
 }
 function sessionIdFor4(hostSessionId) {
   const raw = String(hostSessionId ?? "").trim();
-  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : `h${createHash8("sha256").update(raw).digest("hex").slice(0, 40)}`;
+  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : `h${createHash7("sha256").update(raw).digest("hex").slice(0, 40)}`;
 }
 function engineSessionIdFor4(dataDir, hostSessionId) {
   return readState4(dataDir, hostSessionId).engineSessionId || sessionIdFor4(hostSessionId);
@@ -6998,13 +5449,26 @@ function syncCompactionPolicy2(scan, state, { engineLastSeq, transcriptPath = nu
 }
 
 // clients/plugins/pi/hooks/scripts/lib/credentials.js
+var CREDENTIAL_RE4 = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
+var BARE_TEAM_CODE_RE4 = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
+var JOIN_TOOL_TAIL4 = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
 function includesCredential4(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return /(?:^|[^a-z0-9])[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i.test(text);
+  return CREDENTIAL_RE4.test(text) || BARE_TEAM_CODE_RE4.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+}
+function isJoinToolName4(name) {
+  const raw = unwrapString4(name);
+  if (!raw) return false;
+  const mcpServer = /^(?:mcp:)?mcp__(.+?)__.+$/i.exec(raw)?.[1];
+  if (mcpServer && !/everos/i.test(mcpServer)) return false;
+  const prefix = /^([^.:/]+)[.:/][^.:/]+$/.exec(raw)?.[1];
+  if (prefix && !/^(?:everos|mcp)$/i.test(prefix) && !/everos/i.test(prefix)) return false;
+  const tail = raw.split(/__|[.:/]/).at(-1) ?? "";
+  return JOIN_TOOL_TAIL4.test(tail);
 }
 function isSetupMessage4(message) {
   if (includesCredential4(message)) return true;
-  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].includes("everos_join");
+  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].some(isJoinToolName4);
   return [message?.tool_calls, message?.toolCalls, message?.content].some(
     (list) => Array.isArray(list) && list.some(isJoin)
   );
@@ -7096,658 +5560,6 @@ function omitMemoryCleanupTurns4(items, getMessage = (item) => item) {
 
 // clients/plugins/pi/hooks/scripts/lib/generic-turn.js
 import crypto2 from "node:crypto";
-
-// clients/plugins/pi/hooks/scripts/lib/config.js
-var import_profile_store3 = __toESM(require_profile_store2(), 1);
-
-// clients/plugins/pi/hooks/scripts/lib/agent-memory.js
-var AGENT_TYPE_SET4 = new Set(AGENT_MEMORY_TYPES4);
-
-// clients/plugins/pi/hooks/scripts/lib/everos.js
-var EverosError2 = class extends Error {
-  constructor(status2, code, message, details) {
-    super(message);
-    this.name = "EverosError";
-    this.status = status2;
-    this.code = code;
-    this.details = details ?? null;
-  }
-};
-
-// clients/plugins/pi/hooks/scripts/lib/connection.js
-var import_profile_store4 = __toESM(require_profile_store2(), 1);
-
-// clients/plugins/pi/hooks/scripts/lib/sync-history.js
-import { createHash as createHash9 } from "node:crypto";
-
-// clients/plugins/pi/hooks/scripts/lib/progress.js
-function summarizeBatch2(entries) {
-  let endIndex = -1;
-  const compactionIds = [];
-  const messageIds = [];
-  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
-    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
-    if (compactionId3) compactionIds.push(compactionId3);
-    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
-  }
-  return { endIndex, compactionIds, messageIds };
-}
-function markComplete2(next, scan, turnId) {
-  if (!turnId) return;
-  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
-  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
-}
-function advanceCommittedBatch2(current, batch, {
-  scan,
-  transcriptPath,
-  compactions,
-  resetEngine = false,
-  sync = false,
-  completedTurn
-}) {
-  const { endIndex, compactionIds, messageIds } = batch;
-  const recorded = recordCommittedCompactions2(current, compactionIds, { reset: resetEngine });
-  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
-  const next = { ...applyCompactionReset2(recorded, scan, confirmed).next };
-  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
-  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
-  if (resetEngine || !sameFile) {
-    delete next.lastCommittedTurnId;
-    delete next.committedMessageIds;
-  }
-  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
-    next.lastCommittedEntryIndex = endIndex;
-    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
-    if (scan.fileId) next.committedFileId = scan.fileId;
-  }
-  if (!late && messageIds.length) {
-    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
-    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS4);
-  }
-  if (!late) markComplete2(next, scan, completedTurn);
-  if (next.pendingCompactions?.length) {
-    const known = new Set(next.engineCompactions ?? []);
-    const remaining = next.pendingCompactions.filter(
-      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
-    );
-    if (remaining.length) next.pendingCompactions = remaining;
-    else delete next.pendingCompactions;
-  }
-  return next;
-}
-function stillAuthorized2(cur, privacyGen, connKey) {
-  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
-}
-function createBatchCommitter2({
-  dataDir,
-  sessionId,
-  privacyGen,
-  connKey,
-  scan,
-  transcriptPath,
-  tagged,
-  sync = false,
-  freshEngine = false,
-  onPersistenceFailure,
-  capturedTurn,
-  initialFileId
-}) {
-  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
-  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS4 } : {};
-  return (start2, end) => {
-    const entries = tagged.slice(start2, end);
-    const batch = summarizeBatch2(entries);
-    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
-    const saved = mutateState4(dataDir, sessionId, (cur) => {
-      if (!stillAuthorized2(cur, privacyGen, connKey)) return null;
-      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
-      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch2(cur, batch, {
-        scan,
-        transcriptPath,
-        compactions,
-        sync,
-        completedTurn,
-        resetEngine: freshEngine && start2 === 0
-      });
-      if (capturedTurn && completedTurn) allowContext2(next, capturedTurn, transcriptPath);
-      return next;
-    }, options);
-    if (!saved.ok) onPersistenceFailure?.("batch_progress");
-    return saved.ok && saved.written;
-  };
-}
-function allowContext2(next, turnId, transcriptPath) {
-  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
-  const base = samePath ? next.allowedTurns ?? [] : [];
-  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
-  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-}
-
-// clients/plugins/pi/hooks/scripts/lib/anchors.js
-import { execFileSync as execFileSync2 } from "node:child_process";
-function defaultGitRunner2(args, cwd) {
-  try {
-    const out = execFileSync2("git", ["-C", cwd, ...args], {
-      encoding: "utf8",
-      // These run before the recall deadline starts, inside the hook's own timeout.
-      timeout: 1e3,
-      stdio: ["ignore", "pipe", "ignore"]
-    });
-    const trimmed = out.trim();
-    return trimmed === "" ? null : trimmed;
-  } catch {
-    return null;
-  }
-}
-function normalizeRemote2(raw) {
-  let s = String(raw ?? "").trim();
-  if (!s) return null;
-  s = s.replace(/\/+$/, "").replace(/\.git$/, "");
-  let host;
-  let rest;
-  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(s);
-  if (scheme) {
-    if (scheme[1].toLowerCase() === "file") return scheme[2] || null;
-    const afterUser = scheme[2].replace(/^[^/@]*@/, "");
-    const slash = afterUser.indexOf("/");
-    host = slash === -1 ? afterUser : afterUser.slice(0, slash);
-    rest = slash === -1 ? "" : afterUser.slice(slash + 1);
-    host = host.replace(/:\d*$/, "");
-  } else {
-    const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.*)$/.exec(s);
-    if (!scp) return s;
-    host = scp[1];
-    rest = scp[2];
-  }
-  rest = rest.replace(/^\/+/, "");
-  if (!host) return null;
-  return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
-}
-function resolveAnchors2(cwd, gitRunner = defaultGitRunner2) {
-  const anchors = [];
-  const remote = normalizeRemote2(gitRunner(["config", "--get", "remote.origin.url"], cwd));
-  if (remote) anchors.push(`git_remote=${remote}`);
-  const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
-  if (where) anchors.push(`path=${where}`);
-  return anchors;
-}
-
-// clients/plugins/pi/hooks/scripts/lib/consolidate.js
-var LEAF_TYPE_SET2 = new Set(AGENT_LEAF_TYPES4);
-var SLEEP_BUFFER6 = new Int32Array(new SharedArrayBuffer(4));
-
-// clients/plugins/pi/hooks/scripts/lib/session.js
-function wantedWriteMode2(memory) {
-  return memory === "agent_memory" ? "work" : void 0;
-}
-async function openOrVerifyMode2(client, body, signal, debug) {
-  try {
-    return await client.openSession(body, signal);
-  } catch (error) {
-    if (error.status !== 409 || !body.mode) throw error;
-    const { mode: _omitted, ...withoutMode } = body;
-    debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
-    try {
-      return await client.openSession(withoutMode, signal);
-    } catch (verifyError) {
-      verifyError.modeReverifyFailed = true;
-      throw verifyError;
-    }
-  }
-}
-async function openWithAnchors2(client, id, anchors, mode, signal, debug) {
-  const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
-  for (const [i, attempt] of tries.entries()) {
-    try {
-      const body = { id, agent: { name: AGENT_NAME4 }, anchors: attempt, ...mode ? { mode } : {} };
-      return await openOrVerifyMode2(client, body, signal, debug);
-    } catch (error) {
-      if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
-      debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
-    }
-  }
-  return null;
-}
-function noteProject2(dataDir, hostSessionId, projectId, mode) {
-  const saved = mutateState4(dataDir, hostSessionId, (state) => {
-    const known = state.boundProject ?? state.project;
-    return {
-      ...state,
-      project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
-      personalConfirmed: state.destination === "personal" && projectId === null,
-      ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
-    };
-  });
-  if (!saved.ok) throw new Error("could not persist the session destination");
-}
-async function openSession2(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey }) {
-  const mode = wantedWriteMode2(memory);
-  const base = sessionIdFor4(hostSessionId);
-  const currentBinding = () => applyConnectionScope4(readState4(dataDir, hostSessionId), bindingKey).state;
-  const binding = currentBinding();
-  let id = binding.engineSessionId ?? base;
-  const { boundProject, destination: destination2 } = binding;
-  const personal = destination2 === "personal";
-  if (personal && projectId) throw new EverosError2(409, "conflict", "personal mode cannot open a project session");
-  const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
-  if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
-  const saveIdentity = (confirmedPersonal = false) => {
-    if (bindingKey) return;
-    const current = readState4(dataDir, hostSessionId);
-    const needId = id !== base && current.engineSessionId !== id;
-    const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
-    if (!needId && !needConfirm) return;
-    if (!mutateState4(dataDir, hostSessionId, (cur) => ({
-      ...needId ? replaceEngineIdentity4(cur, id) : cur,
-      ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
-    })).ok) {
-      throw new Error("could not persist the replacement session identity");
-    }
-  };
-  const requirePersonal = (session) => {
-    if (session?.project_id !== null) {
-      throw new EverosError2(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    return session;
-  };
-  const checkLatest = (session) => {
-    const latest = currentBinding();
-    if (personal || latest.destination === "personal") return requirePersonal(session);
-    if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
-      throw new EverosError2(409, "conflict", "session destination changed while opening; refusing to write to a different project");
-    }
-    return session;
-  };
-  const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
-  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId4(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
-  for (let probes = 0; ; probes += 1) {
-    try {
-      const session = project ? await openOrVerifyMode2(client, { id, agent: { name: AGENT_NAME4 }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors2(client, id, personal ? [] : resolveAnchors2(cwd), mode, signal, debug);
-      checkLatest(session);
-      saveIdentity(session?.project_id === null);
-      return session;
-    } catch (error) {
-      const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
-      if (error.status === 409 && nowPersonal) {
-        const existing = requirePersonal(await client.getSession(id, signal));
-        saveIdentity(true);
-        return existing;
-      }
-      if (error.status === 409) saveIdentity();
-      if (error.status !== 410 || probes === 16) throw error;
-      id = nextEngineSessionId4(base, attempt++);
-    }
-  }
-}
-async function ensureSessionDetail2(client, { hostSessionId, dataDir, cwd, memory, signal, debug }) {
-  let project;
-  let lastSeq = 1;
-  try {
-    const session = await openSession2(client, { hostSessionId, dataDir, cwd, memory, signal, debug });
-    project = session?.project_id;
-    lastSeq = session?.last_seq ?? 0;
-    if (readState4(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError2(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    noteProject2(dataDir, hostSessionId, project, session?.mode);
-    debug(`session ${session.id}: project ${project ?? "none"}`);
-  } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState4(dataDir, hostSessionId).destination !== "auto") throw error;
-    try {
-      const existing = await client.getSession(engineSessionIdFor4(dataDir, hostSessionId), signal);
-      project = existing.project_id;
-      lastSeq = existing.last_seq ?? 1;
-    } catch (probeError) {
-      debug(`session destination unknown: ${probeError.message}`);
-    }
-    if (readState4(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError2(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    noteProject2(dataDir, hostSessionId, project);
-    debug(`session ${engineSessionIdFor4(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
-  }
-  return { id: engineSessionIdFor4(dataDir, hostSessionId), project, lastSeq };
-}
-function authStillValid2(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
-  const detail = readStateDetail4(dataDir, hostSessionId);
-  return detail.ok && authorized2(detail.state, expectedPrivacyGen, expectedConnKey);
-}
-function authorized2(state, expectedPrivacyGen, expectedConnKey) {
-  if (!state.upload) return false;
-  if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
-  if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
-  return true;
-}
-async function addMessages2(client, {
-  hostSessionId,
-  dataDir,
-  messages,
-  signal,
-  debug,
-  expectedPrivacyGen,
-  expectedConnKey,
-  onBatchCommitted,
-  onPersistenceFailure
-}) {
-  const id = engineSessionIdFor4(dataDir, hostSessionId);
-  let committed = 0;
-  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES4) {
-    if (!authStillValid2(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
-      debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
-      break;
-    }
-    const binding = readState4(dataDir, hostSessionId);
-    if (binding.destination === "personal" && !binding.personalConfirmed) {
-      throw new EverosError2(409, "conflict", "personal session destination is unconfirmed");
-    }
-    if ((binding.engineSessionId ?? sessionIdFor4(hostSessionId)) !== id) break;
-    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES4);
-    const batch = messages.slice(start2, end);
-    try {
-      await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
-    } catch (error) {
-      debug?.(`add failed at offset ${start2}: ${error.message}`);
-      break;
-    }
-    committed += batch.length;
-    const wroteSave = mutateState4(dataDir, hostSessionId, (cur) => {
-      if (!authorized2(cur, expectedPrivacyGen, expectedConnKey)) return null;
-      if ((cur.engineSessionId ?? sessionIdFor4(hostSessionId)) !== id) return null;
-      return { ...cur, wrote: true, hasEngineTurns: true };
-    });
-    if (!wroteSave.ok) {
-      debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
-      onPersistenceFailure?.("wrote_flag");
-      break;
-    }
-    if (!wroteSave.written) break;
-    if (typeof onBatchCommitted === "function") {
-      const keepGoing = onBatchCommitted(start2, end);
-      if (keepGoing === false) {
-        debug?.(`add stopped after batch offset=${start2}: batch commit handler requested stop`);
-        break;
-      }
-    }
-  }
-  return committed;
-}
-async function seal2(client, { hostSessionId, dataDir, signal, debug }) {
-  const state = readState4(dataDir, hostSessionId);
-  if (!state.wrote) {
-    debug("nothing written since the last seal; nothing to seal");
-    return false;
-  }
-  const id = engineSessionIdFor4(dataDir, hostSessionId);
-  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
-  mutateState4(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
-  debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
-  return true;
-}
-
-// clients/plugins/pi/hooks/scripts/lib/sync-history.js
-var SYNC_COMMAND2 = COMMAND_PREFIX4 + "sync";
-function pythonJson2(value) {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(pythonJson2).join(", ")}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson2(value[k])}`).join(", ")}}`;
-}
-function ensureMessageId2(message) {
-  if (typeof message?.message_id === "string" && message.message_id) return message;
-  const canonical = pythonJson2({
-    attachments: (message.attachments ?? []).map((a) => ({
-      content_type: a.content_type,
-      data_base64: a.data_base64,
-      name: a.name
-    })),
-    content: message.content ?? "",
-    role: message.role,
-    sender_id: message.sender_id,
-    sender_name: message.sender_name ?? null,
-    timestamp: message.timestamp,
-    tool_call_id: message.tool_call_id ?? null,
-    tool_calls: (message.tool_calls ?? []).map((tc) => ({
-      function: { arguments: tc.function.arguments, name: tc.function.name },
-      id: tc.id,
-      type: tc.type ?? "function"
-    }))
-  });
-  const message_id = "gen_msg_" + createHash9("md5").update(canonical, "utf8").digest("hex");
-  return { ...message, message_id };
-}
-async function syncHistory2(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
-  const connKey = connectionKey4(config);
-  const state = readStateDetail4(config.dataDir, hostSessionId).state;
-  const transcriptPath = input.transcript_path ?? state.transcriptPath;
-  const userId = config.subject ?? "user";
-  const scan = snapshot ?? await scanCompactions4(transcriptPath);
-  const allTagged = scanToTaggedMessages5(scan, {
-    userId,
-    agentId: AGENT_NAME4,
-    prompts: state.prompts,
-    includeCompactions: "all",
-    emptyCompactionSummary: false
-  }).filter((t) => t.message.role !== "user" || parseCommand4(t.message.content) === null);
-  const saveEmptyFloor = async () => {
-    if (messageIds) return;
-    const floor = await transcriptFloor4(transcriptPath);
-    if (!floor) return;
-    mutateState4(
-      config.dataDir,
-      hostSessionId,
-      (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-          return null;
-        }
-        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
-      },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS4 }
-    );
-  };
-  if (!allTagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
-  }
-  if (engineLastSeq === null) {
-    const preOpen = readStateDetail4(config.dataDir, hostSessionId);
-    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
-      return "EverOS: sync stopped before opening session because upload state changed.";
-    }
-    const info = await ensureSessionDetail2(client, {
-      hostSessionId,
-      dataDir: config.dataDir,
-      cwd: input.cwd ?? process.cwd(),
-      memory: config.memory,
-      signal,
-      debug
-    });
-    engineLastSeq = info.lastSeq;
-  }
-  const allowedCompactions = syncCompactionPolicy2(scan, state, {
-    engineLastSeq: engineLastSeq ?? 0,
-    transcriptPath
-  });
-  const selected = messageIds ? new Set(messageIds) : null;
-  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId2(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
-  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
-  await onPrepared?.(tagged.map((t) => t.message));
-  if (!tagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
-  }
-  const prevIntentMatches = Boolean(
-    state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
-  );
-  const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
-  const syncIntent = prevIntentMatches ? state.syncIntent : {
-    engineLastSeqAtStart: engineLastSeq ?? 0,
-    ...scan.fileId ? { fileId: scan.fileId } : {},
-    ...transcriptPath ? { transcriptPath } : {},
-    ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
-    ...hasTrustedFrontier2(state, scan, transcriptPath) ? { frontierBefore: frontierIndex2(scan, state, transcriptPath) } : {}
-  };
-  let walAborted = false;
-  const walSave = mutateState4(
-    config.dataDir,
-    hostSessionId,
-    (cur) => {
-      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-        walAborted = true;
-        return null;
-      }
-      return { ...cur, syncIntent };
-    },
-    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS4 }
-  );
-  if (walAborted) {
-    return "EverOS: sync cancelled because upload state changed before sending messages.";
-  }
-  if (!walSave.ok) {
-    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND2}.`;
-  }
-  let persistenceFailed = false;
-  const onPersistenceFailure = () => {
-    persistenceFailed = true;
-  };
-  const onBatchCommitted = createBatchCommitter2({
-    dataDir: config.dataDir,
-    sessionId: hostSessionId,
-    privacyGen: syncGen,
-    connKey,
-    scan,
-    transcriptPath,
-    tagged,
-    sync: true,
-    freshEngine: engineLastSeq === 0,
-    onPersistenceFailure
-  });
-  const messages = tagged.map((t) => t.message);
-  const committed = await addMessages2(client, {
-    hostSessionId,
-    dataDir: config.dataDir,
-    messages,
-    signal,
-    debug,
-    expectedPrivacyGen: syncGen,
-    expectedConnKey: connKey,
-    onBatchCommitted,
-    onPersistenceFailure
-  });
-  if (persistenceFailed) {
-    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND2}.`;
-  }
-  const fullSync = committed === messages.length;
-  const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
-  if (fullSync) {
-    let abortedBySwitch = false;
-    const finalSave = mutateState4(
-      config.dataDir,
-      hostSessionId,
-      (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-          abortedBySwitch = true;
-          return null;
-        }
-        const next = { ...cur };
-        if (!selected) {
-          delete next.hadOffGap;
-          delete next.pendingCompactions;
-        }
-        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
-        const engineSet = new Set(next.engineCompactions ?? []);
-        const missingPlanned = (next.syncIntent?.plannedCompactions ?? []).filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
-        if (missingPlanned.length === 0) delete next.syncIntent;
-        const endIndex = selected ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1) : scan.lastEntryIndex;
-        const floor = next.privacyFloor;
-        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath && (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
-        if (transcriptPath && endIndex >= 0 && !laterFloor) {
-          next.privacyFloor = {
-            path: transcriptPath,
-            entryIndex: endIndex,
-            privacyGen: syncGen,
-            ...Number.isFinite(scan.ino) ? { ino: scan.ino } : {},
-            ...scan.fileId ? { fileId: scan.fileId } : {}
-          };
-        }
-        if (syncedTurns.length > 0) {
-          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath) ? [.../* @__PURE__ */ new Set([...next.allowedTurns ?? [], ...syncedTurns])] : syncedTurns;
-          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-        }
-        return next;
-      },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS4 }
-    );
-    if (abortedBySwitch) {
-      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
-    }
-    if (!finalSave.ok) {
-      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND2}.`;
-    }
-  } else {
-    const latest = readStateDetail4(config.dataDir, hostSessionId);
-    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
-      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
-    }
-  }
-  if (fullSync) onSynced?.(committed);
-  const after = readStateDetail4(config.dataDir, hostSessionId).state;
-  const project = after.boundProject ?? after.project;
-  const where = project ? `project ${project.name}` : "your personal space";
-  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND2} again to retry the remaining messages.` : "";
-  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
-}
-
-// clients/plugins/pi/hooks/scripts/lib/commands.js
-var typed2 = (name) => `${COMMAND_PREFIX4}${name}`;
-var SAVE_FAILED2 = "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
-async function lockPersonal2(client, hostSessionId, config, signal, expectedGen) {
-  const key = connectionKey4(config);
-  const binding = () => applyConnectionScope4(readState4(config.dataDir, hostSessionId), key).state;
-  const engineId = (state) => state.engineSessionId ?? sessionIdFor4(hostSessionId);
-  const probe = async (id) => {
-    try {
-      const found = await client.getSession(id, signal);
-      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
-      return found;
-    } catch (error) {
-      if (error.status !== 404) throw error;
-      return null;
-    }
-  };
-  const before = binding();
-  let session = await probe(engineId(before));
-  if (!session) {
-    const current = binding();
-    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
-      session = await probe(engineId(current));
-    }
-  }
-  if (session && session.project_id !== null) {
-    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
-    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${typed2("personal")}, or forget this session in the EverOS Console first.`;
-  }
-  const saved = mutateState4(config.dataDir, hostSessionId, (state) => {
-    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
-    const next = {
-      ...applyConnectionScope4(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
-      destination: "personal",
-      project: null,
-      personalConfirmed: session?.project_id === null
-    };
-    delete next.boundProject;
-    delete next.live;
-    delete next.liveShown;
-    return next;
-  });
-  if (!saved.ok) return SAVE_FAILED2;
-  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
-}
-
-// clients/plugins/pi/hooks/scripts/lib/generic-turn.js
 var INJECTED_EVEROS_CONTEXT2 = /<everos_context\b[^>]*>[\s\S]*?<\/everos_context>/gi;
 var INJECTED_EVEROS_BLOCK2 = /(?:<everos_(?:memory|team_rules|live_work|project_overview)\b[^>]*>[\s\S]*?<\/everos_(?:memory|team_rules|live_work|project_overview)>|\[EverOS command result — tell the user verbatim[^\]]*\][\s\S]*?(?=\n\n|$))/gi;
 var INVITE_CODE_RE2 = /evr-inv-[a-z2-7]+/gi;
@@ -8125,7 +5937,7 @@ function convertSegmentRows2(event, { userId, agentId, turnKey, knownToolCalls }
   }
   return rows2;
 }
-function scanToTaggedMessages6(scan, { userId = "user", agentId = AGENT_NAME4, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
+function scanToTaggedMessages5(scan, { userId = "user", agentId = AGENT_NAME4, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const staged = [];
   const knownByTurn = /* @__PURE__ */ new Map();
   const turnFirstIndex = /* @__PURE__ */ new Map();
@@ -8191,7 +6003,7 @@ function scanToTaggedMessages6(scan, { userId = "user", agentId = AGENT_NAME4, i
 }
 function turnToTaggedMessages5(scan, turnId, { userId = "user", agentId = AGENT_NAME4, allowedCompactions = /* @__PURE__ */ new Set(), emptyCompactionSummary = false } = {}) {
   if (!turnId) {
-    return scanToTaggedMessages6(scan, {
+    return scanToTaggedMessages5(scan, {
       userId,
       agentId,
       includeCompactions: allowedCompactions,
@@ -8413,8 +6225,8 @@ async function scanCompactionsIncremental4(sessionKey) {
   const scan = await scanCompactions4(sessionKey);
   return { scan, nextCursor: null };
 }
-function scanToTaggedMessages5(scan, opts = {}) {
-  return preserveUploadTimestamps(scan, scanToTaggedMessages6(scan, { agentId: "pi", ...opts }));
+function scanToTaggedMessages6(scan, opts = {}) {
+  return preserveUploadTimestamps(scan, scanToTaggedMessages5(scan, { agentId: "pi", ...opts }));
 }
 function turnToTaggedMessages6(scan, turnId, opts = {}) {
   return preserveUploadTimestamps(scan, turnToTaggedMessages5(scan, turnId, { agentId: "pi", ...opts }));
@@ -8433,7 +6245,7 @@ async function readConversationBefore4(sessionKey, { allowedTurns, allowedTurnsP
 }
 async function readAllMessages4(sessionKey, { userId = "user", agentId = "pi", includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const scan = await scanCompactions4(sessionKey);
-  return scanToTaggedMessages5(scan, { userId, agentId, includeCompactions, emptyCompactionSummary }).map((r) => r.message);
+  return scanToTaggedMessages6(scan, { userId, agentId, includeCompactions, emptyCompactionSummary }).map((r) => r.message);
 }
 
 // clients/plugins/opencode/hooks/scripts/lib/transcript.js
@@ -8450,7 +6262,7 @@ __export(transcript_exports5, {
   replaceHistoryMessages: () => replaceHistoryMessages,
   scanCompactions: () => scanCompactions5,
   scanCompactionsIncremental: () => scanCompactionsIncremental5,
-  scanToTaggedMessages: () => scanToTaggedMessages7,
+  scanToTaggedMessages: () => scanToTaggedMessages8,
   transcriptFloor: () => transcriptFloor5,
   turnToTaggedMessages: () => turnToTaggedMessages8
 });
@@ -8517,6 +6329,8 @@ var COMMAND5 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]
 var SKILL_LINK5 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 function parseCommand5(prompt) {
   const raw = String(prompt ?? "").trim();
+  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
+  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
   if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
   if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
@@ -8546,7 +6360,7 @@ function parseCommand5(prompt) {
 // clients/plugins/opencode/hooks/scripts/lib/state.js
 import fs9 from "node:fs";
 import path6 from "node:path";
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 
 // clients/plugins/opencode/hooks/scripts/lib/state-data.js
 var LEDGER_KEYS5 = ["tasks", "lines", "states", "constraints", "experiences"];
@@ -8576,6 +6390,7 @@ var CONNECTION_SCOPED_KEYS5 = [
   "recalls",
   "project",
   "boundProject",
+  "initialProject",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -8684,6 +6499,7 @@ function parseConnectionFields5(raw) {
   const committedMessageIds = stringList5(raw?.committedMessageIds, STATE_MAX_COMMITTED_IDS5);
   return {
     destination: destination2,
+    ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -8804,19 +6620,19 @@ function replaceEngineIdentity5(state, id) {
 
 // clients/plugins/opencode/hooks/scripts/lib/state.js
 var EMPTY5 = () => ({ wrote: false, warned: false, recalls: 0, prompts: {}, upload: true, destination: "auto" });
-var SLEEP_BUFFER7 = new Int32Array(new SharedArrayBuffer(4));
+var SLEEP_BUFFER5 = new Int32Array(new SharedArrayBuffer(4));
 var CORRUPT_LOCK_REAP_MS5 = 6e4;
 function sleepSync5(ms) {
-  if (ms > 0) Atomics.wait(SLEEP_BUFFER7, 0, 0, ms);
+  if (ms > 0) Atomics.wait(SLEEP_BUFFER5, 0, 0, ms);
 }
 function connectionKey5(config, subject = config?.subject ?? null) {
   if (!config || !config.url && !config.key) return null;
-  const keyTag = config.key ? createHash10("sha256").update(config.key).digest("hex").slice(0, 12) : null;
+  const keyTag = config.key ? createHash8("sha256").update(config.key).digest("hex").slice(0, 12) : null;
   return JSON.stringify([config.url ?? null, config.profile ?? "default", subject ?? config.subject ?? null, keyTag]);
 }
 function sessionIdFor5(hostSessionId) {
   const raw = String(hostSessionId ?? "").trim();
-  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : `h${createHash10("sha256").update(raw).digest("hex").slice(0, 40)}`;
+  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : `h${createHash8("sha256").update(raw).digest("hex").slice(0, 40)}`;
 }
 function engineSessionIdFor5(dataDir, hostSessionId) {
   return readState5(dataDir, hostSessionId).engineSessionId || sessionIdFor5(hostSessionId);
@@ -9100,13 +6916,26 @@ function syncCompactionPolicy3(scan, state, { engineLastSeq, transcriptPath = nu
 }
 
 // clients/plugins/opencode/hooks/scripts/lib/credentials.js
+var CREDENTIAL_RE5 = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
+var BARE_TEAM_CODE_RE5 = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
+var JOIN_TOOL_TAIL5 = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
 function includesCredential5(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return /(?:^|[^a-z0-9])[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i.test(text);
+  return CREDENTIAL_RE5.test(text) || BARE_TEAM_CODE_RE5.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+}
+function isJoinToolName5(name) {
+  const raw = unwrapString5(name);
+  if (!raw) return false;
+  const mcpServer = /^(?:mcp:)?mcp__(.+?)__.+$/i.exec(raw)?.[1];
+  if (mcpServer && !/everos/i.test(mcpServer)) return false;
+  const prefix = /^([^.:/]+)[.:/][^.:/]+$/.exec(raw)?.[1];
+  if (prefix && !/^(?:everos|mcp)$/i.test(prefix) && !/everos/i.test(prefix)) return false;
+  const tail = raw.split(/__|[.:/]/).at(-1) ?? "";
+  return JOIN_TOOL_TAIL5.test(tail);
 }
 function isSetupMessage5(message) {
   if (includesCredential5(message)) return true;
-  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].includes("everos_join");
+  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].some(isJoinToolName5);
   return [message?.tool_calls, message?.toolCalls, message?.content].some(
     (list) => Array.isArray(list) && list.some(isJoin)
   );
@@ -9198,658 +7027,6 @@ function omitMemoryCleanupTurns5(items, getMessage = (item) => item) {
 
 // clients/plugins/opencode/hooks/scripts/lib/generic-turn.js
 import crypto4 from "node:crypto";
-
-// clients/plugins/opencode/hooks/scripts/lib/config.js
-var import_profile_store5 = __toESM(require_profile_store3(), 1);
-
-// clients/plugins/opencode/hooks/scripts/lib/agent-memory.js
-var AGENT_TYPE_SET5 = new Set(AGENT_MEMORY_TYPES5);
-
-// clients/plugins/opencode/hooks/scripts/lib/everos.js
-var EverosError3 = class extends Error {
-  constructor(status2, code, message, details) {
-    super(message);
-    this.name = "EverosError";
-    this.status = status2;
-    this.code = code;
-    this.details = details ?? null;
-  }
-};
-
-// clients/plugins/opencode/hooks/scripts/lib/connection.js
-var import_profile_store6 = __toESM(require_profile_store3(), 1);
-
-// clients/plugins/opencode/hooks/scripts/lib/sync-history.js
-import { createHash as createHash11 } from "node:crypto";
-
-// clients/plugins/opencode/hooks/scripts/lib/progress.js
-function summarizeBatch3(entries) {
-  let endIndex = -1;
-  const compactionIds = [];
-  const messageIds = [];
-  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
-    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
-    if (compactionId3) compactionIds.push(compactionId3);
-    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
-  }
-  return { endIndex, compactionIds, messageIds };
-}
-function markComplete3(next, scan, turnId) {
-  if (!turnId) return;
-  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
-  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
-}
-function advanceCommittedBatch3(current, batch, {
-  scan,
-  transcriptPath,
-  compactions,
-  resetEngine = false,
-  sync = false,
-  completedTurn
-}) {
-  const { endIndex, compactionIds, messageIds } = batch;
-  const recorded = recordCommittedCompactions3(current, compactionIds, { reset: resetEngine });
-  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
-  const next = { ...applyCompactionReset3(recorded, scan, confirmed).next };
-  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
-  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
-  if (resetEngine || !sameFile) {
-    delete next.lastCommittedTurnId;
-    delete next.committedMessageIds;
-  }
-  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
-    next.lastCommittedEntryIndex = endIndex;
-    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
-    if (scan.fileId) next.committedFileId = scan.fileId;
-  }
-  if (!late && messageIds.length) {
-    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
-    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS5);
-  }
-  if (!late) markComplete3(next, scan, completedTurn);
-  if (next.pendingCompactions?.length) {
-    const known = new Set(next.engineCompactions ?? []);
-    const remaining = next.pendingCompactions.filter(
-      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
-    );
-    if (remaining.length) next.pendingCompactions = remaining;
-    else delete next.pendingCompactions;
-  }
-  return next;
-}
-function stillAuthorized3(cur, privacyGen, connKey) {
-  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
-}
-function createBatchCommitter3({
-  dataDir,
-  sessionId,
-  privacyGen,
-  connKey,
-  scan,
-  transcriptPath,
-  tagged,
-  sync = false,
-  freshEngine = false,
-  onPersistenceFailure,
-  capturedTurn,
-  initialFileId
-}) {
-  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
-  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS5 } : {};
-  return (start2, end) => {
-    const entries = tagged.slice(start2, end);
-    const batch = summarizeBatch3(entries);
-    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
-    const saved = mutateState5(dataDir, sessionId, (cur) => {
-      if (!stillAuthorized3(cur, privacyGen, connKey)) return null;
-      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
-      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch3(cur, batch, {
-        scan,
-        transcriptPath,
-        compactions,
-        sync,
-        completedTurn,
-        resetEngine: freshEngine && start2 === 0
-      });
-      if (capturedTurn && completedTurn) allowContext3(next, capturedTurn, transcriptPath);
-      return next;
-    }, options);
-    if (!saved.ok) onPersistenceFailure?.("batch_progress");
-    return saved.ok && saved.written;
-  };
-}
-function allowContext3(next, turnId, transcriptPath) {
-  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
-  const base = samePath ? next.allowedTurns ?? [] : [];
-  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
-  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-}
-
-// clients/plugins/opencode/hooks/scripts/lib/anchors.js
-import { execFileSync as execFileSync3 } from "node:child_process";
-function defaultGitRunner3(args, cwd) {
-  try {
-    const out = execFileSync3("git", ["-C", cwd, ...args], {
-      encoding: "utf8",
-      // These run before the recall deadline starts, inside the hook's own timeout.
-      timeout: 1e3,
-      stdio: ["ignore", "pipe", "ignore"]
-    });
-    const trimmed = out.trim();
-    return trimmed === "" ? null : trimmed;
-  } catch {
-    return null;
-  }
-}
-function normalizeRemote3(raw) {
-  let s = String(raw ?? "").trim();
-  if (!s) return null;
-  s = s.replace(/\/+$/, "").replace(/\.git$/, "");
-  let host;
-  let rest;
-  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(s);
-  if (scheme) {
-    if (scheme[1].toLowerCase() === "file") return scheme[2] || null;
-    const afterUser = scheme[2].replace(/^[^/@]*@/, "");
-    const slash = afterUser.indexOf("/");
-    host = slash === -1 ? afterUser : afterUser.slice(0, slash);
-    rest = slash === -1 ? "" : afterUser.slice(slash + 1);
-    host = host.replace(/:\d*$/, "");
-  } else {
-    const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.*)$/.exec(s);
-    if (!scp) return s;
-    host = scp[1];
-    rest = scp[2];
-  }
-  rest = rest.replace(/^\/+/, "");
-  if (!host) return null;
-  return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
-}
-function resolveAnchors3(cwd, gitRunner = defaultGitRunner3) {
-  const anchors = [];
-  const remote = normalizeRemote3(gitRunner(["config", "--get", "remote.origin.url"], cwd));
-  if (remote) anchors.push(`git_remote=${remote}`);
-  const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
-  if (where) anchors.push(`path=${where}`);
-  return anchors;
-}
-
-// clients/plugins/opencode/hooks/scripts/lib/consolidate.js
-var LEAF_TYPE_SET3 = new Set(AGENT_LEAF_TYPES5);
-var SLEEP_BUFFER8 = new Int32Array(new SharedArrayBuffer(4));
-
-// clients/plugins/opencode/hooks/scripts/lib/session.js
-function wantedWriteMode3(memory) {
-  return memory === "agent_memory" ? "work" : void 0;
-}
-async function openOrVerifyMode3(client, body, signal, debug) {
-  try {
-    return await client.openSession(body, signal);
-  } catch (error) {
-    if (error.status !== 409 || !body.mode) throw error;
-    const { mode: _omitted, ...withoutMode } = body;
-    debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
-    try {
-      return await client.openSession(withoutMode, signal);
-    } catch (verifyError) {
-      verifyError.modeReverifyFailed = true;
-      throw verifyError;
-    }
-  }
-}
-async function openWithAnchors3(client, id, anchors, mode, signal, debug) {
-  const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
-  for (const [i, attempt] of tries.entries()) {
-    try {
-      const body = { id, agent: { name: AGENT_NAME5 }, anchors: attempt, ...mode ? { mode } : {} };
-      return await openOrVerifyMode3(client, body, signal, debug);
-    } catch (error) {
-      if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
-      debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
-    }
-  }
-  return null;
-}
-function noteProject3(dataDir, hostSessionId, projectId, mode) {
-  const saved = mutateState5(dataDir, hostSessionId, (state) => {
-    const known = state.boundProject ?? state.project;
-    return {
-      ...state,
-      project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
-      personalConfirmed: state.destination === "personal" && projectId === null,
-      ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
-    };
-  });
-  if (!saved.ok) throw new Error("could not persist the session destination");
-}
-async function openSession3(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey }) {
-  const mode = wantedWriteMode3(memory);
-  const base = sessionIdFor5(hostSessionId);
-  const currentBinding = () => applyConnectionScope5(readState5(dataDir, hostSessionId), bindingKey).state;
-  const binding = currentBinding();
-  let id = binding.engineSessionId ?? base;
-  const { boundProject, destination: destination2 } = binding;
-  const personal = destination2 === "personal";
-  if (personal && projectId) throw new EverosError3(409, "conflict", "personal mode cannot open a project session");
-  const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
-  if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
-  const saveIdentity = (confirmedPersonal = false) => {
-    if (bindingKey) return;
-    const current = readState5(dataDir, hostSessionId);
-    const needId = id !== base && current.engineSessionId !== id;
-    const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
-    if (!needId && !needConfirm) return;
-    if (!mutateState5(dataDir, hostSessionId, (cur) => ({
-      ...needId ? replaceEngineIdentity5(cur, id) : cur,
-      ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
-    })).ok) {
-      throw new Error("could not persist the replacement session identity");
-    }
-  };
-  const requirePersonal = (session) => {
-    if (session?.project_id !== null) {
-      throw new EverosError3(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    return session;
-  };
-  const checkLatest = (session) => {
-    const latest = currentBinding();
-    if (personal || latest.destination === "personal") return requirePersonal(session);
-    if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
-      throw new EverosError3(409, "conflict", "session destination changed while opening; refusing to write to a different project");
-    }
-    return session;
-  };
-  const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
-  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId5(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
-  for (let probes = 0; ; probes += 1) {
-    try {
-      const session = project ? await openOrVerifyMode3(client, { id, agent: { name: AGENT_NAME5 }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors3(client, id, personal ? [] : resolveAnchors3(cwd), mode, signal, debug);
-      checkLatest(session);
-      saveIdentity(session?.project_id === null);
-      return session;
-    } catch (error) {
-      const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
-      if (error.status === 409 && nowPersonal) {
-        const existing = requirePersonal(await client.getSession(id, signal));
-        saveIdentity(true);
-        return existing;
-      }
-      if (error.status === 409) saveIdentity();
-      if (error.status !== 410 || probes === 16) throw error;
-      id = nextEngineSessionId5(base, attempt++);
-    }
-  }
-}
-async function ensureSessionDetail3(client, { hostSessionId, dataDir, cwd, memory, signal, debug }) {
-  let project;
-  let lastSeq = 1;
-  try {
-    const session = await openSession3(client, { hostSessionId, dataDir, cwd, memory, signal, debug });
-    project = session?.project_id;
-    lastSeq = session?.last_seq ?? 0;
-    if (readState5(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError3(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    noteProject3(dataDir, hostSessionId, project, session?.mode);
-    debug(`session ${session.id}: project ${project ?? "none"}`);
-  } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState5(dataDir, hostSessionId).destination !== "auto") throw error;
-    try {
-      const existing = await client.getSession(engineSessionIdFor5(dataDir, hostSessionId), signal);
-      project = existing.project_id;
-      lastSeq = existing.last_seq ?? 1;
-    } catch (probeError) {
-      debug(`session destination unknown: ${probeError.message}`);
-    }
-    if (readState5(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError3(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    noteProject3(dataDir, hostSessionId, project);
-    debug(`session ${engineSessionIdFor5(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
-  }
-  return { id: engineSessionIdFor5(dataDir, hostSessionId), project, lastSeq };
-}
-function authStillValid3(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
-  const detail = readStateDetail5(dataDir, hostSessionId);
-  return detail.ok && authorized3(detail.state, expectedPrivacyGen, expectedConnKey);
-}
-function authorized3(state, expectedPrivacyGen, expectedConnKey) {
-  if (!state.upload) return false;
-  if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
-  if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
-  return true;
-}
-async function addMessages3(client, {
-  hostSessionId,
-  dataDir,
-  messages,
-  signal,
-  debug,
-  expectedPrivacyGen,
-  expectedConnKey,
-  onBatchCommitted,
-  onPersistenceFailure
-}) {
-  const id = engineSessionIdFor5(dataDir, hostSessionId);
-  let committed = 0;
-  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES5) {
-    if (!authStillValid3(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
-      debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
-      break;
-    }
-    const binding = readState5(dataDir, hostSessionId);
-    if (binding.destination === "personal" && !binding.personalConfirmed) {
-      throw new EverosError3(409, "conflict", "personal session destination is unconfirmed");
-    }
-    if ((binding.engineSessionId ?? sessionIdFor5(hostSessionId)) !== id) break;
-    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES5);
-    const batch = messages.slice(start2, end);
-    try {
-      await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
-    } catch (error) {
-      debug?.(`add failed at offset ${start2}: ${error.message}`);
-      break;
-    }
-    committed += batch.length;
-    const wroteSave = mutateState5(dataDir, hostSessionId, (cur) => {
-      if (!authorized3(cur, expectedPrivacyGen, expectedConnKey)) return null;
-      if ((cur.engineSessionId ?? sessionIdFor5(hostSessionId)) !== id) return null;
-      return { ...cur, wrote: true, hasEngineTurns: true };
-    });
-    if (!wroteSave.ok) {
-      debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
-      onPersistenceFailure?.("wrote_flag");
-      break;
-    }
-    if (!wroteSave.written) break;
-    if (typeof onBatchCommitted === "function") {
-      const keepGoing = onBatchCommitted(start2, end);
-      if (keepGoing === false) {
-        debug?.(`add stopped after batch offset=${start2}: batch commit handler requested stop`);
-        break;
-      }
-    }
-  }
-  return committed;
-}
-async function seal3(client, { hostSessionId, dataDir, signal, debug }) {
-  const state = readState5(dataDir, hostSessionId);
-  if (!state.wrote) {
-    debug("nothing written since the last seal; nothing to seal");
-    return false;
-  }
-  const id = engineSessionIdFor5(dataDir, hostSessionId);
-  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
-  mutateState5(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
-  debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
-  return true;
-}
-
-// clients/plugins/opencode/hooks/scripts/lib/sync-history.js
-var SYNC_COMMAND3 = COMMAND_PREFIX5 + "sync";
-function pythonJson3(value) {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(pythonJson3).join(", ")}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson3(value[k])}`).join(", ")}}`;
-}
-function ensureMessageId3(message) {
-  if (typeof message?.message_id === "string" && message.message_id) return message;
-  const canonical = pythonJson3({
-    attachments: (message.attachments ?? []).map((a) => ({
-      content_type: a.content_type,
-      data_base64: a.data_base64,
-      name: a.name
-    })),
-    content: message.content ?? "",
-    role: message.role,
-    sender_id: message.sender_id,
-    sender_name: message.sender_name ?? null,
-    timestamp: message.timestamp,
-    tool_call_id: message.tool_call_id ?? null,
-    tool_calls: (message.tool_calls ?? []).map((tc) => ({
-      function: { arguments: tc.function.arguments, name: tc.function.name },
-      id: tc.id,
-      type: tc.type ?? "function"
-    }))
-  });
-  const message_id = "gen_msg_" + createHash11("md5").update(canonical, "utf8").digest("hex");
-  return { ...message, message_id };
-}
-async function syncHistory3(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
-  const connKey = connectionKey5(config);
-  const state = readStateDetail5(config.dataDir, hostSessionId).state;
-  const transcriptPath = input.transcript_path ?? state.transcriptPath;
-  const userId = config.subject ?? "user";
-  const scan = snapshot ?? await scanCompactions5(transcriptPath);
-  const allTagged = scanToTaggedMessages7(scan, {
-    userId,
-    agentId: AGENT_NAME5,
-    prompts: state.prompts,
-    includeCompactions: "all",
-    emptyCompactionSummary: false
-  }).filter((t) => t.message.role !== "user" || parseCommand5(t.message.content) === null);
-  const saveEmptyFloor = async () => {
-    if (messageIds) return;
-    const floor = await transcriptFloor5(transcriptPath);
-    if (!floor) return;
-    mutateState5(
-      config.dataDir,
-      hostSessionId,
-      (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-          return null;
-        }
-        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
-      },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS5 }
-    );
-  };
-  if (!allTagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
-  }
-  if (engineLastSeq === null) {
-    const preOpen = readStateDetail5(config.dataDir, hostSessionId);
-    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
-      return "EverOS: sync stopped before opening session because upload state changed.";
-    }
-    const info = await ensureSessionDetail3(client, {
-      hostSessionId,
-      dataDir: config.dataDir,
-      cwd: input.cwd ?? process.cwd(),
-      memory: config.memory,
-      signal,
-      debug
-    });
-    engineLastSeq = info.lastSeq;
-  }
-  const allowedCompactions = syncCompactionPolicy3(scan, state, {
-    engineLastSeq: engineLastSeq ?? 0,
-    transcriptPath
-  });
-  const selected = messageIds ? new Set(messageIds) : null;
-  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId3(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
-  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
-  await onPrepared?.(tagged.map((t) => t.message));
-  if (!tagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
-  }
-  const prevIntentMatches = Boolean(
-    state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
-  );
-  const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
-  const syncIntent = prevIntentMatches ? state.syncIntent : {
-    engineLastSeqAtStart: engineLastSeq ?? 0,
-    ...scan.fileId ? { fileId: scan.fileId } : {},
-    ...transcriptPath ? { transcriptPath } : {},
-    ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
-    ...hasTrustedFrontier3(state, scan, transcriptPath) ? { frontierBefore: frontierIndex3(scan, state, transcriptPath) } : {}
-  };
-  let walAborted = false;
-  const walSave = mutateState5(
-    config.dataDir,
-    hostSessionId,
-    (cur) => {
-      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-        walAborted = true;
-        return null;
-      }
-      return { ...cur, syncIntent };
-    },
-    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS5 }
-  );
-  if (walAborted) {
-    return "EverOS: sync cancelled because upload state changed before sending messages.";
-  }
-  if (!walSave.ok) {
-    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND3}.`;
-  }
-  let persistenceFailed = false;
-  const onPersistenceFailure = () => {
-    persistenceFailed = true;
-  };
-  const onBatchCommitted = createBatchCommitter3({
-    dataDir: config.dataDir,
-    sessionId: hostSessionId,
-    privacyGen: syncGen,
-    connKey,
-    scan,
-    transcriptPath,
-    tagged,
-    sync: true,
-    freshEngine: engineLastSeq === 0,
-    onPersistenceFailure
-  });
-  const messages = tagged.map((t) => t.message);
-  const committed = await addMessages3(client, {
-    hostSessionId,
-    dataDir: config.dataDir,
-    messages,
-    signal,
-    debug,
-    expectedPrivacyGen: syncGen,
-    expectedConnKey: connKey,
-    onBatchCommitted,
-    onPersistenceFailure
-  });
-  if (persistenceFailed) {
-    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND3}.`;
-  }
-  const fullSync = committed === messages.length;
-  const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
-  if (fullSync) {
-    let abortedBySwitch = false;
-    const finalSave = mutateState5(
-      config.dataDir,
-      hostSessionId,
-      (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-          abortedBySwitch = true;
-          return null;
-        }
-        const next = { ...cur };
-        if (!selected) {
-          delete next.hadOffGap;
-          delete next.pendingCompactions;
-        }
-        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
-        const engineSet = new Set(next.engineCompactions ?? []);
-        const missingPlanned = (next.syncIntent?.plannedCompactions ?? []).filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
-        if (missingPlanned.length === 0) delete next.syncIntent;
-        const endIndex = selected ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1) : scan.lastEntryIndex;
-        const floor = next.privacyFloor;
-        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath && (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
-        if (transcriptPath && endIndex >= 0 && !laterFloor) {
-          next.privacyFloor = {
-            path: transcriptPath,
-            entryIndex: endIndex,
-            privacyGen: syncGen,
-            ...Number.isFinite(scan.ino) ? { ino: scan.ino } : {},
-            ...scan.fileId ? { fileId: scan.fileId } : {}
-          };
-        }
-        if (syncedTurns.length > 0) {
-          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath) ? [.../* @__PURE__ */ new Set([...next.allowedTurns ?? [], ...syncedTurns])] : syncedTurns;
-          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-        }
-        return next;
-      },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS5 }
-    );
-    if (abortedBySwitch) {
-      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
-    }
-    if (!finalSave.ok) {
-      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND3}.`;
-    }
-  } else {
-    const latest = readStateDetail5(config.dataDir, hostSessionId);
-    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
-      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
-    }
-  }
-  if (fullSync) onSynced?.(committed);
-  const after = readStateDetail5(config.dataDir, hostSessionId).state;
-  const project = after.boundProject ?? after.project;
-  const where = project ? `project ${project.name}` : "your personal space";
-  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND3} again to retry the remaining messages.` : "";
-  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
-}
-
-// clients/plugins/opencode/hooks/scripts/lib/commands.js
-var typed3 = (name) => `${COMMAND_PREFIX5}${name}`;
-var SAVE_FAILED3 = "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
-async function lockPersonal3(client, hostSessionId, config, signal, expectedGen) {
-  const key = connectionKey5(config);
-  const binding = () => applyConnectionScope5(readState5(config.dataDir, hostSessionId), key).state;
-  const engineId = (state) => state.engineSessionId ?? sessionIdFor5(hostSessionId);
-  const probe = async (id) => {
-    try {
-      const found = await client.getSession(id, signal);
-      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
-      return found;
-    } catch (error) {
-      if (error.status !== 404) throw error;
-      return null;
-    }
-  };
-  const before = binding();
-  let session = await probe(engineId(before));
-  if (!session) {
-    const current = binding();
-    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
-      session = await probe(engineId(current));
-    }
-  }
-  if (session && session.project_id !== null) {
-    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
-    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${typed3("personal")}, or forget this session in the EverOS Console first.`;
-  }
-  const saved = mutateState5(config.dataDir, hostSessionId, (state) => {
-    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
-    const next = {
-      ...applyConnectionScope5(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
-      destination: "personal",
-      project: null,
-      personalConfirmed: session?.project_id === null
-    };
-    delete next.boundProject;
-    delete next.live;
-    delete next.liveShown;
-    return next;
-  });
-  if (!saved.ok) return SAVE_FAILED3;
-  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
-}
-
-// clients/plugins/opencode/hooks/scripts/lib/generic-turn.js
 var INJECTED_EVEROS_CONTEXT3 = /<everos_context\b[^>]*>[\s\S]*?<\/everos_context>/gi;
 var INJECTED_EVEROS_BLOCK3 = /(?:<everos_(?:memory|team_rules|live_work|project_overview)\b[^>]*>[\s\S]*?<\/everos_(?:memory|team_rules|live_work|project_overview)>|\[EverOS command result — tell the user verbatim[^\]]*\][\s\S]*?(?=\n\n|$))/gi;
 var INVITE_CODE_RE3 = /evr-inv-[a-z2-7]+/gi;
@@ -10227,7 +7404,7 @@ function convertSegmentRows3(event, { userId, agentId, turnKey, knownToolCalls }
   }
   return rows2;
 }
-function scanToTaggedMessages8(scan, { userId = "user", agentId = AGENT_NAME5, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
+function scanToTaggedMessages7(scan, { userId = "user", agentId = AGENT_NAME5, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const staged = [];
   const knownByTurn = /* @__PURE__ */ new Map();
   const turnFirstIndex = /* @__PURE__ */ new Map();
@@ -10293,7 +7470,7 @@ function scanToTaggedMessages8(scan, { userId = "user", agentId = AGENT_NAME5, i
 }
 function turnToTaggedMessages7(scan, turnId, { userId = "user", agentId = AGENT_NAME5, allowedCompactions = /* @__PURE__ */ new Set(), emptyCompactionSummary = false } = {}) {
   if (!turnId) {
-    return scanToTaggedMessages8(scan, {
+    return scanToTaggedMessages7(scan, {
       userId,
       agentId,
       includeCompactions: allowedCompactions,
@@ -10475,8 +7652,8 @@ async function scanCompactionsIncremental5(sessionKey) {
   const scan = await scanCompactions5(sessionKey);
   return { scan, nextCursor: null };
 }
-function scanToTaggedMessages7(scan, opts = {}) {
-  return scanToTaggedMessages8(scan, { agentId: "opencode", ...opts });
+function scanToTaggedMessages8(scan, opts = {}) {
+  return scanToTaggedMessages7(scan, { agentId: "opencode", ...opts });
 }
 function turnToTaggedMessages8(scan, turnId, opts = {}) {
   return turnToTaggedMessages7(scan, turnId, { agentId: "opencode", ...opts });
@@ -10492,7 +7669,7 @@ async function readConversationBefore5(sessionKey, { allowedTurns, allowedTurnsP
 }
 async function readAllMessages5(sessionKey, { userId = "user", agentId = "opencode", includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const scan = await scanCompactions5(sessionKey);
-  return scanToTaggedMessages7(scan, { userId, agentId, includeCompactions, emptyCompactionSummary }).map((r) => r.message);
+  return scanToTaggedMessages8(scan, { userId, agentId, includeCompactions, emptyCompactionSummary }).map((r) => r.message);
 }
 
 // clients/plugins/dsh/hooks/scripts/lib/transcript.js
@@ -10507,7 +7684,7 @@ __export(transcript_exports6, {
   recordCompaction: () => recordCompaction3,
   scanCompactions: () => scanCompactions6,
   scanCompactionsIncremental: () => scanCompactionsIncremental6,
-  scanToTaggedMessages: () => scanToTaggedMessages9,
+  scanToTaggedMessages: () => scanToTaggedMessages10,
   sessionEventsToHistory: () => sessionEventsToHistory,
   setSessionHistoryReader: () => setSessionHistoryReader,
   transcriptFloor: () => transcriptFloor6,
@@ -10576,6 +7753,8 @@ var COMMAND6 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]
 var SKILL_LINK6 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 function parseCommand6(prompt) {
   const raw = String(prompt ?? "").trim();
+  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
+  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
   if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
   if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
@@ -10605,7 +7784,7 @@ function parseCommand6(prompt) {
 // clients/plugins/dsh/hooks/scripts/lib/state.js
 import fs10 from "node:fs";
 import path7 from "node:path";
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 
 // clients/plugins/dsh/hooks/scripts/lib/state-data.js
 var LEDGER_KEYS6 = ["tasks", "lines", "states", "constraints", "experiences"];
@@ -10635,6 +7814,7 @@ var CONNECTION_SCOPED_KEYS6 = [
   "recalls",
   "project",
   "boundProject",
+  "initialProject",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -10743,6 +7923,7 @@ function parseConnectionFields6(raw) {
   const committedMessageIds = stringList6(raw?.committedMessageIds, STATE_MAX_COMMITTED_IDS6);
   return {
     destination: destination2,
+    ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -10863,19 +8044,19 @@ function replaceEngineIdentity6(state, id) {
 
 // clients/plugins/dsh/hooks/scripts/lib/state.js
 var EMPTY6 = () => ({ wrote: false, warned: false, recalls: 0, prompts: {}, upload: true, destination: "auto" });
-var SLEEP_BUFFER9 = new Int32Array(new SharedArrayBuffer(4));
+var SLEEP_BUFFER6 = new Int32Array(new SharedArrayBuffer(4));
 var CORRUPT_LOCK_REAP_MS6 = 6e4;
 function sleepSync6(ms) {
-  if (ms > 0) Atomics.wait(SLEEP_BUFFER9, 0, 0, ms);
+  if (ms > 0) Atomics.wait(SLEEP_BUFFER6, 0, 0, ms);
 }
 function connectionKey6(config, subject = config?.subject ?? null) {
   if (!config || !config.url && !config.key) return null;
-  const keyTag = config.key ? createHash12("sha256").update(config.key).digest("hex").slice(0, 12) : null;
+  const keyTag = config.key ? createHash9("sha256").update(config.key).digest("hex").slice(0, 12) : null;
   return JSON.stringify([config.url ?? null, config.profile ?? "default", subject ?? config.subject ?? null, keyTag]);
 }
 function sessionIdFor6(hostSessionId) {
   const raw = String(hostSessionId ?? "").trim();
-  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : `h${createHash12("sha256").update(raw).digest("hex").slice(0, 40)}`;
+  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : `h${createHash9("sha256").update(raw).digest("hex").slice(0, 40)}`;
 }
 function engineSessionIdFor6(dataDir, hostSessionId) {
   return readState6(dataDir, hostSessionId).engineSessionId || sessionIdFor6(hostSessionId);
@@ -11159,13 +8340,26 @@ function syncCompactionPolicy4(scan, state, { engineLastSeq, transcriptPath = nu
 }
 
 // clients/plugins/dsh/hooks/scripts/lib/credentials.js
+var CREDENTIAL_RE6 = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
+var BARE_TEAM_CODE_RE6 = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
+var JOIN_TOOL_TAIL6 = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
 function includesCredential6(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return /(?:^|[^a-z0-9])[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i.test(text);
+  return CREDENTIAL_RE6.test(text) || BARE_TEAM_CODE_RE6.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+}
+function isJoinToolName6(name) {
+  const raw = unwrapString6(name);
+  if (!raw) return false;
+  const mcpServer = /^(?:mcp:)?mcp__(.+?)__.+$/i.exec(raw)?.[1];
+  if (mcpServer && !/everos/i.test(mcpServer)) return false;
+  const prefix = /^([^.:/]+)[.:/][^.:/]+$/.exec(raw)?.[1];
+  if (prefix && !/^(?:everos|mcp)$/i.test(prefix) && !/everos/i.test(prefix)) return false;
+  const tail = raw.split(/__|[.:/]/).at(-1) ?? "";
+  return JOIN_TOOL_TAIL6.test(tail);
 }
 function isSetupMessage6(message) {
   if (includesCredential6(message)) return true;
-  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].includes("everos_join");
+  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].some(isJoinToolName6);
   return [message?.tool_calls, message?.toolCalls, message?.content].some(
     (list) => Array.isArray(list) && list.some(isJoin)
   );
@@ -11257,658 +8451,6 @@ function omitMemoryCleanupTurns6(items, getMessage = (item) => item) {
 
 // clients/plugins/dsh/hooks/scripts/lib/generic-turn.js
 import crypto5 from "node:crypto";
-
-// clients/plugins/dsh/hooks/scripts/lib/config.js
-var import_profile_store7 = __toESM(require_profile_store4(), 1);
-
-// clients/plugins/dsh/hooks/scripts/lib/agent-memory.js
-var AGENT_TYPE_SET6 = new Set(AGENT_MEMORY_TYPES6);
-
-// clients/plugins/dsh/hooks/scripts/lib/everos.js
-var EverosError4 = class extends Error {
-  constructor(status2, code, message, details) {
-    super(message);
-    this.name = "EverosError";
-    this.status = status2;
-    this.code = code;
-    this.details = details ?? null;
-  }
-};
-
-// clients/plugins/dsh/hooks/scripts/lib/connection.js
-var import_profile_store8 = __toESM(require_profile_store4(), 1);
-
-// clients/plugins/dsh/hooks/scripts/lib/sync-history.js
-import { createHash as createHash13 } from "node:crypto";
-
-// clients/plugins/dsh/hooks/scripts/lib/progress.js
-function summarizeBatch4(entries) {
-  let endIndex = -1;
-  const compactionIds = [];
-  const messageIds = [];
-  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
-    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
-    if (compactionId3) compactionIds.push(compactionId3);
-    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
-  }
-  return { endIndex, compactionIds, messageIds };
-}
-function markComplete4(next, scan, turnId) {
-  if (!turnId) return;
-  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
-  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
-}
-function advanceCommittedBatch4(current, batch, {
-  scan,
-  transcriptPath,
-  compactions,
-  resetEngine = false,
-  sync = false,
-  completedTurn
-}) {
-  const { endIndex, compactionIds, messageIds } = batch;
-  const recorded = recordCommittedCompactions4(current, compactionIds, { reset: resetEngine });
-  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
-  const next = { ...applyCompactionReset4(recorded, scan, confirmed).next };
-  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
-  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
-  if (resetEngine || !sameFile) {
-    delete next.lastCommittedTurnId;
-    delete next.committedMessageIds;
-  }
-  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
-    next.lastCommittedEntryIndex = endIndex;
-    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
-    if (scan.fileId) next.committedFileId = scan.fileId;
-  }
-  if (!late && messageIds.length) {
-    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
-    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS6);
-  }
-  if (!late) markComplete4(next, scan, completedTurn);
-  if (next.pendingCompactions?.length) {
-    const known = new Set(next.engineCompactions ?? []);
-    const remaining = next.pendingCompactions.filter(
-      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
-    );
-    if (remaining.length) next.pendingCompactions = remaining;
-    else delete next.pendingCompactions;
-  }
-  return next;
-}
-function stillAuthorized4(cur, privacyGen, connKey) {
-  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
-}
-function createBatchCommitter4({
-  dataDir,
-  sessionId,
-  privacyGen,
-  connKey,
-  scan,
-  transcriptPath,
-  tagged,
-  sync = false,
-  freshEngine = false,
-  onPersistenceFailure,
-  capturedTurn,
-  initialFileId
-}) {
-  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
-  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS6 } : {};
-  return (start2, end) => {
-    const entries = tagged.slice(start2, end);
-    const batch = summarizeBatch4(entries);
-    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
-    const saved = mutateState6(dataDir, sessionId, (cur) => {
-      if (!stillAuthorized4(cur, privacyGen, connKey)) return null;
-      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
-      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch4(cur, batch, {
-        scan,
-        transcriptPath,
-        compactions,
-        sync,
-        completedTurn,
-        resetEngine: freshEngine && start2 === 0
-      });
-      if (capturedTurn && completedTurn) allowContext4(next, capturedTurn, transcriptPath);
-      return next;
-    }, options);
-    if (!saved.ok) onPersistenceFailure?.("batch_progress");
-    return saved.ok && saved.written;
-  };
-}
-function allowContext4(next, turnId, transcriptPath) {
-  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
-  const base = samePath ? next.allowedTurns ?? [] : [];
-  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
-  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-}
-
-// clients/plugins/dsh/hooks/scripts/lib/anchors.js
-import { execFileSync as execFileSync4 } from "node:child_process";
-function defaultGitRunner4(args, cwd) {
-  try {
-    const out = execFileSync4("git", ["-C", cwd, ...args], {
-      encoding: "utf8",
-      // These run before the recall deadline starts, inside the hook's own timeout.
-      timeout: 1e3,
-      stdio: ["ignore", "pipe", "ignore"]
-    });
-    const trimmed = out.trim();
-    return trimmed === "" ? null : trimmed;
-  } catch {
-    return null;
-  }
-}
-function normalizeRemote4(raw) {
-  let s = String(raw ?? "").trim();
-  if (!s) return null;
-  s = s.replace(/\/+$/, "").replace(/\.git$/, "");
-  let host;
-  let rest;
-  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(s);
-  if (scheme) {
-    if (scheme[1].toLowerCase() === "file") return scheme[2] || null;
-    const afterUser = scheme[2].replace(/^[^/@]*@/, "");
-    const slash = afterUser.indexOf("/");
-    host = slash === -1 ? afterUser : afterUser.slice(0, slash);
-    rest = slash === -1 ? "" : afterUser.slice(slash + 1);
-    host = host.replace(/:\d*$/, "");
-  } else {
-    const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.*)$/.exec(s);
-    if (!scp) return s;
-    host = scp[1];
-    rest = scp[2];
-  }
-  rest = rest.replace(/^\/+/, "");
-  if (!host) return null;
-  return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
-}
-function resolveAnchors4(cwd, gitRunner = defaultGitRunner4) {
-  const anchors = [];
-  const remote = normalizeRemote4(gitRunner(["config", "--get", "remote.origin.url"], cwd));
-  if (remote) anchors.push(`git_remote=${remote}`);
-  const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
-  if (where) anchors.push(`path=${where}`);
-  return anchors;
-}
-
-// clients/plugins/dsh/hooks/scripts/lib/consolidate.js
-var LEAF_TYPE_SET4 = new Set(AGENT_LEAF_TYPES6);
-var SLEEP_BUFFER10 = new Int32Array(new SharedArrayBuffer(4));
-
-// clients/plugins/dsh/hooks/scripts/lib/session.js
-function wantedWriteMode4(memory) {
-  return memory === "agent_memory" ? "work" : void 0;
-}
-async function openOrVerifyMode4(client, body, signal, debug) {
-  try {
-    return await client.openSession(body, signal);
-  } catch (error) {
-    if (error.status !== 409 || !body.mode) throw error;
-    const { mode: _omitted, ...withoutMode } = body;
-    debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
-    try {
-      return await client.openSession(withoutMode, signal);
-    } catch (verifyError) {
-      verifyError.modeReverifyFailed = true;
-      throw verifyError;
-    }
-  }
-}
-async function openWithAnchors4(client, id, anchors, mode, signal, debug) {
-  const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
-  for (const [i, attempt] of tries.entries()) {
-    try {
-      const body = { id, agent: { name: AGENT_NAME6 }, anchors: attempt, ...mode ? { mode } : {} };
-      return await openOrVerifyMode4(client, body, signal, debug);
-    } catch (error) {
-      if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
-      debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
-    }
-  }
-  return null;
-}
-function noteProject4(dataDir, hostSessionId, projectId, mode) {
-  const saved = mutateState6(dataDir, hostSessionId, (state) => {
-    const known = state.boundProject ?? state.project;
-    return {
-      ...state,
-      project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
-      personalConfirmed: state.destination === "personal" && projectId === null,
-      ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
-    };
-  });
-  if (!saved.ok) throw new Error("could not persist the session destination");
-}
-async function openSession4(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey }) {
-  const mode = wantedWriteMode4(memory);
-  const base = sessionIdFor6(hostSessionId);
-  const currentBinding = () => applyConnectionScope6(readState6(dataDir, hostSessionId), bindingKey).state;
-  const binding = currentBinding();
-  let id = binding.engineSessionId ?? base;
-  const { boundProject, destination: destination2 } = binding;
-  const personal = destination2 === "personal";
-  if (personal && projectId) throw new EverosError4(409, "conflict", "personal mode cannot open a project session");
-  const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
-  if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
-  const saveIdentity = (confirmedPersonal = false) => {
-    if (bindingKey) return;
-    const current = readState6(dataDir, hostSessionId);
-    const needId = id !== base && current.engineSessionId !== id;
-    const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
-    if (!needId && !needConfirm) return;
-    if (!mutateState6(dataDir, hostSessionId, (cur) => ({
-      ...needId ? replaceEngineIdentity6(cur, id) : cur,
-      ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
-    })).ok) {
-      throw new Error("could not persist the replacement session identity");
-    }
-  };
-  const requirePersonal = (session) => {
-    if (session?.project_id !== null) {
-      throw new EverosError4(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    return session;
-  };
-  const checkLatest = (session) => {
-    const latest = currentBinding();
-    if (personal || latest.destination === "personal") return requirePersonal(session);
-    if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
-      throw new EverosError4(409, "conflict", "session destination changed while opening; refusing to write to a different project");
-    }
-    return session;
-  };
-  const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
-  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId6(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
-  for (let probes = 0; ; probes += 1) {
-    try {
-      const session = project ? await openOrVerifyMode4(client, { id, agent: { name: AGENT_NAME6 }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors4(client, id, personal ? [] : resolveAnchors4(cwd), mode, signal, debug);
-      checkLatest(session);
-      saveIdentity(session?.project_id === null);
-      return session;
-    } catch (error) {
-      const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
-      if (error.status === 409 && nowPersonal) {
-        const existing = requirePersonal(await client.getSession(id, signal));
-        saveIdentity(true);
-        return existing;
-      }
-      if (error.status === 409) saveIdentity();
-      if (error.status !== 410 || probes === 16) throw error;
-      id = nextEngineSessionId6(base, attempt++);
-    }
-  }
-}
-async function ensureSessionDetail4(client, { hostSessionId, dataDir, cwd, memory, signal, debug }) {
-  let project;
-  let lastSeq = 1;
-  try {
-    const session = await openSession4(client, { hostSessionId, dataDir, cwd, memory, signal, debug });
-    project = session?.project_id;
-    lastSeq = session?.last_seq ?? 0;
-    if (readState6(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError4(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    noteProject4(dataDir, hostSessionId, project, session?.mode);
-    debug(`session ${session.id}: project ${project ?? "none"}`);
-  } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState6(dataDir, hostSessionId).destination !== "auto") throw error;
-    try {
-      const existing = await client.getSession(engineSessionIdFor6(dataDir, hostSessionId), signal);
-      project = existing.project_id;
-      lastSeq = existing.last_seq ?? 1;
-    } catch (probeError) {
-      debug(`session destination unknown: ${probeError.message}`);
-    }
-    if (readState6(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError4(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    noteProject4(dataDir, hostSessionId, project);
-    debug(`session ${engineSessionIdFor6(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
-  }
-  return { id: engineSessionIdFor6(dataDir, hostSessionId), project, lastSeq };
-}
-function authStillValid4(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
-  const detail = readStateDetail6(dataDir, hostSessionId);
-  return detail.ok && authorized4(detail.state, expectedPrivacyGen, expectedConnKey);
-}
-function authorized4(state, expectedPrivacyGen, expectedConnKey) {
-  if (!state.upload) return false;
-  if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
-  if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
-  return true;
-}
-async function addMessages4(client, {
-  hostSessionId,
-  dataDir,
-  messages,
-  signal,
-  debug,
-  expectedPrivacyGen,
-  expectedConnKey,
-  onBatchCommitted,
-  onPersistenceFailure
-}) {
-  const id = engineSessionIdFor6(dataDir, hostSessionId);
-  let committed = 0;
-  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES6) {
-    if (!authStillValid4(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
-      debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
-      break;
-    }
-    const binding = readState6(dataDir, hostSessionId);
-    if (binding.destination === "personal" && !binding.personalConfirmed) {
-      throw new EverosError4(409, "conflict", "personal session destination is unconfirmed");
-    }
-    if ((binding.engineSessionId ?? sessionIdFor6(hostSessionId)) !== id) break;
-    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES6);
-    const batch = messages.slice(start2, end);
-    try {
-      await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
-    } catch (error) {
-      debug?.(`add failed at offset ${start2}: ${error.message}`);
-      break;
-    }
-    committed += batch.length;
-    const wroteSave = mutateState6(dataDir, hostSessionId, (cur) => {
-      if (!authorized4(cur, expectedPrivacyGen, expectedConnKey)) return null;
-      if ((cur.engineSessionId ?? sessionIdFor6(hostSessionId)) !== id) return null;
-      return { ...cur, wrote: true, hasEngineTurns: true };
-    });
-    if (!wroteSave.ok) {
-      debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
-      onPersistenceFailure?.("wrote_flag");
-      break;
-    }
-    if (!wroteSave.written) break;
-    if (typeof onBatchCommitted === "function") {
-      const keepGoing = onBatchCommitted(start2, end);
-      if (keepGoing === false) {
-        debug?.(`add stopped after batch offset=${start2}: batch commit handler requested stop`);
-        break;
-      }
-    }
-  }
-  return committed;
-}
-async function seal4(client, { hostSessionId, dataDir, signal, debug }) {
-  const state = readState6(dataDir, hostSessionId);
-  if (!state.wrote) {
-    debug("nothing written since the last seal; nothing to seal");
-    return false;
-  }
-  const id = engineSessionIdFor6(dataDir, hostSessionId);
-  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
-  mutateState6(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
-  debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
-  return true;
-}
-
-// clients/plugins/dsh/hooks/scripts/lib/sync-history.js
-var SYNC_COMMAND4 = COMMAND_PREFIX6 + "sync";
-function pythonJson4(value) {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(pythonJson4).join(", ")}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson4(value[k])}`).join(", ")}}`;
-}
-function ensureMessageId4(message) {
-  if (typeof message?.message_id === "string" && message.message_id) return message;
-  const canonical = pythonJson4({
-    attachments: (message.attachments ?? []).map((a) => ({
-      content_type: a.content_type,
-      data_base64: a.data_base64,
-      name: a.name
-    })),
-    content: message.content ?? "",
-    role: message.role,
-    sender_id: message.sender_id,
-    sender_name: message.sender_name ?? null,
-    timestamp: message.timestamp,
-    tool_call_id: message.tool_call_id ?? null,
-    tool_calls: (message.tool_calls ?? []).map((tc) => ({
-      function: { arguments: tc.function.arguments, name: tc.function.name },
-      id: tc.id,
-      type: tc.type ?? "function"
-    }))
-  });
-  const message_id = "gen_msg_" + createHash13("md5").update(canonical, "utf8").digest("hex");
-  return { ...message, message_id };
-}
-async function syncHistory4(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
-  const connKey = connectionKey6(config);
-  const state = readStateDetail6(config.dataDir, hostSessionId).state;
-  const transcriptPath = input.transcript_path ?? state.transcriptPath;
-  const userId = config.subject ?? "user";
-  const scan = snapshot ?? await scanCompactions6(transcriptPath);
-  const allTagged = scanToTaggedMessages9(scan, {
-    userId,
-    agentId: AGENT_NAME6,
-    prompts: state.prompts,
-    includeCompactions: "all",
-    emptyCompactionSummary: false
-  }).filter((t) => t.message.role !== "user" || parseCommand6(t.message.content) === null);
-  const saveEmptyFloor = async () => {
-    if (messageIds) return;
-    const floor = await transcriptFloor6(transcriptPath);
-    if (!floor) return;
-    mutateState6(
-      config.dataDir,
-      hostSessionId,
-      (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-          return null;
-        }
-        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
-      },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS6 }
-    );
-  };
-  if (!allTagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
-  }
-  if (engineLastSeq === null) {
-    const preOpen = readStateDetail6(config.dataDir, hostSessionId);
-    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
-      return "EverOS: sync stopped before opening session because upload state changed.";
-    }
-    const info = await ensureSessionDetail4(client, {
-      hostSessionId,
-      dataDir: config.dataDir,
-      cwd: input.cwd ?? process.cwd(),
-      memory: config.memory,
-      signal,
-      debug
-    });
-    engineLastSeq = info.lastSeq;
-  }
-  const allowedCompactions = syncCompactionPolicy4(scan, state, {
-    engineLastSeq: engineLastSeq ?? 0,
-    transcriptPath
-  });
-  const selected = messageIds ? new Set(messageIds) : null;
-  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId4(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
-  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
-  await onPrepared?.(tagged.map((t) => t.message));
-  if (!tagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
-  }
-  const prevIntentMatches = Boolean(
-    state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
-  );
-  const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
-  const syncIntent = prevIntentMatches ? state.syncIntent : {
-    engineLastSeqAtStart: engineLastSeq ?? 0,
-    ...scan.fileId ? { fileId: scan.fileId } : {},
-    ...transcriptPath ? { transcriptPath } : {},
-    ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
-    ...hasTrustedFrontier4(state, scan, transcriptPath) ? { frontierBefore: frontierIndex4(scan, state, transcriptPath) } : {}
-  };
-  let walAborted = false;
-  const walSave = mutateState6(
-    config.dataDir,
-    hostSessionId,
-    (cur) => {
-      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-        walAborted = true;
-        return null;
-      }
-      return { ...cur, syncIntent };
-    },
-    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS6 }
-  );
-  if (walAborted) {
-    return "EverOS: sync cancelled because upload state changed before sending messages.";
-  }
-  if (!walSave.ok) {
-    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND4}.`;
-  }
-  let persistenceFailed = false;
-  const onPersistenceFailure = () => {
-    persistenceFailed = true;
-  };
-  const onBatchCommitted = createBatchCommitter4({
-    dataDir: config.dataDir,
-    sessionId: hostSessionId,
-    privacyGen: syncGen,
-    connKey,
-    scan,
-    transcriptPath,
-    tagged,
-    sync: true,
-    freshEngine: engineLastSeq === 0,
-    onPersistenceFailure
-  });
-  const messages = tagged.map((t) => t.message);
-  const committed = await addMessages4(client, {
-    hostSessionId,
-    dataDir: config.dataDir,
-    messages,
-    signal,
-    debug,
-    expectedPrivacyGen: syncGen,
-    expectedConnKey: connKey,
-    onBatchCommitted,
-    onPersistenceFailure
-  });
-  if (persistenceFailed) {
-    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND4}.`;
-  }
-  const fullSync = committed === messages.length;
-  const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
-  if (fullSync) {
-    let abortedBySwitch = false;
-    const finalSave = mutateState6(
-      config.dataDir,
-      hostSessionId,
-      (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-          abortedBySwitch = true;
-          return null;
-        }
-        const next = { ...cur };
-        if (!selected) {
-          delete next.hadOffGap;
-          delete next.pendingCompactions;
-        }
-        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
-        const engineSet = new Set(next.engineCompactions ?? []);
-        const missingPlanned = (next.syncIntent?.plannedCompactions ?? []).filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
-        if (missingPlanned.length === 0) delete next.syncIntent;
-        const endIndex = selected ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1) : scan.lastEntryIndex;
-        const floor = next.privacyFloor;
-        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath && (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
-        if (transcriptPath && endIndex >= 0 && !laterFloor) {
-          next.privacyFloor = {
-            path: transcriptPath,
-            entryIndex: endIndex,
-            privacyGen: syncGen,
-            ...Number.isFinite(scan.ino) ? { ino: scan.ino } : {},
-            ...scan.fileId ? { fileId: scan.fileId } : {}
-          };
-        }
-        if (syncedTurns.length > 0) {
-          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath) ? [.../* @__PURE__ */ new Set([...next.allowedTurns ?? [], ...syncedTurns])] : syncedTurns;
-          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-        }
-        return next;
-      },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS6 }
-    );
-    if (abortedBySwitch) {
-      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
-    }
-    if (!finalSave.ok) {
-      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND4}.`;
-    }
-  } else {
-    const latest = readStateDetail6(config.dataDir, hostSessionId);
-    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
-      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
-    }
-  }
-  if (fullSync) onSynced?.(committed);
-  const after = readStateDetail6(config.dataDir, hostSessionId).state;
-  const project = after.boundProject ?? after.project;
-  const where = project ? `project ${project.name}` : "your personal space";
-  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND4} again to retry the remaining messages.` : "";
-  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
-}
-
-// clients/plugins/dsh/hooks/scripts/lib/commands.js
-var typed4 = (name) => `${COMMAND_PREFIX6}${name}`;
-var SAVE_FAILED4 = "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
-async function lockPersonal4(client, hostSessionId, config, signal, expectedGen) {
-  const key = connectionKey6(config);
-  const binding = () => applyConnectionScope6(readState6(config.dataDir, hostSessionId), key).state;
-  const engineId = (state) => state.engineSessionId ?? sessionIdFor6(hostSessionId);
-  const probe = async (id) => {
-    try {
-      const found = await client.getSession(id, signal);
-      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
-      return found;
-    } catch (error) {
-      if (error.status !== 404) throw error;
-      return null;
-    }
-  };
-  const before = binding();
-  let session = await probe(engineId(before));
-  if (!session) {
-    const current = binding();
-    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
-      session = await probe(engineId(current));
-    }
-  }
-  if (session && session.project_id !== null) {
-    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
-    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${typed4("personal")}, or forget this session in the EverOS Console first.`;
-  }
-  const saved = mutateState6(config.dataDir, hostSessionId, (state) => {
-    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
-    const next = {
-      ...applyConnectionScope6(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
-      destination: "personal",
-      project: null,
-      personalConfirmed: session?.project_id === null
-    };
-    delete next.boundProject;
-    delete next.live;
-    delete next.liveShown;
-    return next;
-  });
-  if (!saved.ok) return SAVE_FAILED4;
-  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
-}
-
-// clients/plugins/dsh/hooks/scripts/lib/generic-turn.js
 var INJECTED_EVEROS_CONTEXT4 = /<everos_context\b[^>]*>[\s\S]*?<\/everos_context>/gi;
 var INJECTED_EVEROS_BLOCK4 = /(?:<everos_(?:memory|team_rules|live_work|project_overview)\b[^>]*>[\s\S]*?<\/everos_(?:memory|team_rules|live_work|project_overview)>|\[EverOS command result — tell the user verbatim[^\]]*\][\s\S]*?(?=\n\n|$))/gi;
 var INVITE_CODE_RE4 = /evr-inv-[a-z2-7]+/gi;
@@ -12286,7 +8828,7 @@ function convertSegmentRows4(event, { userId, agentId, turnKey, knownToolCalls }
   }
   return rows2;
 }
-function scanToTaggedMessages10(scan, { userId = "user", agentId = AGENT_NAME6, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
+function scanToTaggedMessages9(scan, { userId = "user", agentId = AGENT_NAME6, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const staged = [];
   const knownByTurn = /* @__PURE__ */ new Map();
   const turnFirstIndex = /* @__PURE__ */ new Map();
@@ -12352,7 +8894,7 @@ function scanToTaggedMessages10(scan, { userId = "user", agentId = AGENT_NAME6, 
 }
 function turnToTaggedMessages9(scan, turnId, { userId = "user", agentId = AGENT_NAME6, allowedCompactions = /* @__PURE__ */ new Set(), emptyCompactionSummary = false } = {}) {
   if (!turnId) {
-    return scanToTaggedMessages10(scan, {
+    return scanToTaggedMessages9(scan, {
       userId,
       agentId,
       includeCompactions: allowedCompactions,
@@ -12569,8 +9111,8 @@ async function scanCompactionsIncremental6(sessionKey) {
   const scan = await scanCompactions6(sessionKey);
   return { scan, nextCursor: null };
 }
-function scanToTaggedMessages9(scan, opts = {}) {
-  return scanToTaggedMessages10(scan, { agentId: "dsh", ...opts });
+function scanToTaggedMessages10(scan, opts = {}) {
+  return scanToTaggedMessages9(scan, { agentId: "dsh", ...opts });
 }
 function turnToTaggedMessages10(scan, turnId, opts = {}) {
   return turnToTaggedMessages9(scan, turnId, { agentId: "dsh", ...opts });
@@ -12586,7 +9128,7 @@ async function readConversationBefore6(sessionKey, { allowedTurns, allowedTurnsP
 }
 async function readAllMessages6(sessionKey, { userId = "user", agentId = "dsh", includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const scan = await scanCompactions6(sessionKey);
-  return scanToTaggedMessages9(scan, { userId, agentId, includeCompactions, emptyCompactionSummary }).map((r) => r.message);
+  return scanToTaggedMessages10(scan, { userId, agentId, includeCompactions, emptyCompactionSummary }).map((r) => r.message);
 }
 
 // clients/plugins/cursor/hooks/scripts/lib/transcript.js
@@ -12597,7 +9139,7 @@ __export(transcript_exports7, {
   readLatestTurn: () => readLatestTurn2,
   scanCompactions: () => scanCompactions7,
   scanCompactionsIncremental: () => scanCompactionsIncremental7,
-  scanToTaggedMessages: () => scanToTaggedMessages11,
+  scanToTaggedMessages: () => scanToTaggedMessages12,
   transcriptFloor: () => transcriptFloor7,
   turnToTaggedMessages: () => turnToTaggedMessages12
 });
@@ -12664,6 +9206,8 @@ var COMMAND7 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]
 var SKILL_LINK7 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 function parseCommand7(prompt) {
   const raw = String(prompt ?? "").trim();
+  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
+  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
   if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
   if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
@@ -12691,13 +9235,26 @@ function parseCommand7(prompt) {
 }
 
 // clients/plugins/cursor/hooks/scripts/lib/credentials.js
+var CREDENTIAL_RE7 = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
+var BARE_TEAM_CODE_RE7 = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
+var JOIN_TOOL_TAIL7 = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
 function includesCredential7(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return /(?:^|[^a-z0-9])[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i.test(text);
+  return CREDENTIAL_RE7.test(text) || BARE_TEAM_CODE_RE7.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+}
+function isJoinToolName7(name) {
+  const raw = unwrapString7(name);
+  if (!raw) return false;
+  const mcpServer = /^(?:mcp:)?mcp__(.+?)__.+$/i.exec(raw)?.[1];
+  if (mcpServer && !/everos/i.test(mcpServer)) return false;
+  const prefix = /^([^.:/]+)[.:/][^.:/]+$/.exec(raw)?.[1];
+  if (prefix && !/^(?:everos|mcp)$/i.test(prefix) && !/everos/i.test(prefix)) return false;
+  const tail = raw.split(/__|[.:/]/).at(-1) ?? "";
+  return JOIN_TOOL_TAIL7.test(tail);
 }
 function isSetupMessage7(message) {
   if (includesCredential7(message)) return true;
-  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].includes("everos_join");
+  const isJoin = (call) => [call?.name, call?.function?.name, call?.tool].some(isJoinToolName7);
   return [message?.tool_calls, message?.toolCalls, message?.content].some(
     (list) => Array.isArray(list) && list.some(isJoin)
   );
@@ -12789,1212 +9346,6 @@ function omitMemoryCleanupTurns7(items, getMessage = (item) => item) {
 
 // clients/plugins/cursor/hooks/scripts/lib/generic-turn.js
 import crypto6 from "node:crypto";
-
-// clients/plugins/cursor/hooks/scripts/lib/config.js
-var import_profile_store9 = __toESM(require_profile_store5(), 1);
-
-// clients/plugins/cursor/hooks/scripts/lib/state-data.js
-var LEDGER_KEYS7 = ["tasks", "lines", "states", "constraints", "experiences"];
-var ENGINE_SESSION_KEYS7 = [
-  "ledger",
-  "allowedTurns",
-  "allowedTurnsPath",
-  "appliedCompactions",
-  "appliedFileId",
-  "engineCompactions",
-  "engineCompactionCount",
-  "pendingCompactions",
-  "hasEngineTurns",
-  "syncIntent"
-];
-var LOCAL_FRONTIER_KEYS7 = [
-  "lastCommittedTurnId",
-  "lastCommittedEntryIndex",
-  "committedTranscriptPath",
-  "committedFileId",
-  "committedMessageIds",
-  "transcriptCursor"
-];
-var ENGINE_HISTORY_KEYS7 = [...ENGINE_SESSION_KEYS7, ...LOCAL_FRONTIER_KEYS7];
-var CONNECTION_SCOPED_KEYS7 = [
-  "wrote",
-  "recalls",
-  "project",
-  "boundProject",
-  "destination",
-  "engineSessionId",
-  "personalConfirmed",
-  "intent",
-  "live",
-  "liveShown",
-  "writeMode",
-  "engineStatus",
-  "compactionGen",
-  ...ENGINE_HISTORY_KEYS7
-];
-var MAX_SAVED_CONNECTIONS7 = 8;
-function isPlainObject7(v) {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-function stringList7(raw, max) {
-  if (!Array.isArray(raw)) return [];
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const item of raw) {
-    if (typeof item !== "string" || !item || seen.has(item)) continue;
-    seen.add(item);
-    out.push(item);
-  }
-  return out.length > max ? out.slice(-max) : out;
-}
-function nonEmptyLedger7(raw) {
-  if (!isPlainObject7(raw)) return void 0;
-  const parsed = {};
-  let any = false;
-  for (const key of LEDGER_KEYS7) {
-    const list = stringList7(raw[key], STATE_MAX_LEDGER_IDS7);
-    parsed[key] = list;
-    if (list.length > 0) any = true;
-  }
-  return any ? parsed : void 0;
-}
-function parseTurnAuth7(raw) {
-  if (!isPlainObject7(raw)) return void 0;
-  const out = {};
-  const keys = Object.keys(raw).slice(-STATE_MAX_PROMPTS7);
-  for (const k of keys) {
-    const v = raw[k];
-    if (!isPlainObject7(v) || !Number.isInteger(v.privacyGen) || v.privacyGen < 0) continue;
-    out[k] = {
-      privacyGen: v.privacyGen,
-      ...typeof v.connKey === "string" && v.connKey ? { connKey: v.connKey } : {},
-      ...v.denied === true ? { denied: true } : {}
-    };
-  }
-  return Object.keys(out).length > 0 ? out : void 0;
-}
-function parseCursor7(raw) {
-  if (!isPlainObject7(raw)) return void 0;
-  if (typeof raw.path !== "string" || !raw.path || !Number.isInteger(raw.offset) || raw.offset < 0 || !Number.isInteger(raw.baseIndex) || raw.baseIndex < 0) {
-    return void 0;
-  }
-  return {
-    path: raw.path,
-    offset: raw.offset,
-    baseIndex: raw.baseIndex,
-    ...Number.isFinite(raw.ino) ? { ino: raw.ino } : {},
-    ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {},
-    ...typeof raw.anchorHash === "string" && raw.anchorHash ? { anchorHash: raw.anchorHash } : {},
-    ...typeof raw.activeTurnId === "string" && raw.activeTurnId ? { activeTurnId: raw.activeTurnId } : {}
-  };
-}
-function parsePrivacyFloor7(raw) {
-  if (!isPlainObject7(raw)) return void 0;
-  if (typeof raw.path !== "string" || !raw.path || !Number.isInteger(raw.entryIndex) || raw.entryIndex < -1 || !Number.isInteger(raw.privacyGen) || raw.privacyGen < 0) {
-    return void 0;
-  }
-  return {
-    path: raw.path,
-    entryIndex: raw.entryIndex,
-    privacyGen: raw.privacyGen,
-    ...Number.isFinite(raw.ino) ? { ino: raw.ino } : {},
-    ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {}
-  };
-}
-function parseSyncIntent7(raw) {
-  if (!isPlainObject7(raw)) return void 0;
-  if (!Number.isInteger(raw.engineLastSeqAtStart) || raw.engineLastSeqAtStart < 0 || !raw.fileId && !raw.transcriptPath) {
-    return void 0;
-  }
-  const plannedCompactions = stringList7(raw.plannedCompactions, STATE_MAX_COMPACTIONS7);
-  return {
-    engineLastSeqAtStart: raw.engineLastSeqAtStart,
-    ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {},
-    ...typeof raw.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
-    ...plannedCompactions.length > 0 ? { plannedCompactions } : {},
-    ...Number.isInteger(raw.frontierBefore) && raw.frontierBefore >= -1 ? { frontierBefore: raw.frontierBefore } : {}
-  };
-}
-function parseConnectionFields7(raw) {
-  const bound = isPlainObject7(raw?.boundProject) && typeof raw.boundProject.id === "string" && raw.boundProject.id.trim();
-  const destination2 = ["auto", "personal", "project"].includes(raw?.destination) ? raw.destination : raw?.destination === void 0 && bound ? "project" : "auto";
-  const ledger = nonEmptyLedger7(raw?.ledger);
-  const allowedTurns = stringList7(raw?.allowedTurns, STATE_MAX_ALLOWED_TURNS7);
-  const appliedCompactions = stringList7(raw?.appliedCompactions ?? raw?.seenCompactions, STATE_MAX_COMPACTIONS7);
-  const engineCompactions = stringList7(raw?.engineCompactions, STATE_MAX_COMPACTIONS7);
-  const pendingCompactions = stringList7(raw?.pendingCompactions, STATE_MAX_COMPACTIONS7);
-  const engineCompactionCount = Number.isInteger(raw?.engineCompactionCount) && raw.engineCompactionCount >= engineCompactions.length ? raw.engineCompactionCount : engineCompactions.length;
-  const transcriptCursor = parseCursor7(raw?.transcriptCursor);
-  const syncIntent = parseSyncIntent7(raw?.syncIntent);
-  const committedMessageIds = stringList7(raw?.committedMessageIds, STATE_MAX_COMMITTED_IDS7);
-  return {
-    destination: destination2,
-    ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
-    ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
-    wrote: raw?.wrote === true,
-    recalls: Number.isInteger(raw?.recalls) && raw.recalls >= 0 ? raw.recalls : 0,
-    ...isPlainObject7(raw?.boundProject) && typeof raw.boundProject.id === "string" && raw.boundProject.id ? { boundProject: { id: raw.boundProject.id, name: String(raw.boundProject.name ?? raw.boundProject.id) } } : {},
-    ...typeof raw?.intent === "string" && raw.intent ? { intent: raw.intent } : {},
-    ...isPlainObject7(raw?.live) ? { live: raw.live } : {},
-    ...typeof raw?.liveShown === "string" ? { liveShown: raw.liveShown } : {},
-    ...raw?.project === null || isPlainObject7(raw?.project) && typeof raw.project.id === "string" ? { project: raw.project && { id: raw.project.id, name: String(raw.project.name ?? raw.project.id) } } : {},
-    ...["auto", "work", "chat"].includes(raw?.writeMode) ? { writeMode: raw.writeMode } : {},
-    ...isPlainObject7(raw?.engineStatus) && typeof raw.engineStatus.key === "string" ? { engineStatus: raw.engineStatus } : {},
-    ...ledger ? { ledger } : {},
-    ...allowedTurns.length > 0 ? { allowedTurns } : {},
-    ...typeof raw?.allowedTurnsPath === "string" && raw.allowedTurnsPath ? { allowedTurnsPath: raw.allowedTurnsPath } : {},
-    ...Number.isInteger(raw?.compactionGen) && raw.compactionGen > 0 ? { compactionGen: raw.compactionGen } : {},
-    ...appliedCompactions.length > 0 ? { appliedCompactions } : {},
-    ...typeof raw?.appliedFileId === "string" && raw.appliedFileId ? { appliedFileId: raw.appliedFileId } : {},
-    ...engineCompactions.length > 0 ? { engineCompactions } : {},
-    ...engineCompactionCount > 0 ? { engineCompactionCount } : {},
-    ...pendingCompactions.length > 0 ? { pendingCompactions } : {},
-    ...typeof raw?.lastCommittedTurnId === "string" && raw.lastCommittedTurnId ? { lastCommittedTurnId: raw.lastCommittedTurnId } : {},
-    ...Number.isInteger(raw?.lastCommittedEntryIndex) && raw.lastCommittedEntryIndex >= 0 ? { lastCommittedEntryIndex: raw.lastCommittedEntryIndex } : {},
-    ...typeof raw?.committedTranscriptPath === "string" && raw.committedTranscriptPath ? { committedTranscriptPath: raw.committedTranscriptPath } : {},
-    ...typeof raw?.committedFileId === "string" && raw.committedFileId ? { committedFileId: raw.committedFileId } : {},
-    ...committedMessageIds.length > 0 ? { committedMessageIds } : {},
-    ...raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {},
-    ...transcriptCursor ? { transcriptCursor } : {},
-    ...syncIntent ? { syncIntent } : {}
-  };
-}
-function parseSavedConnections7(raw) {
-  if (!isPlainObject7(raw)) return void 0;
-  const out = {};
-  for (const key of Object.keys(raw).slice(-MAX_SAVED_CONNECTIONS7)) {
-    if (isPlainObject7(raw[key])) out[key] = parseConnectionFields7(raw[key]);
-  }
-  return Object.keys(out).length > 0 ? out : void 0;
-}
-function isValidDiskState7(raw) {
-  if (!isPlainObject7(raw)) return false;
-  if ("upload" in raw && typeof raw.upload !== "boolean") return false;
-  if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
-  if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
-  if ("compactionGen" in raw && (!Number.isInteger(raw.compactionGen) || raw.compactionGen < 0)) return false;
-  if ("turnAuth" in raw && !isPlainObject7(raw.turnAuth)) return false;
-  if ("privacyFloor" in raw && !isPlainObject7(raw.privacyFloor)) return false;
-  return true;
-}
-function parseState7(raw) {
-  const connFields = parseConnectionFields7(raw);
-  const turnAuth = parseTurnAuth7(raw?.turnAuth);
-  const privacyFloor = parsePrivacyFloor7(raw?.privacyFloor);
-  const savedConnections = parseSavedConnections7(raw?.savedConnections);
-  return {
-    wrote: connFields.wrote,
-    warned: raw?.warned === true,
-    recalls: connFields.recalls,
-    prompts: isPlainObject7(raw?.prompts) ? raw.prompts : {},
-    upload: raw?.upload !== false,
-    ...typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
-    ...Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {},
-    ...raw?.hadOffGap === true ? { hadOffGap: true } : {},
-    ...turnAuth ? { turnAuth } : {},
-    ...privacyFloor ? { privacyFloor } : {},
-    ...typeof raw?.connKey === "string" && raw.connKey ? { connKey: raw.connKey } : {},
-    ...savedConnections ? { savedConnections } : {},
-    ...connFields
-  };
-}
-function extractConnectionFields7(state) {
-  const snap = {};
-  for (const key of CONNECTION_SCOPED_KEYS7) {
-    if (key in state) snap[key] = state[key];
-  }
-  return parseConnectionFields7(snap);
-}
-function applyConnectionScope7(cur, nextKey) {
-  if (!nextKey) return { state: cur, changed: false, switched: false };
-  if (!cur.connKey) {
-    return { state: { ...cur, connKey: nextKey }, changed: true, switched: false };
-  }
-  if (cur.connKey === nextKey) {
-    return { state: cur, changed: false, switched: false };
-  }
-  const saved = { ...cur.savedConnections ?? {} };
-  saved[cur.connKey] = extractConnectionFields7(cur);
-  const restored = saved[nextKey] ? parseConnectionFields7(saved[nextKey]) : parseConnectionFields7({});
-  delete saved[nextKey];
-  const next = {
-    warned: cur.warned,
-    prompts: cur.prompts,
-    upload: cur.upload,
-    ...cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {},
-    ...cur.privacyGen ? { privacyGen: cur.privacyGen } : {},
-    ...cur.hadOffGap ? { hadOffGap: true } : {},
-    ...cur.turnAuth ? { turnAuth: cur.turnAuth } : {},
-    ...cur.privacyFloor ? { privacyFloor: cur.privacyFloor } : {},
-    connKey: nextKey,
-    ...Object.keys(saved).length > 0 ? { savedConnections: saved } : {},
-    ...restored
-  };
-  if (cur.destination === "personal") {
-    next.destination = "personal";
-    next.project = null;
-    next.personalConfirmed = restored.destination === "personal" && restored.personalConfirmed === true;
-    delete next.boundProject;
-    delete next.live;
-    delete next.liveShown;
-  }
-  return { state: next, changed: true, switched: true };
-}
-function replaceEngineIdentity7(state, id) {
-  if (state.engineSessionId === id) return state;
-  const next = { ...state, engineSessionId: id, wrote: false, compactionGen: (state.compactionGen ?? 0) + 1 };
-  for (const key of ENGINE_SESSION_KEYS7) delete next[key];
-  return next;
-}
-
-// clients/plugins/cursor/hooks/scripts/lib/agent-memory.js
-var AGENT_TYPE_SET7 = new Set(AGENT_MEMORY_TYPES7);
-
-// clients/plugins/cursor/hooks/scripts/lib/everos.js
-var EverosError5 = class extends Error {
-  constructor(status2, code, message, details) {
-    super(message);
-    this.name = "EverosError";
-    this.status = status2;
-    this.code = code;
-    this.details = details ?? null;
-  }
-};
-
-// clients/plugins/cursor/hooks/scripts/lib/connection.js
-var import_profile_store10 = __toESM(require_profile_store5(), 1);
-
-// clients/plugins/cursor/hooks/scripts/lib/state.js
-import fs11 from "node:fs";
-import path8 from "node:path";
-import { createHash as createHash14 } from "node:crypto";
-var EMPTY7 = () => ({ wrote: false, warned: false, recalls: 0, prompts: {}, upload: true, destination: "auto" });
-var SLEEP_BUFFER11 = new Int32Array(new SharedArrayBuffer(4));
-var CORRUPT_LOCK_REAP_MS7 = 6e4;
-function sleepSync7(ms) {
-  if (ms > 0) Atomics.wait(SLEEP_BUFFER11, 0, 0, ms);
-}
-function connectionKey7(config, subject = config?.subject ?? null) {
-  if (!config || !config.url && !config.key) return null;
-  const keyTag = config.key ? createHash14("sha256").update(config.key).digest("hex").slice(0, 12) : null;
-  return JSON.stringify([config.url ?? null, config.profile ?? "default", subject ?? config.subject ?? null, keyTag]);
-}
-function sessionIdFor7(hostSessionId) {
-  const raw = String(hostSessionId ?? "").trim();
-  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : `h${createHash14("sha256").update(raw).digest("hex").slice(0, 40)}`;
-}
-function engineSessionIdFor7(dataDir, hostSessionId) {
-  return readState7(dataDir, hostSessionId).engineSessionId || sessionIdFor7(hostSessionId);
-}
-function nextEngineSessionId7(baseId, attempt) {
-  if (!Number.isSafeInteger(attempt) || attempt < 2) throw new RangeError("invalid session attempt");
-  const suffix = `-r${attempt}`;
-  return `${sessionIdFor7(baseId).slice(0, 64 - suffix.length)}${suffix}`;
-}
-function stateDir7(dataDir) {
-  return path8.join(dataDir, "state");
-}
-function statePath7(dataDir, hostSessionId) {
-  return path8.join(stateDir7(dataDir), `${sessionIdFor7(hostSessionId)}.json`);
-}
-function readStateDetail7(dataDir, hostSessionId) {
-  const file = statePath7(dataDir, hostSessionId);
-  try {
-    const raw = JSON.parse(fs11.readFileSync(file, "utf8"));
-    if (!isValidDiskState7(raw)) {
-      return { ok: false, missing: false, state: { ...EMPTY7(), upload: false }, reason: "corrupt" };
-    }
-    return { ok: true, missing: false, state: parseState7(raw) };
-  } catch (error) {
-    if (error?.code === "ENOENT") {
-      return { ok: true, missing: true, state: EMPTY7() };
-    }
-    return { ok: false, missing: false, state: { ...EMPTY7(), upload: false }, reason: "read_error", error };
-  }
-}
-function readState7(dataDir, hostSessionId) {
-  return readStateDetail7(dataDir, hostSessionId).state;
-}
-function isPidAlive7(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
-  }
-}
-function tryReapDeadLock7(lockPath) {
-  let statBefore;
-  let text;
-  try {
-    statBefore = fs11.statSync(lockPath);
-    text = fs11.readFileSync(lockPath, "utf8");
-  } catch {
-    return false;
-  }
-  let dead = false;
-  if (text.trim() !== "") {
-    try {
-      const parsed = JSON.parse(text);
-      if (Number.isInteger(parsed?.pid) && parsed.pid > 0) {
-        if (isPidAlive7(parsed.pid)) return false;
-        dead = true;
-      }
-    } catch {
-    }
-  }
-  if (!dead && Date.now() - statBefore.mtimeMs <= CORRUPT_LOCK_REAP_MS7) {
-    return false;
-  }
-  try {
-    const statAfter = fs11.statSync(lockPath);
-    if (statAfter.ino !== statBefore.ino || statAfter.mtimeMs !== statBefore.mtimeMs) {
-      return false;
-    }
-    fs11.unlinkSync(lockPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-function acquireLock7(lockPath, timeoutMs) {
-  const deadline8 = Date.now() + Math.max(0, timeoutMs);
-  let delay = 5;
-  while (true) {
-    try {
-      const fd = fs11.openSync(lockPath, "wx", 384);
-      try {
-        fs11.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
-      } finally {
-        fs11.closeSync(fd);
-      }
-      return true;
-    } catch (error) {
-      if (error?.code !== "EEXIST") return false;
-      if (tryReapDeadLock7(lockPath)) continue;
-      const left = deadline8 - Date.now();
-      if (left <= 0) return false;
-      sleepSync7(Math.min(delay, left));
-      delay = Math.min(delay * 2, 25);
-    }
-  }
-}
-function releaseLock7(lockPath) {
-  try {
-    fs11.unlinkSync(lockPath);
-  } catch {
-  }
-}
-function atomicWrite7(file, state) {
-  const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
-  try {
-    fs11.writeFileSync(temp, JSON.stringify(state), { mode: 384 });
-    fs11.chmodSync(temp, 384);
-    fs11.renameSync(temp, file);
-    return true;
-  } catch {
-    try {
-      fs11.unlinkSync(temp);
-    } catch {
-    }
-    return false;
-  }
-}
-function mutateState7(dataDir, hostSessionId, mutator, options = {}) {
-  const timeoutMs = options.timeoutMs ?? STATE_LOCK_TIMEOUT_MS7;
-  const allowCorruptReset = options.allowCorruptReset === true;
-  const file = statePath7(dataDir, hostSessionId);
-  const lockPath = `${file}.lock`;
-  try {
-    fs11.mkdirSync(path8.dirname(file), { recursive: true });
-  } catch {
-    return { ok: false, written: false, reason: "io_error", state: null };
-  }
-  if (!acquireLock7(lockPath, timeoutMs)) {
-    return { ok: false, written: false, reason: "lock_timeout", state: null };
-  }
-  try {
-    const loaded = readStateDetail7(dataDir, hostSessionId);
-    if (!loaded.ok && !allowCorruptReset) {
-      return { ok: false, written: false, reason: loaded.reason ?? "read_error", state: null };
-    }
-    const base = loaded.ok ? loaded.state : EMPTY7();
-    const next = mutator(base, { loadedOk: loaded.ok, missing: loaded.missing });
-    if (next === null || next === void 0) {
-      return { ok: true, written: false, state: base };
-    }
-    const normalized = parseState7(next);
-    if (!atomicWrite7(file, normalized)) {
-      return { ok: false, written: false, reason: "io_error", state: null };
-    }
-    return { ok: true, written: true, state: normalized };
-  } finally {
-    releaseLock7(lockPath);
-  }
-}
-
-// clients/plugins/cursor/hooks/scripts/lib/sync-history.js
-import { createHash as createHash15 } from "node:crypto";
-
-// clients/plugins/cursor/hooks/scripts/lib/compaction.js
-function hasTrustedFrontier5(state, scan, transcriptPath = null) {
-  if (state?.committedFileId && scan?.fileId) return true;
-  if (Number.isInteger(state?.lastCommittedEntryIndex) && state.lastCommittedEntryIndex >= 0 && (!state.committedTranscriptPath || !transcriptPath || state.committedTranscriptPath === transcriptPath)) {
-    return true;
-  }
-  if (state?.lastCommittedTurnId && scan?.turnEnd?.has(state.lastCommittedTurnId)) return true;
-  return false;
-}
-function fileHeadHash5(fileId) {
-  if (typeof fileId !== "string") return null;
-  const sep = fileId.indexOf(":");
-  return sep !== -1 ? fileId.slice(sep + 1) : null;
-}
-function overlapFrontier5(scan, state) {
-  let best = -1;
-  if (state?.lastCommittedTurnId) {
-    const tidIdx = scan?.turnEnd?.get(state.lastCommittedTurnId);
-    if (Number.isInteger(tidIdx)) best = Math.max(best, tidIdx);
-  }
-  if (Array.isArray(state?.committedMessageIds) && scan?.messageIndex instanceof Map) {
-    for (const mid of state.committedMessageIds) {
-      const idx = scan.messageIndex.get(mid);
-      if (Number.isInteger(idx)) best = Math.max(best, idx);
-    }
-  }
-  return best;
-}
-function frontierIndex5(scan, state, transcriptPath = null) {
-  if (!scan) return Infinity;
-  if (state?.committedFileId && scan.fileId) {
-    if (state.committedFileId === scan.fileId) {
-      return Number.isInteger(state.lastCommittedEntryIndex) && state.lastCommittedEntryIndex >= 0 ? state.lastCommittedEntryIndex : -1;
-    }
-    const overlap = overlapFrontier5(scan, state);
-    if (overlap >= 0) return overlap;
-    const oldHead = fileHeadHash5(state.committedFileId);
-    const newHead = fileHeadHash5(scan.fileId);
-    if (oldHead && newHead && oldHead === newHead) return Infinity;
-    return -1;
-  }
-  if (Number.isInteger(state?.lastCommittedEntryIndex) && state.lastCommittedEntryIndex >= 0 && (!state.committedTranscriptPath || !transcriptPath || state.committedTranscriptPath === transcriptPath)) {
-    return state.lastCommittedEntryIndex;
-  }
-  if (state?.lastCommittedTurnId) {
-    const idx = scan.turnEnd?.get(state.lastCommittedTurnId);
-    return idx !== void 0 ? idx : Infinity;
-  }
-  if (state?.hasEngineTurns || state?.wrote) {
-    return Infinity;
-  }
-  return -1;
-}
-function applyCompactionReset5(cur, scan, candidateComps) {
-  if (!candidateComps?.length) return { next: cur, reset: false };
-  const applied = new Set(cur.appliedCompactions ?? []);
-  const sameFileGen = !cur.appliedFileId || !scan?.fileId || cur.appliedFileId === scan.fileId;
-  let maxAppliedIdx = -1;
-  if (sameFileGen) {
-    for (const c of scan?.compactions ?? []) {
-      if (applied.has(c.id) && c.entryIndex > maxAppliedIdx) maxAppliedIdx = c.entryIndex;
-    }
-  }
-  const fresh = candidateComps.filter((c) => !applied.has(c.id) && c.entryIndex > maxAppliedIdx);
-  if (fresh.length === 0) return { next: cur, reset: false };
-  const appliedCompactions = [...cur.appliedCompactions ?? [], ...fresh.map((c) => c.id)].slice(-STATE_MAX_COMPACTIONS7);
-  const next = {
-    ...cur,
-    compactionGen: (cur.compactionGen ?? 0) + 1,
-    appliedCompactions,
-    ...scan?.fileId ? { appliedFileId: scan.fileId } : {}
-  };
-  delete next.ledger;
-  return { next, reset: true };
-}
-function recordCommittedCompactions5(cur, committedIds, { reset = false } = {}) {
-  const unique = [...new Set((committedIds ?? []).filter((id) => typeof id === "string" && id))];
-  if (reset) {
-    const next = { ...cur };
-    if (unique.length > 0) {
-      next.engineCompactions = unique.slice(-STATE_MAX_COMPACTIONS7);
-      next.engineCompactionCount = unique.length;
-    } else {
-      delete next.engineCompactions;
-      delete next.engineCompactionCount;
-    }
-    return next;
-  }
-  if (unique.length === 0) return cur;
-  const prevList = cur.engineCompactions ?? [];
-  const prevSet = new Set(prevList);
-  const added = unique.filter((id) => !prevSet.has(id));
-  if (added.length === 0) return cur;
-  const prevCount = Math.max(cur.engineCompactionCount ?? 0, prevList.length);
-  return {
-    ...cur,
-    engineCompactions: [...prevList, ...added].slice(-STATE_MAX_COMPACTIONS7),
-    engineCompactionCount: prevCount + added.length
-  };
-}
-function syncCompactionPolicy5(scan, state, { engineLastSeq, transcriptPath = null }) {
-  if (!scan?.compactions?.length) return /* @__PURE__ */ new Set();
-  if (engineLastSeq === 0) {
-    return new Set(scan.compactions.map((c) => c.id));
-  }
-  const engineSet = new Set(state?.engineCompactions ?? []);
-  const intent = state?.syncIntent;
-  const intentMatches = Boolean(
-    intent && (intent.fileId && scan.fileId && intent.fileId === scan.fileId || !intent.fileId && intent.transcriptPath && intent.transcriptPath === transcriptPath)
-  );
-  if (intentMatches) {
-    if (intent.engineLastSeqAtStart === 0) {
-      return new Set(scan.compactions.filter((c) => !engineSet.has(c.id)).map((c) => c.id));
-    }
-    if (Number.isInteger(intent.frontierBefore) && intent.frontierBefore >= -1) {
-      return new Set(
-        scan.compactions.filter((c) => c.entryIndex > intent.frontierBefore && !engineSet.has(c.id)).map((c) => c.id)
-      );
-    }
-  }
-  if (hasTrustedFrontier5(state, scan, transcriptPath)) {
-    const frontier = frontierIndex5(scan, state, transcriptPath);
-    if (!Number.isFinite(frontier)) return /* @__PURE__ */ new Set();
-    return new Set(
-      scan.compactions.filter((c) => c.entryIndex > frontier && !engineSet.has(c.id)).map((c) => c.id)
-    );
-  }
-  return /* @__PURE__ */ new Set();
-}
-
-// clients/plugins/cursor/hooks/scripts/lib/progress.js
-function summarizeBatch5(entries) {
-  let endIndex = -1;
-  const compactionIds = [];
-  const messageIds = [];
-  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
-    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
-    if (compactionId3) compactionIds.push(compactionId3);
-    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
-  }
-  return { endIndex, compactionIds, messageIds };
-}
-function markComplete5(next, scan, turnId) {
-  if (!turnId) return;
-  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
-  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
-}
-function advanceCommittedBatch5(current, batch, {
-  scan,
-  transcriptPath,
-  compactions,
-  resetEngine = false,
-  sync = false,
-  completedTurn
-}) {
-  const { endIndex, compactionIds, messageIds } = batch;
-  const recorded = recordCommittedCompactions5(current, compactionIds, { reset: resetEngine });
-  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
-  const next = { ...applyCompactionReset5(recorded, scan, confirmed).next };
-  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
-  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
-  if (resetEngine || !sameFile) {
-    delete next.lastCommittedTurnId;
-    delete next.committedMessageIds;
-  }
-  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
-    next.lastCommittedEntryIndex = endIndex;
-    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
-    if (scan.fileId) next.committedFileId = scan.fileId;
-  }
-  if (!late && messageIds.length) {
-    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
-    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS7);
-  }
-  if (!late) markComplete5(next, scan, completedTurn);
-  if (next.pendingCompactions?.length) {
-    const known = new Set(next.engineCompactions ?? []);
-    const remaining = next.pendingCompactions.filter(
-      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
-    );
-    if (remaining.length) next.pendingCompactions = remaining;
-    else delete next.pendingCompactions;
-  }
-  return next;
-}
-function stillAuthorized5(cur, privacyGen, connKey) {
-  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
-}
-function createBatchCommitter5({
-  dataDir,
-  sessionId,
-  privacyGen,
-  connKey,
-  scan,
-  transcriptPath,
-  tagged,
-  sync = false,
-  freshEngine = false,
-  onPersistenceFailure,
-  capturedTurn,
-  initialFileId
-}) {
-  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
-  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS7 } : {};
-  return (start2, end) => {
-    const entries = tagged.slice(start2, end);
-    const batch = summarizeBatch5(entries);
-    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
-    const saved = mutateState7(dataDir, sessionId, (cur) => {
-      if (!stillAuthorized5(cur, privacyGen, connKey)) return null;
-      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
-      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch5(cur, batch, {
-        scan,
-        transcriptPath,
-        compactions,
-        sync,
-        completedTurn,
-        resetEngine: freshEngine && start2 === 0
-      });
-      if (capturedTurn && completedTurn) allowContext5(next, capturedTurn, transcriptPath);
-      return next;
-    }, options);
-    if (!saved.ok) onPersistenceFailure?.("batch_progress");
-    return saved.ok && saved.written;
-  };
-}
-function allowContext5(next, turnId, transcriptPath) {
-  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
-  const base = samePath ? next.allowedTurns ?? [] : [];
-  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
-  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-}
-
-// clients/plugins/cursor/hooks/scripts/lib/anchors.js
-import { execFileSync as execFileSync5 } from "node:child_process";
-function defaultGitRunner5(args, cwd) {
-  try {
-    const out = execFileSync5("git", ["-C", cwd, ...args], {
-      encoding: "utf8",
-      // These run before the recall deadline starts, inside the hook's own timeout.
-      timeout: 1e3,
-      stdio: ["ignore", "pipe", "ignore"]
-    });
-    const trimmed = out.trim();
-    return trimmed === "" ? null : trimmed;
-  } catch {
-    return null;
-  }
-}
-function normalizeRemote5(raw) {
-  let s = String(raw ?? "").trim();
-  if (!s) return null;
-  s = s.replace(/\/+$/, "").replace(/\.git$/, "");
-  let host;
-  let rest;
-  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(s);
-  if (scheme) {
-    if (scheme[1].toLowerCase() === "file") return scheme[2] || null;
-    const afterUser = scheme[2].replace(/^[^/@]*@/, "");
-    const slash = afterUser.indexOf("/");
-    host = slash === -1 ? afterUser : afterUser.slice(0, slash);
-    rest = slash === -1 ? "" : afterUser.slice(slash + 1);
-    host = host.replace(/:\d*$/, "");
-  } else {
-    const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.*)$/.exec(s);
-    if (!scp) return s;
-    host = scp[1];
-    rest = scp[2];
-  }
-  rest = rest.replace(/^\/+/, "");
-  if (!host) return null;
-  return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
-}
-function resolveAnchors5(cwd, gitRunner = defaultGitRunner5) {
-  const anchors = [];
-  const remote = normalizeRemote5(gitRunner(["config", "--get", "remote.origin.url"], cwd));
-  if (remote) anchors.push(`git_remote=${remote}`);
-  const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
-  if (where) anchors.push(`path=${where}`);
-  return anchors;
-}
-
-// clients/plugins/cursor/hooks/scripts/lib/consolidate.js
-var LEAF_TYPE_SET5 = new Set(AGENT_LEAF_TYPES7);
-var SLEEP_BUFFER12 = new Int32Array(new SharedArrayBuffer(4));
-
-// clients/plugins/cursor/hooks/scripts/lib/session.js
-function wantedWriteMode5(memory) {
-  return memory === "agent_memory" ? "work" : void 0;
-}
-async function openOrVerifyMode5(client, body, signal, debug) {
-  try {
-    return await client.openSession(body, signal);
-  } catch (error) {
-    if (error.status !== 409 || !body.mode) throw error;
-    const { mode: _omitted, ...withoutMode } = body;
-    debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
-    try {
-      return await client.openSession(withoutMode, signal);
-    } catch (verifyError) {
-      verifyError.modeReverifyFailed = true;
-      throw verifyError;
-    }
-  }
-}
-async function openWithAnchors5(client, id, anchors, mode, signal, debug) {
-  const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
-  for (const [i, attempt] of tries.entries()) {
-    try {
-      const body = { id, agent: { name: AGENT_NAME7 }, anchors: attempt, ...mode ? { mode } : {} };
-      return await openOrVerifyMode5(client, body, signal, debug);
-    } catch (error) {
-      if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
-      debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
-    }
-  }
-  return null;
-}
-function noteProject5(dataDir, hostSessionId, projectId, mode) {
-  const saved = mutateState7(dataDir, hostSessionId, (state) => {
-    const known = state.boundProject ?? state.project;
-    return {
-      ...state,
-      project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
-      personalConfirmed: state.destination === "personal" && projectId === null,
-      ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
-    };
-  });
-  if (!saved.ok) throw new Error("could not persist the session destination");
-}
-async function openSession5(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey }) {
-  const mode = wantedWriteMode5(memory);
-  const base = sessionIdFor7(hostSessionId);
-  const currentBinding = () => applyConnectionScope7(readState7(dataDir, hostSessionId), bindingKey).state;
-  const binding = currentBinding();
-  let id = binding.engineSessionId ?? base;
-  const { boundProject, destination: destination2 } = binding;
-  const personal = destination2 === "personal";
-  if (personal && projectId) throw new EverosError5(409, "conflict", "personal mode cannot open a project session");
-  const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
-  if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
-  const saveIdentity = (confirmedPersonal = false) => {
-    if (bindingKey) return;
-    const current = readState7(dataDir, hostSessionId);
-    const needId = id !== base && current.engineSessionId !== id;
-    const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
-    if (!needId && !needConfirm) return;
-    if (!mutateState7(dataDir, hostSessionId, (cur) => ({
-      ...needId ? replaceEngineIdentity7(cur, id) : cur,
-      ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
-    })).ok) {
-      throw new Error("could not persist the replacement session identity");
-    }
-  };
-  const requirePersonal = (session) => {
-    if (session?.project_id !== null) {
-      throw new EverosError5(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    return session;
-  };
-  const checkLatest = (session) => {
-    const latest = currentBinding();
-    if (personal || latest.destination === "personal") return requirePersonal(session);
-    if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
-      throw new EverosError5(409, "conflict", "session destination changed while opening; refusing to write to a different project");
-    }
-    return session;
-  };
-  const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
-  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId7(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
-  for (let probes = 0; ; probes += 1) {
-    try {
-      const session = project ? await openOrVerifyMode5(client, { id, agent: { name: AGENT_NAME7 }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors5(client, id, personal ? [] : resolveAnchors5(cwd), mode, signal, debug);
-      checkLatest(session);
-      saveIdentity(session?.project_id === null);
-      return session;
-    } catch (error) {
-      const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
-      if (error.status === 409 && nowPersonal) {
-        const existing = requirePersonal(await client.getSession(id, signal));
-        saveIdentity(true);
-        return existing;
-      }
-      if (error.status === 409) saveIdentity();
-      if (error.status !== 410 || probes === 16) throw error;
-      id = nextEngineSessionId7(base, attempt++);
-    }
-  }
-}
-async function ensureSessionDetail5(client, { hostSessionId, dataDir, cwd, memory, signal, debug }) {
-  let project;
-  let lastSeq = 1;
-  try {
-    const session = await openSession5(client, { hostSessionId, dataDir, cwd, memory, signal, debug });
-    project = session?.project_id;
-    lastSeq = session?.last_seq ?? 0;
-    if (readState7(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError5(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    noteProject5(dataDir, hostSessionId, project, session?.mode);
-    debug(`session ${session.id}: project ${project ?? "none"}`);
-  } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState7(dataDir, hostSessionId).destination !== "auto") throw error;
-    try {
-      const existing = await client.getSession(engineSessionIdFor7(dataDir, hostSessionId), signal);
-      project = existing.project_id;
-      lastSeq = existing.last_seq ?? 1;
-    } catch (probeError) {
-      debug(`session destination unknown: ${probeError.message}`);
-    }
-    if (readState7(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError5(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    noteProject5(dataDir, hostSessionId, project);
-    debug(`session ${engineSessionIdFor7(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
-  }
-  return { id: engineSessionIdFor7(dataDir, hostSessionId), project, lastSeq };
-}
-function authStillValid5(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
-  const detail = readStateDetail7(dataDir, hostSessionId);
-  return detail.ok && authorized5(detail.state, expectedPrivacyGen, expectedConnKey);
-}
-function authorized5(state, expectedPrivacyGen, expectedConnKey) {
-  if (!state.upload) return false;
-  if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
-  if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
-  return true;
-}
-async function addMessages5(client, {
-  hostSessionId,
-  dataDir,
-  messages,
-  signal,
-  debug,
-  expectedPrivacyGen,
-  expectedConnKey,
-  onBatchCommitted,
-  onPersistenceFailure
-}) {
-  const id = engineSessionIdFor7(dataDir, hostSessionId);
-  let committed = 0;
-  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES7) {
-    if (!authStillValid5(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
-      debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
-      break;
-    }
-    const binding = readState7(dataDir, hostSessionId);
-    if (binding.destination === "personal" && !binding.personalConfirmed) {
-      throw new EverosError5(409, "conflict", "personal session destination is unconfirmed");
-    }
-    if ((binding.engineSessionId ?? sessionIdFor7(hostSessionId)) !== id) break;
-    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES7);
-    const batch = messages.slice(start2, end);
-    try {
-      await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
-    } catch (error) {
-      debug?.(`add failed at offset ${start2}: ${error.message}`);
-      break;
-    }
-    committed += batch.length;
-    const wroteSave = mutateState7(dataDir, hostSessionId, (cur) => {
-      if (!authorized5(cur, expectedPrivacyGen, expectedConnKey)) return null;
-      if ((cur.engineSessionId ?? sessionIdFor7(hostSessionId)) !== id) return null;
-      return { ...cur, wrote: true, hasEngineTurns: true };
-    });
-    if (!wroteSave.ok) {
-      debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
-      onPersistenceFailure?.("wrote_flag");
-      break;
-    }
-    if (!wroteSave.written) break;
-    if (typeof onBatchCommitted === "function") {
-      const keepGoing = onBatchCommitted(start2, end);
-      if (keepGoing === false) {
-        debug?.(`add stopped after batch offset=${start2}: batch commit handler requested stop`);
-        break;
-      }
-    }
-  }
-  return committed;
-}
-async function seal5(client, { hostSessionId, dataDir, signal, debug }) {
-  const state = readState7(dataDir, hostSessionId);
-  if (!state.wrote) {
-    debug("nothing written since the last seal; nothing to seal");
-    return false;
-  }
-  const id = engineSessionIdFor7(dataDir, hostSessionId);
-  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
-  mutateState7(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
-  debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
-  return true;
-}
-
-// clients/plugins/cursor/hooks/scripts/lib/sync-history.js
-var SYNC_COMMAND5 = COMMAND_PREFIX7 + "sync";
-function pythonJson5(value) {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(pythonJson5).join(", ")}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson5(value[k])}`).join(", ")}}`;
-}
-function ensureMessageId5(message) {
-  if (typeof message?.message_id === "string" && message.message_id) return message;
-  const canonical = pythonJson5({
-    attachments: (message.attachments ?? []).map((a) => ({
-      content_type: a.content_type,
-      data_base64: a.data_base64,
-      name: a.name
-    })),
-    content: message.content ?? "",
-    role: message.role,
-    sender_id: message.sender_id,
-    sender_name: message.sender_name ?? null,
-    timestamp: message.timestamp,
-    tool_call_id: message.tool_call_id ?? null,
-    tool_calls: (message.tool_calls ?? []).map((tc) => ({
-      function: { arguments: tc.function.arguments, name: tc.function.name },
-      id: tc.id,
-      type: tc.type ?? "function"
-    }))
-  });
-  const message_id = "gen_msg_" + createHash15("md5").update(canonical, "utf8").digest("hex");
-  return { ...message, message_id };
-}
-async function syncHistory5(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
-  const connKey = connectionKey7(config);
-  const state = readStateDetail7(config.dataDir, hostSessionId).state;
-  const transcriptPath = input.transcript_path ?? state.transcriptPath;
-  const userId = config.subject ?? "user";
-  const scan = snapshot ?? await scanCompactions7(transcriptPath);
-  const allTagged = scanToTaggedMessages11(scan, {
-    userId,
-    agentId: AGENT_NAME7,
-    prompts: state.prompts,
-    includeCompactions: "all",
-    emptyCompactionSummary: false
-  }).filter((t) => t.message.role !== "user" || parseCommand7(t.message.content) === null);
-  const saveEmptyFloor = async () => {
-    if (messageIds) return;
-    const floor = await transcriptFloor7(transcriptPath);
-    if (!floor) return;
-    mutateState7(
-      config.dataDir,
-      hostSessionId,
-      (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-          return null;
-        }
-        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
-      },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS7 }
-    );
-  };
-  if (!allTagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
-  }
-  if (engineLastSeq === null) {
-    const preOpen = readStateDetail7(config.dataDir, hostSessionId);
-    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
-      return "EverOS: sync stopped before opening session because upload state changed.";
-    }
-    const info = await ensureSessionDetail5(client, {
-      hostSessionId,
-      dataDir: config.dataDir,
-      cwd: input.cwd ?? process.cwd(),
-      memory: config.memory,
-      signal,
-      debug
-    });
-    engineLastSeq = info.lastSeq;
-  }
-  const allowedCompactions = syncCompactionPolicy5(scan, state, {
-    engineLastSeq: engineLastSeq ?? 0,
-    transcriptPath
-  });
-  const selected = messageIds ? new Set(messageIds) : null;
-  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId5(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
-  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
-  await onPrepared?.(tagged.map((t) => t.message));
-  if (!tagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
-  }
-  const prevIntentMatches = Boolean(
-    state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
-  );
-  const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
-  const syncIntent = prevIntentMatches ? state.syncIntent : {
-    engineLastSeqAtStart: engineLastSeq ?? 0,
-    ...scan.fileId ? { fileId: scan.fileId } : {},
-    ...transcriptPath ? { transcriptPath } : {},
-    ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
-    ...hasTrustedFrontier5(state, scan, transcriptPath) ? { frontierBefore: frontierIndex5(scan, state, transcriptPath) } : {}
-  };
-  let walAborted = false;
-  const walSave = mutateState7(
-    config.dataDir,
-    hostSessionId,
-    (cur) => {
-      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-        walAborted = true;
-        return null;
-      }
-      return { ...cur, syncIntent };
-    },
-    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS7 }
-  );
-  if (walAborted) {
-    return "EverOS: sync cancelled because upload state changed before sending messages.";
-  }
-  if (!walSave.ok) {
-    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND5}.`;
-  }
-  let persistenceFailed = false;
-  const onPersistenceFailure = () => {
-    persistenceFailed = true;
-  };
-  const onBatchCommitted = createBatchCommitter5({
-    dataDir: config.dataDir,
-    sessionId: hostSessionId,
-    privacyGen: syncGen,
-    connKey,
-    scan,
-    transcriptPath,
-    tagged,
-    sync: true,
-    freshEngine: engineLastSeq === 0,
-    onPersistenceFailure
-  });
-  const messages = tagged.map((t) => t.message);
-  const committed = await addMessages5(client, {
-    hostSessionId,
-    dataDir: config.dataDir,
-    messages,
-    signal,
-    debug,
-    expectedPrivacyGen: syncGen,
-    expectedConnKey: connKey,
-    onBatchCommitted,
-    onPersistenceFailure
-  });
-  if (persistenceFailed) {
-    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND5}.`;
-  }
-  const fullSync = committed === messages.length;
-  const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
-  if (fullSync) {
-    let abortedBySwitch = false;
-    const finalSave = mutateState7(
-      config.dataDir,
-      hostSessionId,
-      (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-          abortedBySwitch = true;
-          return null;
-        }
-        const next = { ...cur };
-        if (!selected) {
-          delete next.hadOffGap;
-          delete next.pendingCompactions;
-        }
-        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
-        const engineSet = new Set(next.engineCompactions ?? []);
-        const missingPlanned = (next.syncIntent?.plannedCompactions ?? []).filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
-        if (missingPlanned.length === 0) delete next.syncIntent;
-        const endIndex = selected ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1) : scan.lastEntryIndex;
-        const floor = next.privacyFloor;
-        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath && (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
-        if (transcriptPath && endIndex >= 0 && !laterFloor) {
-          next.privacyFloor = {
-            path: transcriptPath,
-            entryIndex: endIndex,
-            privacyGen: syncGen,
-            ...Number.isFinite(scan.ino) ? { ino: scan.ino } : {},
-            ...scan.fileId ? { fileId: scan.fileId } : {}
-          };
-        }
-        if (syncedTurns.length > 0) {
-          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath) ? [.../* @__PURE__ */ new Set([...next.allowedTurns ?? [], ...syncedTurns])] : syncedTurns;
-          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-        }
-        return next;
-      },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS7 }
-    );
-    if (abortedBySwitch) {
-      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
-    }
-    if (!finalSave.ok) {
-      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND5}.`;
-    }
-  } else {
-    const latest = readStateDetail7(config.dataDir, hostSessionId);
-    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
-      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
-    }
-  }
-  if (fullSync) onSynced?.(committed);
-  const after = readStateDetail7(config.dataDir, hostSessionId).state;
-  const project = after.boundProject ?? after.project;
-  const where = project ? `project ${project.name}` : "your personal space";
-  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND5} again to retry the remaining messages.` : "";
-  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
-}
-
-// clients/plugins/cursor/hooks/scripts/lib/commands.js
-var typed5 = (name) => `${COMMAND_PREFIX7}${name}`;
-var SAVE_FAILED5 = "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
-async function lockPersonal5(client, hostSessionId, config, signal, expectedGen) {
-  const key = connectionKey7(config);
-  const binding = () => applyConnectionScope7(readState7(config.dataDir, hostSessionId), key).state;
-  const engineId = (state) => state.engineSessionId ?? sessionIdFor7(hostSessionId);
-  const probe = async (id) => {
-    try {
-      const found = await client.getSession(id, signal);
-      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
-      return found;
-    } catch (error) {
-      if (error.status !== 404) throw error;
-      return null;
-    }
-  };
-  const before = binding();
-  let session = await probe(engineId(before));
-  if (!session) {
-    const current = binding();
-    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
-      session = await probe(engineId(current));
-    }
-  }
-  if (session && session.project_id !== null) {
-    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
-    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${typed5("personal")}, or forget this session in the EverOS Console first.`;
-  }
-  const saved = mutateState7(config.dataDir, hostSessionId, (state) => {
-    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
-    const next = {
-      ...applyConnectionScope7(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
-      destination: "personal",
-      project: null,
-      personalConfirmed: session?.project_id === null
-    };
-    delete next.boundProject;
-    delete next.live;
-    delete next.liveShown;
-    return next;
-  });
-  if (!saved.ok) return SAVE_FAILED5;
-  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
-}
-
-// clients/plugins/cursor/hooks/scripts/lib/generic-turn.js
 var INJECTED_EVEROS_CONTEXT5 = /<everos_context\b[^>]*>[\s\S]*?<\/everos_context>/gi;
 var INJECTED_EVEROS_BLOCK5 = /(?:<everos_(?:memory|team_rules|live_work|project_overview)\b[^>]*>[\s\S]*?<\/everos_(?:memory|team_rules|live_work|project_overview)>|\[EverOS command result — tell the user verbatim[^\]]*\][\s\S]*?(?=\n\n|$))/gi;
 var INVITE_CODE_RE5 = /evr-inv-[a-z2-7]+/gi;
@@ -14197,10 +9548,570 @@ function toEverosTurnMessages5(rawMessages, { userId = "user", agentId = "agent"
 import fs13 from "node:fs/promises";
 
 // clients/plugins/cursor/hooks/scripts/lib/generic-transcript.js
-import { createHash as createHash16 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 import fs12 from "node:fs/promises";
+
+// clients/plugins/cursor/hooks/scripts/lib/state.js
+import fs11 from "node:fs";
+import path8 from "node:path";
+import { createHash as createHash10 } from "node:crypto";
+
+// clients/plugins/cursor/hooks/scripts/lib/state-data.js
+var LEDGER_KEYS7 = ["tasks", "lines", "states", "constraints", "experiences"];
+var ENGINE_SESSION_KEYS7 = [
+  "ledger",
+  "allowedTurns",
+  "allowedTurnsPath",
+  "appliedCompactions",
+  "appliedFileId",
+  "engineCompactions",
+  "engineCompactionCount",
+  "pendingCompactions",
+  "hasEngineTurns",
+  "syncIntent"
+];
+var LOCAL_FRONTIER_KEYS7 = [
+  "lastCommittedTurnId",
+  "lastCommittedEntryIndex",
+  "committedTranscriptPath",
+  "committedFileId",
+  "committedMessageIds",
+  "transcriptCursor"
+];
+var ENGINE_HISTORY_KEYS7 = [...ENGINE_SESSION_KEYS7, ...LOCAL_FRONTIER_KEYS7];
+var CONNECTION_SCOPED_KEYS7 = [
+  "wrote",
+  "recalls",
+  "project",
+  "boundProject",
+  "initialProject",
+  "destination",
+  "engineSessionId",
+  "personalConfirmed",
+  "intent",
+  "live",
+  "liveShown",
+  "writeMode",
+  "engineStatus",
+  "compactionGen",
+  ...ENGINE_HISTORY_KEYS7
+];
+var MAX_SAVED_CONNECTIONS7 = 8;
+function isPlainObject7(v) {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+function stringList7(raw, max) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of raw) {
+    if (typeof item !== "string" || !item || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out.length > max ? out.slice(-max) : out;
+}
+function nonEmptyLedger7(raw) {
+  if (!isPlainObject7(raw)) return void 0;
+  const parsed = {};
+  let any = false;
+  for (const key of LEDGER_KEYS7) {
+    const list = stringList7(raw[key], STATE_MAX_LEDGER_IDS7);
+    parsed[key] = list;
+    if (list.length > 0) any = true;
+  }
+  return any ? parsed : void 0;
+}
+function parseTurnAuth7(raw) {
+  if (!isPlainObject7(raw)) return void 0;
+  const out = {};
+  const keys = Object.keys(raw).slice(-STATE_MAX_PROMPTS7);
+  for (const k of keys) {
+    const v = raw[k];
+    if (!isPlainObject7(v) || !Number.isInteger(v.privacyGen) || v.privacyGen < 0) continue;
+    out[k] = {
+      privacyGen: v.privacyGen,
+      ...typeof v.connKey === "string" && v.connKey ? { connKey: v.connKey } : {},
+      ...v.denied === true ? { denied: true } : {}
+    };
+  }
+  return Object.keys(out).length > 0 ? out : void 0;
+}
+function parseCursor7(raw) {
+  if (!isPlainObject7(raw)) return void 0;
+  if (typeof raw.path !== "string" || !raw.path || !Number.isInteger(raw.offset) || raw.offset < 0 || !Number.isInteger(raw.baseIndex) || raw.baseIndex < 0) {
+    return void 0;
+  }
+  return {
+    path: raw.path,
+    offset: raw.offset,
+    baseIndex: raw.baseIndex,
+    ...Number.isFinite(raw.ino) ? { ino: raw.ino } : {},
+    ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {},
+    ...typeof raw.anchorHash === "string" && raw.anchorHash ? { anchorHash: raw.anchorHash } : {},
+    ...typeof raw.activeTurnId === "string" && raw.activeTurnId ? { activeTurnId: raw.activeTurnId } : {}
+  };
+}
+function parsePrivacyFloor7(raw) {
+  if (!isPlainObject7(raw)) return void 0;
+  if (typeof raw.path !== "string" || !raw.path || !Number.isInteger(raw.entryIndex) || raw.entryIndex < -1 || !Number.isInteger(raw.privacyGen) || raw.privacyGen < 0) {
+    return void 0;
+  }
+  return {
+    path: raw.path,
+    entryIndex: raw.entryIndex,
+    privacyGen: raw.privacyGen,
+    ...Number.isFinite(raw.ino) ? { ino: raw.ino } : {},
+    ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {}
+  };
+}
+function parseSyncIntent7(raw) {
+  if (!isPlainObject7(raw)) return void 0;
+  if (!Number.isInteger(raw.engineLastSeqAtStart) || raw.engineLastSeqAtStart < 0 || !raw.fileId && !raw.transcriptPath) {
+    return void 0;
+  }
+  const plannedCompactions = stringList7(raw.plannedCompactions, STATE_MAX_COMPACTIONS7);
+  return {
+    engineLastSeqAtStart: raw.engineLastSeqAtStart,
+    ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {},
+    ...typeof raw.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
+    ...plannedCompactions.length > 0 ? { plannedCompactions } : {},
+    ...Number.isInteger(raw.frontierBefore) && raw.frontierBefore >= -1 ? { frontierBefore: raw.frontierBefore } : {}
+  };
+}
+function parseConnectionFields7(raw) {
+  const bound = isPlainObject7(raw?.boundProject) && typeof raw.boundProject.id === "string" && raw.boundProject.id.trim();
+  const destination2 = ["auto", "personal", "project"].includes(raw?.destination) ? raw.destination : raw?.destination === void 0 && bound ? "project" : "auto";
+  const ledger = nonEmptyLedger7(raw?.ledger);
+  const allowedTurns = stringList7(raw?.allowedTurns, STATE_MAX_ALLOWED_TURNS7);
+  const appliedCompactions = stringList7(raw?.appliedCompactions ?? raw?.seenCompactions, STATE_MAX_COMPACTIONS7);
+  const engineCompactions = stringList7(raw?.engineCompactions, STATE_MAX_COMPACTIONS7);
+  const pendingCompactions = stringList7(raw?.pendingCompactions, STATE_MAX_COMPACTIONS7);
+  const engineCompactionCount = Number.isInteger(raw?.engineCompactionCount) && raw.engineCompactionCount >= engineCompactions.length ? raw.engineCompactionCount : engineCompactions.length;
+  const transcriptCursor = parseCursor7(raw?.transcriptCursor);
+  const syncIntent = parseSyncIntent7(raw?.syncIntent);
+  const committedMessageIds = stringList7(raw?.committedMessageIds, STATE_MAX_COMMITTED_IDS7);
+  return {
+    destination: destination2,
+    ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
+    ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
+    ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
+    wrote: raw?.wrote === true,
+    recalls: Number.isInteger(raw?.recalls) && raw.recalls >= 0 ? raw.recalls : 0,
+    ...isPlainObject7(raw?.boundProject) && typeof raw.boundProject.id === "string" && raw.boundProject.id ? { boundProject: { id: raw.boundProject.id, name: String(raw.boundProject.name ?? raw.boundProject.id) } } : {},
+    ...typeof raw?.intent === "string" && raw.intent ? { intent: raw.intent } : {},
+    ...isPlainObject7(raw?.live) ? { live: raw.live } : {},
+    ...typeof raw?.liveShown === "string" ? { liveShown: raw.liveShown } : {},
+    ...raw?.project === null || isPlainObject7(raw?.project) && typeof raw.project.id === "string" ? { project: raw.project && { id: raw.project.id, name: String(raw.project.name ?? raw.project.id) } } : {},
+    ...["auto", "work", "chat"].includes(raw?.writeMode) ? { writeMode: raw.writeMode } : {},
+    ...isPlainObject7(raw?.engineStatus) && typeof raw.engineStatus.key === "string" ? { engineStatus: raw.engineStatus } : {},
+    ...ledger ? { ledger } : {},
+    ...allowedTurns.length > 0 ? { allowedTurns } : {},
+    ...typeof raw?.allowedTurnsPath === "string" && raw.allowedTurnsPath ? { allowedTurnsPath: raw.allowedTurnsPath } : {},
+    ...Number.isInteger(raw?.compactionGen) && raw.compactionGen > 0 ? { compactionGen: raw.compactionGen } : {},
+    ...appliedCompactions.length > 0 ? { appliedCompactions } : {},
+    ...typeof raw?.appliedFileId === "string" && raw.appliedFileId ? { appliedFileId: raw.appliedFileId } : {},
+    ...engineCompactions.length > 0 ? { engineCompactions } : {},
+    ...engineCompactionCount > 0 ? { engineCompactionCount } : {},
+    ...pendingCompactions.length > 0 ? { pendingCompactions } : {},
+    ...typeof raw?.lastCommittedTurnId === "string" && raw.lastCommittedTurnId ? { lastCommittedTurnId: raw.lastCommittedTurnId } : {},
+    ...Number.isInteger(raw?.lastCommittedEntryIndex) && raw.lastCommittedEntryIndex >= 0 ? { lastCommittedEntryIndex: raw.lastCommittedEntryIndex } : {},
+    ...typeof raw?.committedTranscriptPath === "string" && raw.committedTranscriptPath ? { committedTranscriptPath: raw.committedTranscriptPath } : {},
+    ...typeof raw?.committedFileId === "string" && raw.committedFileId ? { committedFileId: raw.committedFileId } : {},
+    ...committedMessageIds.length > 0 ? { committedMessageIds } : {},
+    ...raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {},
+    ...transcriptCursor ? { transcriptCursor } : {},
+    ...syncIntent ? { syncIntent } : {}
+  };
+}
+function parseSavedConnections7(raw) {
+  if (!isPlainObject7(raw)) return void 0;
+  const out = {};
+  for (const key of Object.keys(raw).slice(-MAX_SAVED_CONNECTIONS7)) {
+    if (isPlainObject7(raw[key])) out[key] = parseConnectionFields7(raw[key]);
+  }
+  return Object.keys(out).length > 0 ? out : void 0;
+}
+function isValidDiskState7(raw) {
+  if (!isPlainObject7(raw)) return false;
+  if ("upload" in raw && typeof raw.upload !== "boolean") return false;
+  if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
+  if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
+  if ("compactionGen" in raw && (!Number.isInteger(raw.compactionGen) || raw.compactionGen < 0)) return false;
+  if ("turnAuth" in raw && !isPlainObject7(raw.turnAuth)) return false;
+  if ("privacyFloor" in raw && !isPlainObject7(raw.privacyFloor)) return false;
+  return true;
+}
+function parseState7(raw) {
+  const connFields = parseConnectionFields7(raw);
+  const turnAuth = parseTurnAuth7(raw?.turnAuth);
+  const privacyFloor = parsePrivacyFloor7(raw?.privacyFloor);
+  const savedConnections = parseSavedConnections7(raw?.savedConnections);
+  return {
+    wrote: connFields.wrote,
+    warned: raw?.warned === true,
+    recalls: connFields.recalls,
+    prompts: isPlainObject7(raw?.prompts) ? raw.prompts : {},
+    upload: raw?.upload !== false,
+    ...typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
+    ...Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {},
+    ...raw?.hadOffGap === true ? { hadOffGap: true } : {},
+    ...turnAuth ? { turnAuth } : {},
+    ...privacyFloor ? { privacyFloor } : {},
+    ...typeof raw?.connKey === "string" && raw.connKey ? { connKey: raw.connKey } : {},
+    ...savedConnections ? { savedConnections } : {},
+    ...connFields
+  };
+}
+function extractConnectionFields7(state) {
+  const snap = {};
+  for (const key of CONNECTION_SCOPED_KEYS7) {
+    if (key in state) snap[key] = state[key];
+  }
+  return parseConnectionFields7(snap);
+}
+function applyConnectionScope7(cur, nextKey) {
+  if (!nextKey) return { state: cur, changed: false, switched: false };
+  if (!cur.connKey) {
+    return { state: { ...cur, connKey: nextKey }, changed: true, switched: false };
+  }
+  if (cur.connKey === nextKey) {
+    return { state: cur, changed: false, switched: false };
+  }
+  const saved = { ...cur.savedConnections ?? {} };
+  saved[cur.connKey] = extractConnectionFields7(cur);
+  const restored = saved[nextKey] ? parseConnectionFields7(saved[nextKey]) : parseConnectionFields7({});
+  delete saved[nextKey];
+  const next = {
+    warned: cur.warned,
+    prompts: cur.prompts,
+    upload: cur.upload,
+    ...cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {},
+    ...cur.privacyGen ? { privacyGen: cur.privacyGen } : {},
+    ...cur.hadOffGap ? { hadOffGap: true } : {},
+    ...cur.turnAuth ? { turnAuth: cur.turnAuth } : {},
+    ...cur.privacyFloor ? { privacyFloor: cur.privacyFloor } : {},
+    connKey: nextKey,
+    ...Object.keys(saved).length > 0 ? { savedConnections: saved } : {},
+    ...restored
+  };
+  if (cur.destination === "personal") {
+    next.destination = "personal";
+    next.project = null;
+    next.personalConfirmed = restored.destination === "personal" && restored.personalConfirmed === true;
+    delete next.boundProject;
+    delete next.live;
+    delete next.liveShown;
+  }
+  return { state: next, changed: true, switched: true };
+}
+function replaceEngineIdentity7(state, id) {
+  if (state.engineSessionId === id) return state;
+  const next = { ...state, engineSessionId: id, wrote: false, compactionGen: (state.compactionGen ?? 0) + 1 };
+  for (const key of ENGINE_SESSION_KEYS7) delete next[key];
+  return next;
+}
+
+// clients/plugins/cursor/hooks/scripts/lib/state.js
+var EMPTY7 = () => ({ wrote: false, warned: false, recalls: 0, prompts: {}, upload: true, destination: "auto" });
+var SLEEP_BUFFER7 = new Int32Array(new SharedArrayBuffer(4));
+var CORRUPT_LOCK_REAP_MS7 = 6e4;
+function sleepSync7(ms) {
+  if (ms > 0) Atomics.wait(SLEEP_BUFFER7, 0, 0, ms);
+}
+function connectionKey7(config, subject = config?.subject ?? null) {
+  if (!config || !config.url && !config.key) return null;
+  const keyTag = config.key ? createHash10("sha256").update(config.key).digest("hex").slice(0, 12) : null;
+  return JSON.stringify([config.url ?? null, config.profile ?? "default", subject ?? config.subject ?? null, keyTag]);
+}
+function sessionIdFor7(hostSessionId) {
+  const raw = String(hostSessionId ?? "").trim();
+  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : `h${createHash10("sha256").update(raw).digest("hex").slice(0, 40)}`;
+}
+function engineSessionIdFor7(dataDir, hostSessionId) {
+  return readState7(dataDir, hostSessionId).engineSessionId || sessionIdFor7(hostSessionId);
+}
+function nextEngineSessionId7(baseId, attempt) {
+  if (!Number.isSafeInteger(attempt) || attempt < 2) throw new RangeError("invalid session attempt");
+  const suffix = `-r${attempt}`;
+  return `${sessionIdFor7(baseId).slice(0, 64 - suffix.length)}${suffix}`;
+}
+function stateDir7(dataDir) {
+  return path8.join(dataDir, "state");
+}
+function statePath7(dataDir, hostSessionId) {
+  return path8.join(stateDir7(dataDir), `${sessionIdFor7(hostSessionId)}.json`);
+}
+function readStateDetail7(dataDir, hostSessionId) {
+  const file = statePath7(dataDir, hostSessionId);
+  try {
+    const raw = JSON.parse(fs11.readFileSync(file, "utf8"));
+    if (!isValidDiskState7(raw)) {
+      return { ok: false, missing: false, state: { ...EMPTY7(), upload: false }, reason: "corrupt" };
+    }
+    return { ok: true, missing: false, state: parseState7(raw) };
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return { ok: true, missing: true, state: EMPTY7() };
+    }
+    return { ok: false, missing: false, state: { ...EMPTY7(), upload: false }, reason: "read_error", error };
+  }
+}
+function readState7(dataDir, hostSessionId) {
+  return readStateDetail7(dataDir, hostSessionId).state;
+}
+function isPidAlive7(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+function tryReapDeadLock7(lockPath) {
+  let statBefore;
+  let text;
+  try {
+    statBefore = fs11.statSync(lockPath);
+    text = fs11.readFileSync(lockPath, "utf8");
+  } catch {
+    return false;
+  }
+  let dead = false;
+  if (text.trim() !== "") {
+    try {
+      const parsed = JSON.parse(text);
+      if (Number.isInteger(parsed?.pid) && parsed.pid > 0) {
+        if (isPidAlive7(parsed.pid)) return false;
+        dead = true;
+      }
+    } catch {
+    }
+  }
+  if (!dead && Date.now() - statBefore.mtimeMs <= CORRUPT_LOCK_REAP_MS7) {
+    return false;
+  }
+  try {
+    const statAfter = fs11.statSync(lockPath);
+    if (statAfter.ino !== statBefore.ino || statAfter.mtimeMs !== statBefore.mtimeMs) {
+      return false;
+    }
+    fs11.unlinkSync(lockPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function acquireLock7(lockPath, timeoutMs) {
+  const deadline8 = Date.now() + Math.max(0, timeoutMs);
+  let delay = 5;
+  while (true) {
+    try {
+      const fd = fs11.openSync(lockPath, "wx", 384);
+      try {
+        fs11.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+      } finally {
+        fs11.closeSync(fd);
+      }
+      return true;
+    } catch (error) {
+      if (error?.code !== "EEXIST") return false;
+      if (tryReapDeadLock7(lockPath)) continue;
+      const left = deadline8 - Date.now();
+      if (left <= 0) return false;
+      sleepSync7(Math.min(delay, left));
+      delay = Math.min(delay * 2, 25);
+    }
+  }
+}
+function releaseLock7(lockPath) {
+  try {
+    fs11.unlinkSync(lockPath);
+  } catch {
+  }
+}
+function atomicWrite7(file, state) {
+  const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+  try {
+    fs11.writeFileSync(temp, JSON.stringify(state), { mode: 384 });
+    fs11.chmodSync(temp, 384);
+    fs11.renameSync(temp, file);
+    return true;
+  } catch {
+    try {
+      fs11.unlinkSync(temp);
+    } catch {
+    }
+    return false;
+  }
+}
+function mutateState7(dataDir, hostSessionId, mutator, options = {}) {
+  const timeoutMs = options.timeoutMs ?? STATE_LOCK_TIMEOUT_MS7;
+  const allowCorruptReset = options.allowCorruptReset === true;
+  const file = statePath7(dataDir, hostSessionId);
+  const lockPath = `${file}.lock`;
+  try {
+    fs11.mkdirSync(path8.dirname(file), { recursive: true });
+  } catch {
+    return { ok: false, written: false, reason: "io_error", state: null };
+  }
+  if (!acquireLock7(lockPath, timeoutMs)) {
+    return { ok: false, written: false, reason: "lock_timeout", state: null };
+  }
+  try {
+    const loaded = readStateDetail7(dataDir, hostSessionId);
+    if (!loaded.ok && !allowCorruptReset) {
+      return { ok: false, written: false, reason: loaded.reason ?? "read_error", state: null };
+    }
+    const base = loaded.ok ? loaded.state : EMPTY7();
+    const next = mutator(base, { loadedOk: loaded.ok, missing: loaded.missing });
+    if (next === null || next === void 0) {
+      return { ok: true, written: false, state: base };
+    }
+    const normalized = parseState7(next);
+    if (!atomicWrite7(file, normalized)) {
+      return { ok: false, written: false, reason: "io_error", state: null };
+    }
+    return { ok: true, written: true, state: normalized };
+  } finally {
+    releaseLock7(lockPath);
+  }
+}
+
+// clients/plugins/cursor/hooks/scripts/lib/compaction.js
+function hasTrustedFrontier5(state, scan, transcriptPath = null) {
+  if (state?.committedFileId && scan?.fileId) return true;
+  if (Number.isInteger(state?.lastCommittedEntryIndex) && state.lastCommittedEntryIndex >= 0 && (!state.committedTranscriptPath || !transcriptPath || state.committedTranscriptPath === transcriptPath)) {
+    return true;
+  }
+  if (state?.lastCommittedTurnId && scan?.turnEnd?.has(state.lastCommittedTurnId)) return true;
+  return false;
+}
+function fileHeadHash5(fileId) {
+  if (typeof fileId !== "string") return null;
+  const sep = fileId.indexOf(":");
+  return sep !== -1 ? fileId.slice(sep + 1) : null;
+}
+function overlapFrontier5(scan, state) {
+  let best = -1;
+  if (state?.lastCommittedTurnId) {
+    const tidIdx = scan?.turnEnd?.get(state.lastCommittedTurnId);
+    if (Number.isInteger(tidIdx)) best = Math.max(best, tidIdx);
+  }
+  if (Array.isArray(state?.committedMessageIds) && scan?.messageIndex instanceof Map) {
+    for (const mid of state.committedMessageIds) {
+      const idx = scan.messageIndex.get(mid);
+      if (Number.isInteger(idx)) best = Math.max(best, idx);
+    }
+  }
+  return best;
+}
+function frontierIndex5(scan, state, transcriptPath = null) {
+  if (!scan) return Infinity;
+  if (state?.committedFileId && scan.fileId) {
+    if (state.committedFileId === scan.fileId) {
+      return Number.isInteger(state.lastCommittedEntryIndex) && state.lastCommittedEntryIndex >= 0 ? state.lastCommittedEntryIndex : -1;
+    }
+    const overlap = overlapFrontier5(scan, state);
+    if (overlap >= 0) return overlap;
+    const oldHead = fileHeadHash5(state.committedFileId);
+    const newHead = fileHeadHash5(scan.fileId);
+    if (oldHead && newHead && oldHead === newHead) return Infinity;
+    return -1;
+  }
+  if (Number.isInteger(state?.lastCommittedEntryIndex) && state.lastCommittedEntryIndex >= 0 && (!state.committedTranscriptPath || !transcriptPath || state.committedTranscriptPath === transcriptPath)) {
+    return state.lastCommittedEntryIndex;
+  }
+  if (state?.lastCommittedTurnId) {
+    const idx = scan.turnEnd?.get(state.lastCommittedTurnId);
+    return idx !== void 0 ? idx : Infinity;
+  }
+  if (state?.hasEngineTurns || state?.wrote) {
+    return Infinity;
+  }
+  return -1;
+}
+function applyCompactionReset5(cur, scan, candidateComps) {
+  if (!candidateComps?.length) return { next: cur, reset: false };
+  const applied = new Set(cur.appliedCompactions ?? []);
+  const sameFileGen = !cur.appliedFileId || !scan?.fileId || cur.appliedFileId === scan.fileId;
+  let maxAppliedIdx = -1;
+  if (sameFileGen) {
+    for (const c of scan?.compactions ?? []) {
+      if (applied.has(c.id) && c.entryIndex > maxAppliedIdx) maxAppliedIdx = c.entryIndex;
+    }
+  }
+  const fresh = candidateComps.filter((c) => !applied.has(c.id) && c.entryIndex > maxAppliedIdx);
+  if (fresh.length === 0) return { next: cur, reset: false };
+  const appliedCompactions = [...cur.appliedCompactions ?? [], ...fresh.map((c) => c.id)].slice(-STATE_MAX_COMPACTIONS7);
+  const next = {
+    ...cur,
+    compactionGen: (cur.compactionGen ?? 0) + 1,
+    appliedCompactions,
+    ...scan?.fileId ? { appliedFileId: scan.fileId } : {}
+  };
+  delete next.ledger;
+  return { next, reset: true };
+}
+function recordCommittedCompactions5(cur, committedIds, { reset = false } = {}) {
+  const unique = [...new Set((committedIds ?? []).filter((id) => typeof id === "string" && id))];
+  if (reset) {
+    const next = { ...cur };
+    if (unique.length > 0) {
+      next.engineCompactions = unique.slice(-STATE_MAX_COMPACTIONS7);
+      next.engineCompactionCount = unique.length;
+    } else {
+      delete next.engineCompactions;
+      delete next.engineCompactionCount;
+    }
+    return next;
+  }
+  if (unique.length === 0) return cur;
+  const prevList = cur.engineCompactions ?? [];
+  const prevSet = new Set(prevList);
+  const added = unique.filter((id) => !prevSet.has(id));
+  if (added.length === 0) return cur;
+  const prevCount = Math.max(cur.engineCompactionCount ?? 0, prevList.length);
+  return {
+    ...cur,
+    engineCompactions: [...prevList, ...added].slice(-STATE_MAX_COMPACTIONS7),
+    engineCompactionCount: prevCount + added.length
+  };
+}
+function syncCompactionPolicy5(scan, state, { engineLastSeq, transcriptPath = null }) {
+  if (!scan?.compactions?.length) return /* @__PURE__ */ new Set();
+  if (engineLastSeq === 0) {
+    return new Set(scan.compactions.map((c) => c.id));
+  }
+  const engineSet = new Set(state?.engineCompactions ?? []);
+  const intent = state?.syncIntent;
+  const intentMatches = Boolean(
+    intent && (intent.fileId && scan.fileId && intent.fileId === scan.fileId || !intent.fileId && intent.transcriptPath && intent.transcriptPath === transcriptPath)
+  );
+  if (intentMatches) {
+    if (intent.engineLastSeqAtStart === 0) {
+      return new Set(scan.compactions.filter((c) => !engineSet.has(c.id)).map((c) => c.id));
+    }
+    if (Number.isInteger(intent.frontierBefore) && intent.frontierBefore >= -1) {
+      return new Set(
+        scan.compactions.filter((c) => c.entryIndex > intent.frontierBefore && !engineSet.has(c.id)).map((c) => c.id)
+      );
+    }
+  }
+  if (hasTrustedFrontier5(state, scan, transcriptPath)) {
+    const frontier = frontierIndex5(scan, state, transcriptPath);
+    if (!Number.isFinite(frontier)) return /* @__PURE__ */ new Set();
+    return new Set(
+      scan.compactions.filter((c) => c.entryIndex > frontier && !engineSet.has(c.id)).map((c) => c.id)
+    );
+  }
+  return /* @__PURE__ */ new Set();
+}
+
+// clients/plugins/cursor/hooks/scripts/lib/generic-transcript.js
 function lineDigest4(text) {
-  return createHash16("sha256").update(String(text ?? "")).digest("hex").slice(0, 16);
+  return createHash11("sha256").update(String(text ?? "")).digest("hex").slice(0, 16);
 }
 function fileIdentity4(ino, rawText) {
   if (!Number.isFinite(ino)) return null;
@@ -14397,7 +10308,7 @@ function isCleanupTurn2(scan, turnId) {
   }
   return false;
 }
-function scanToTaggedMessages12(scan, { userId = "user", agentId = AGENT_NAME7, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
+function scanToTaggedMessages11(scan, { userId = "user", agentId = AGENT_NAME7, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const staged = [];
   const knownByTurn = /* @__PURE__ */ new Map();
   const turnFirstIndex = /* @__PURE__ */ new Map();
@@ -14463,7 +10374,7 @@ function scanToTaggedMessages12(scan, { userId = "user", agentId = AGENT_NAME7, 
 }
 function turnToTaggedMessages11(scan, turnId, { userId = "user", agentId = AGENT_NAME7, allowedCompactions = /* @__PURE__ */ new Set(), emptyCompactionSummary = false } = {}) {
   if (!turnId) {
-    return scanToTaggedMessages12(scan, {
+    return scanToTaggedMessages11(scan, {
       userId,
       agentId,
       includeCompactions: allowedCompactions,
@@ -14652,8 +10563,8 @@ async function scanCompactionsIncremental7(transcriptPath) {
   const scan = await scanCompactions7(transcriptPath);
   return { scan, nextCursor: null };
 }
-function scanToTaggedMessages11(scan, opts = {}) {
-  return scanToTaggedMessages12(scan, { agentId: "cursor", ...opts });
+function scanToTaggedMessages12(scan, opts = {}) {
+  return scanToTaggedMessages11(scan, { agentId: "cursor", ...opts });
 }
 function turnToTaggedMessages12(scan, turnId, opts = {}) {
   return turnToTaggedMessages11(scan, turnId, { agentId: "cursor", ...opts });
@@ -14668,12 +10579,12 @@ async function readConversationBefore7(transcriptPath, { allowedTurns, allowedTu
 }
 async function readAllMessages7(transcriptPath, { userId = "user", agentId = "cursor", includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const scan = await scanCompactions7(transcriptPath);
-  return scanToTaggedMessages11(scan, { userId, agentId, includeCompactions, emptyCompactionSummary }).map((r) => r.message);
+  return scanToTaggedMessages12(scan, { userId, agentId, includeCompactions, emptyCompactionSummary }).map((r) => r.message);
 }
 async function readLatestTurn2(transcriptPath, fallback, { userId = "user", agentId = "cursor", turnKey = "cursor" } = {}) {
   const scan = await scanCompactions7(transcriptPath);
   if (scan.lastUserWasCommand || isCleanupTurn2(scan, scan.turnOrder?.at(-1))) return [];
-  const fromDisk = scanToTaggedMessages11(scan, { userId, agentId, includeCompactions: "none" }).map((r) => r.message);
+  const fromDisk = scanToTaggedMessages12(scan, { userId, agentId, includeCompactions: "none" }).map((r) => r.message);
   if (fromDisk.length) {
     let start2 = fromDisk.length - 1;
     while (start2 > 0 && fromDisk[start2].role !== "user") start2--;
@@ -14687,7 +10598,7 @@ async function readLatestTurn2(transcriptPath, fallback, { userId = "user", agen
 }
 
 // clients/plugins/claude-code/hooks/scripts/lib/sync-history.js
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 
 // clients/plugins/claude-code/hooks/scripts/lib/compaction.js
 function hasTrustedFrontier6(state, scan, transcriptPath = null) {
@@ -14820,7 +10731,7 @@ function syncCompactionPolicy6(scan, state, { engineLastSeq, transcriptPath = nu
 }
 
 // clients/plugins/claude-code/hooks/scripts/lib/progress.js
-function summarizeBatch6(entries) {
+function summarizeBatch(entries) {
   let endIndex = -1;
   const compactionIds = [];
   const messageIds = [];
@@ -14831,12 +10742,12 @@ function summarizeBatch6(entries) {
   }
   return { endIndex, compactionIds, messageIds };
 }
-function markComplete6(next, scan, turnId) {
+function markComplete(next, scan, turnId) {
   if (!turnId) return;
   const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
   if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
 }
-function advanceCommittedBatch6(current, batch, {
+function advanceCommittedBatch(current, batch, {
   scan,
   transcriptPath,
   compactions,
@@ -14863,7 +10774,7 @@ function advanceCommittedBatch6(current, batch, {
     const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
     next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS);
   }
-  if (!late) markComplete6(next, scan, completedTurn);
+  if (!late) markComplete(next, scan, completedTurn);
   if (next.pendingCompactions?.length) {
     const known = new Set(next.engineCompactions ?? []);
     const remaining = next.pendingCompactions.filter(
@@ -14874,10 +10785,10 @@ function advanceCommittedBatch6(current, batch, {
   }
   return next;
 }
-function stillAuthorized6(cur, privacyGen, connKey) {
+function stillAuthorized(cur, privacyGen, connKey) {
   return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
 }
-function createBatchCommitter6({
+function createBatchCommitter({
   dataDir,
   sessionId,
   privacyGen,
@@ -14895,12 +10806,12 @@ function createBatchCommitter6({
   const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS } : {};
   return (start2, end) => {
     const entries = tagged.slice(start2, end);
-    const batch = summarizeBatch6(entries);
+    const batch = summarizeBatch(entries);
     const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
     const saved = mutateState(dataDir, sessionId, (cur) => {
-      if (!stillAuthorized6(cur, privacyGen, connKey)) return null;
+      if (!stillAuthorized(cur, privacyGen, connKey)) return null;
       if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
-      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch6(cur, batch, {
+      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch(cur, batch, {
         scan,
         transcriptPath,
         compactions,
@@ -14908,14 +10819,14 @@ function createBatchCommitter6({
         completedTurn,
         resetEngine: freshEngine && start2 === 0
       });
-      if (capturedTurn && completedTurn) allowContext6(next, capturedTurn, transcriptPath);
+      if (capturedTurn && completedTurn) allowContext(next, capturedTurn, transcriptPath);
       return next;
     }, options);
     if (!saved.ok) onPersistenceFailure?.("batch_progress");
     return saved.ok && saved.written;
   };
 }
-function allowContext6(next, turnId, transcriptPath) {
+function allowContext(next, turnId, transcriptPath) {
   const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
   const base = samePath ? next.allowedTurns ?? [] : [];
   next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
@@ -14923,10 +10834,10 @@ function allowContext6(next, turnId, transcriptPath) {
 }
 
 // clients/plugins/claude-code/hooks/scripts/lib/anchors.js
-import { execFileSync as execFileSync6 } from "node:child_process";
-function defaultGitRunner6(args, cwd) {
+import { execFileSync } from "node:child_process";
+function defaultGitRunner(args, cwd) {
   try {
-    const out = execFileSync6("git", ["-C", cwd, ...args], {
+    const out = execFileSync("git", ["-C", cwd, ...args], {
       encoding: "utf8",
       // These run before the recall deadline starts, inside the hook's own timeout.
       timeout: 1e3,
@@ -14938,7 +10849,7 @@ function defaultGitRunner6(args, cwd) {
     return null;
   }
 }
-function normalizeRemote6(raw) {
+function normalizeRemote(raw) {
   let s = String(raw ?? "").trim();
   if (!s) return null;
   s = s.replace(/\/+$/, "").replace(/\.git$/, "");
@@ -14962,9 +10873,9 @@ function normalizeRemote6(raw) {
   if (!host) return null;
   return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
 }
-function resolveAnchors6(cwd, gitRunner = defaultGitRunner6) {
+function resolveAnchors(cwd, gitRunner = defaultGitRunner) {
   const anchors = [];
-  const remote = normalizeRemote6(gitRunner(["config", "--get", "remote.origin.url"], cwd));
+  const remote = normalizeRemote(gitRunner(["config", "--get", "remote.origin.url"], cwd));
   if (remote) anchors.push(`git_remote=${remote}`);
   const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
   if (where) anchors.push(`path=${where}`);
@@ -14972,7 +10883,7 @@ function resolveAnchors6(cwd, gitRunner = defaultGitRunner6) {
 }
 
 // clients/plugins/claude-code/hooks/scripts/lib/everos.js
-var EverosError6 = class extends Error {
+var EverosError = class extends Error {
   constructor(status2, code, message, details) {
     super(message);
     this.name = "EverosError";
@@ -14981,21 +10892,21 @@ var EverosError6 = class extends Error {
     this.details = details ?? null;
   }
 };
-function deadline6(ms) {
+function deadline(ms) {
   return AbortSignal.timeout(ms);
 }
-function describeError6(error) {
+function describeError(error) {
   if (error?.code === "NETWORK_ERROR") return "unreachable";
   if (error?.code === "TIMEOUT") return "not answering";
   if (error?.status === 401) return "refused the key (401)";
   if (error?.status) return `answered ${error.status}${error.code ? ` ${error.code}` : ""}`;
   return String(error?.message ?? error);
 }
-function createClient6(config) {
+function createClient(config) {
   const { url, key, fetchImpl = fetch } = config;
   function checkTarget() {
     if (config.isCurrent && (!key || !config.isCurrent())) {
-      throw new EverosError6(0, "CONNECTION_CHANGED", "The connection changed. Retry in the current profile.");
+      throw new EverosError(0, "CONNECTION_CHANGED", "The connection changed. Retry in the current profile.");
     }
   }
   async function call(method, path15, body, signal, identity = false) {
@@ -15004,7 +10915,7 @@ function createClient6(config) {
     const form = body instanceof FormData;
     const encoded = body === void 0 || form ? body : JSON.stringify(body);
     if (!form && encoded && includesCredential(encoded)) {
-      throw new EverosError6(400, "CREDENTIAL_IN_INPUT", "EverOS: remove credentials from the input.");
+      throw new EverosError(400, "CREDENTIAL_IN_INPUT", "EverOS: remove credentials from the input.");
     }
     try {
       res = await fetchImpl(`${url}/api/v3${path15}`, {
@@ -15021,7 +10932,7 @@ function createClient6(config) {
       });
     } catch (cause) {
       const timedOut = cause?.name === "TimeoutError" || cause?.name === "AbortError";
-      throw new EverosError6(
+      throw new EverosError(
         0,
         timedOut ? "TIMEOUT" : "NETWORK_ERROR",
         `${method} ${path15} failed: ${timedOut ? "deadline exceeded" : String(cause?.message ?? cause)}`
@@ -15031,7 +10942,7 @@ function createClient6(config) {
     try {
       parsed = await res.json();
     } catch {
-      throw new EverosError6(res.status, void 0, `${method} ${path15}: non-JSON response (HTTP ${res.status})`);
+      throw new EverosError(res.status, void 0, `${method} ${path15}: non-JSON response (HTTP ${res.status})`);
     }
     checkTarget();
     if (res.ok && parsed && typeof parsed === "object" && "data" in parsed) {
@@ -15039,8 +10950,8 @@ function createClient6(config) {
       return parsed.data;
     }
     const err = parsed?.error;
-    if (err) throw new EverosError6(res.status, err.code, `${method} ${path15}: ${err.message ?? res.status}`, err.details);
-    throw new EverosError6(res.status, void 0, `${method} ${path15}: unexpected response (HTTP ${res.status})`);
+    if (err) throw new EverosError(res.status, err.code, `${method} ${path15}: ${err.message ?? res.status}`, err.details);
+    throw new EverosError(res.status, void 0, `${method} ${path15}: unexpected response (HTTP ${res.status})`);
   }
   return {
     approveWebLogin(code, signal) {
@@ -15052,6 +10963,9 @@ function createClient6(config) {
     // Only local, typed tools construct routes. No raw HTTP operation is exposed to a host.
     workspace(method, path15, body, signal) {
       return call(method, path15, body, signal);
+    },
+    assistantScope(signal) {
+      return call("GET", "/me/assistant-scope", void 0, signal, true);
     },
     me(signal) {
       return call("GET", "/me", void 0, signal);
@@ -15146,16 +11060,26 @@ function createClient6(config) {
     }
   };
 }
+async function assistantScope(client, signal) {
+  try {
+    const value = await client.assistantScope(signal);
+    if (typeof value?.outside_projects === "boolean" && (value.project_ids === null || Array.isArray(value.project_ids) && value.project_ids.every((id) => typeof id === "string" && id))) return value;
+  } catch (error) {
+    if (error.status === 404) return { outside_projects: false, project_ids: null };
+    throw error;
+  }
+  return null;
+}
 
 // clients/plugins/claude-code/hooks/scripts/lib/consolidate.js
-var LEAF_TYPE_SET6 = new Set(AGENT_LEAF_TYPES);
-var SLEEP_BUFFER13 = new Int32Array(new SharedArrayBuffer(4));
+var LEAF_TYPE_SET = new Set(AGENT_LEAF_TYPES);
+var SLEEP_BUFFER8 = new Int32Array(new SharedArrayBuffer(4));
 
 // clients/plugins/claude-code/hooks/scripts/lib/session.js
-function wantedWriteMode6(memory) {
+function wantedWriteMode(memory) {
   return memory === "agent_memory" ? "work" : void 0;
 }
-async function openOrVerifyMode6(client, body, signal, debug) {
+async function openOrVerifyMode(client, body, signal, debug) {
   try {
     return await client.openSession(body, signal);
   } catch (error) {
@@ -15170,12 +11094,12 @@ async function openOrVerifyMode6(client, body, signal, debug) {
     }
   }
 }
-async function openWithAnchors6(client, id, anchors, mode, signal, debug) {
+async function openWithAnchors(client, id, anchors, mode, signal, debug) {
   const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
   for (const [i, attempt] of tries.entries()) {
     try {
       const body = { id, agent: { name: AGENT_NAME }, anchors: attempt, ...mode ? { mode } : {} };
-      return await openOrVerifyMode6(client, body, signal, debug);
+      return await openOrVerifyMode(client, body, signal, debug);
     } catch (error) {
       if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
       debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
@@ -15183,7 +11107,7 @@ async function openWithAnchors6(client, id, anchors, mode, signal, debug) {
   }
   return null;
 }
-function noteProject6(dataDir, hostSessionId, projectId, mode) {
+function noteProject(dataDir, hostSessionId, projectId, mode) {
   const saved = mutateState(dataDir, hostSessionId, (state) => {
     const known = state.boundProject ?? state.project;
     return {
@@ -15195,15 +11119,15 @@ function noteProject6(dataDir, hostSessionId, projectId, mode) {
   });
   if (!saved.ok) throw new Error("could not persist the session destination");
 }
-async function openSession6(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey }) {
-  const mode = wantedWriteMode6(memory);
+async function openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey, resolved = false }) {
+  const mode = wantedWriteMode(memory);
   const base = sessionIdFor(hostSessionId);
   const currentBinding = () => applyConnectionScope(readState(dataDir, hostSessionId), bindingKey).state;
   const binding = currentBinding();
   let id = binding.engineSessionId ?? base;
   const { boundProject, destination: destination2 } = binding;
   const personal = destination2 === "personal";
-  if (personal && projectId) throw new EverosError6(409, "conflict", "personal mode cannot open a project session");
+  if (personal && projectId) throw new EverosError(409, "conflict", "personal mode cannot open a project session");
   const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
   if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
   const saveIdentity = (confirmedPersonal = false) => {
@@ -15221,7 +11145,7 @@ async function openSession6(client, { hostSessionId, dataDir, cwd, memory, signa
   };
   const requirePersonal = (session) => {
     if (session?.project_id !== null) {
-      throw new EverosError6(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+      throw new EverosError(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
     }
     return session;
   };
@@ -15229,7 +11153,7 @@ async function openSession6(client, { hostSessionId, dataDir, cwd, memory, signa
     const latest = currentBinding();
     if (personal || latest.destination === "personal") return requirePersonal(session);
     if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
-      throw new EverosError6(409, "conflict", "session destination changed while opening; refusing to write to a different project");
+      throw new EverosError(409, "conflict", "session destination changed while opening; refusing to write to a different project");
     }
     return session;
   };
@@ -15237,7 +11161,7 @@ async function openSession6(client, { hostSessionId, dataDir, cwd, memory, signa
   let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
   for (let probes = 0; ; probes += 1) {
     try {
-      const session = project ? await openOrVerifyMode6(client, { id, agent: { name: AGENT_NAME }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors6(client, id, personal ? [] : resolveAnchors6(cwd), mode, signal, debug);
+      const session = project ? await openOrVerifyMode(client, { id, agent: { name: AGENT_NAME }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors(client, id, personal || resolved ? [] : resolveAnchors(cwd), mode, signal, debug);
       checkLatest(session);
       saveIdentity(session?.project_id === null);
       return session;
@@ -15255,17 +11179,28 @@ async function openSession6(client, { hostSessionId, dataDir, cwd, memory, signa
     }
   }
 }
-async function ensureSessionDetail6(client, { hostSessionId, dataDir, cwd, memory, signal, debug }) {
+async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+  const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal });
+  if (!allowed) throw new EverosError(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
   let project;
   let lastSeq = 1;
   try {
-    const session = await openSession6(client, { hostSessionId, dataDir, cwd, memory, signal, debug });
+    const session = await openSession(client, {
+      hostSessionId,
+      dataDir,
+      cwd,
+      memory,
+      signal,
+      debug,
+      projectId: allowed.project?.id,
+      resolved: !allowed.unrestricted
+    });
     project = session?.project_id;
     lastSeq = session?.last_seq ?? 0;
     if (readState(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError6(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+      throw new EverosError(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
     }
-    noteProject6(dataDir, hostSessionId, project, session?.mode);
+    noteProject(dataDir, hostSessionId, project, session?.mode);
     debug(`session ${session.id}: project ${project ?? "none"}`);
   } catch (error) {
     if (error.status !== 409 || error.modeReverifyFailed || readState(dataDir, hostSessionId).destination !== "auto") throw error;
@@ -15277,24 +11212,93 @@ async function ensureSessionDetail6(client, { hostSessionId, dataDir, cwd, memor
       debug(`session destination unknown: ${probeError.message}`);
     }
     if (readState(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError6(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+      throw new EverosError(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
     }
-    noteProject6(dataDir, hostSessionId, project);
+    noteProject(dataDir, hostSessionId, project);
     debug(`session ${engineSessionIdFor(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
+  }
+  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
+    throw new EverosError(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
   }
   return { id: engineSessionIdFor(dataDir, hostSessionId), project, lastSeq };
 }
-function authStillValid6(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
-  const detail = readStateDetail(dataDir, hostSessionId);
-  return detail.ok && authorized6(detail.state, expectedPrivacyGen, expectedConnKey);
+function spelled(kind, value) {
+  const text = String(value ?? "").trim();
+  if (kind === "git_remote") return `${kind}=${normalizeRemote(text)}`;
+  if (kind === "path") return `${kind}=${text.replace(/[/\\]+$/, "") || text.slice(0, 1)}`;
+  return `${kind}=${text}`;
 }
-function authorized6(state, expectedPrivacyGen, expectedConnKey) {
+async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal }) {
+  const { destination: destination2, boundProject, writeMode, initialProject } = readState(dataDir, hostSessionId);
+  if (destination2 === "personal") return { project: null, writeMode };
+  if (destination2 === "project") return { project: boundProject, writeMode };
+  const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  try {
+    const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
+    const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
+    const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
+  } catch (error) {
+    if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+  }
+  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const anchors = resolveAnchors(cwd);
+  const mine = (me?.projects ?? []).filter(writable);
+  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  let held;
+  try {
+    held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+  } catch {
+    return { project: void 0, writeMode };
+  }
+  const hits = (attempt) => {
+    const wanted = new Set(attempt.map((a) => spelled(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled(a.kind, a.value))));
+  };
+  for (const attempt of [anchors, anchors.slice(0, 1)]) {
+    const found = hits(attempt);
+    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  }
+  return { project: void 0, writeMode };
+}
+function writable(p) {
+  return !p.archived_at && (p.access === "member" || p.access === "admin");
+}
+async function automaticDestination(client, options) {
+  const { hostSessionId, dataDir, signal } = options;
+  const start2 = readStateDetail(dataDir, hostSessionId);
+  if (!start2.ok || !start2.state.upload) return null;
+  const scope = await assistantScope(client, signal);
+  if (!scope) return null;
+  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
+    return { unrestricted: true };
+  }
+  const me = options.me ?? await client.me(signal);
+  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  const where = await sessionLocation(client, { ...options, me });
+  if (where.project === void 0) return null;
+  const id = where.project?.id ?? null;
+  const saved = mutateState(dataDir, hostSessionId, (state) => {
+    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.destination !== "auto" || state.initialProject !== void 0) return null;
+    return { ...state, initialProject: id };
+  });
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
+  if (id === null) return scope.outside_projects ? where : null;
+  if (!me.projects.some((p) => p.id === id && writable(p))) return null;
+  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+}
+function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
+  const detail = readStateDetail(dataDir, hostSessionId);
+  return detail.ok && authorized(detail.state, expectedPrivacyGen, expectedConnKey);
+}
+function authorized(state, expectedPrivacyGen, expectedConnKey) {
   if (!state.upload) return false;
   if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
   if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
   return true;
 }
-async function addMessages6(client, {
+async function addMessages(client, {
   hostSessionId,
   dataDir,
   messages,
@@ -15308,13 +11312,13 @@ async function addMessages6(client, {
   const id = engineSessionIdFor(dataDir, hostSessionId);
   let committed = 0;
   for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES) {
-    if (!authStillValid6(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+    if (!authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
       debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
       break;
     }
     const binding = readState(dataDir, hostSessionId);
     if (binding.destination === "personal" && !binding.personalConfirmed) {
-      throw new EverosError6(409, "conflict", "personal session destination is unconfirmed");
+      throw new EverosError(409, "conflict", "personal session destination is unconfirmed");
     }
     if ((binding.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) break;
     const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES);
@@ -15327,7 +11331,7 @@ async function addMessages6(client, {
     }
     committed += batch.length;
     const wroteSave = mutateState(dataDir, hostSessionId, (cur) => {
-      if (!authorized6(cur, expectedPrivacyGen, expectedConnKey)) return null;
+      if (!authorized(cur, expectedPrivacyGen, expectedConnKey)) return null;
       if ((cur.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) return null;
       return { ...cur, wrote: true, hasEngineTurns: true };
     });
@@ -15347,7 +11351,7 @@ async function addMessages6(client, {
   }
   return committed;
 }
-async function seal6(client, { hostSessionId, dataDir, signal, debug }) {
+async function seal(client, { hostSessionId, dataDir, signal, debug }) {
   const state = readState(dataDir, hostSessionId);
   if (!state.wrote) {
     debug("nothing written since the last seal; nothing to seal");
@@ -15359,18 +11363,61 @@ async function seal6(client, { hostSessionId, dataDir, signal, debug }) {
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
   return true;
 }
+async function lockPersonal(client, hostSessionId, config, signal, expectedGen) {
+  const key = connectionKey(config);
+  const binding = () => applyConnectionScope(readState(config.dataDir, hostSessionId), key).state;
+  const engineId = (state) => state.engineSessionId ?? sessionIdFor(hostSessionId);
+  const probe = async (id) => {
+    try {
+      const found = await client.getSession(id, signal);
+      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
+      return found;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      return null;
+    }
+  };
+  const before = binding();
+  let session = await probe(engineId(before));
+  if (!session) {
+    const current = binding();
+    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
+      session = await probe(engineId(current));
+    }
+  }
+  if (session && session.project_id !== null) {
+    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
+    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${COMMAND_PREFIX}personal, or forget this session in the EverOS Console first.`;
+  }
+  const saved = mutateState(config.dataDir, hostSessionId, (state) => {
+    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const next = {
+      ...applyConnectionScope(state, key).state,
+      privacyGen: (state.privacyGen ?? 0) + 1,
+      destination: "personal",
+      project: null,
+      personalConfirmed: session?.project_id === null
+    };
+    delete next.boundProject;
+    delete next.live;
+    delete next.liveShown;
+    return next;
+  });
+  if (!saved.ok) return "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
+  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
+}
 
 // clients/plugins/claude-code/hooks/scripts/lib/sync-history.js
-var SYNC_COMMAND6 = COMMAND_PREFIX + "sync";
-function pythonJson6(value) {
+var SYNC_COMMAND = COMMAND_PREFIX + "sync";
+function pythonJson(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(pythonJson6).join(", ")}]`;
+  if (Array.isArray(value)) return `[${value.map(pythonJson).join(", ")}]`;
   const keys = Object.keys(value).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson6(value[k])}`).join(", ")}}`;
+  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson(value[k])}`).join(", ")}}`;
 }
-function ensureMessageId6(message) {
+function ensureMessageId(message) {
   if (typeof message?.message_id === "string" && message.message_id) return message;
-  const canonical = pythonJson6({
+  const canonical = pythonJson({
     attachments: (message.attachments ?? []).map((a) => ({
       content_type: a.content_type,
       data_base64: a.data_base64,
@@ -15388,22 +11435,40 @@ function ensureMessageId6(message) {
       type: tc.type ?? "function"
     }))
   });
-  const message_id = "gen_msg_" + createHash17("md5").update(canonical, "utf8").digest("hex");
+  const message_id = "gen_msg_" + createHash12("md5").update(canonical, "utf8").digest("hex");
   return { ...message, message_id };
 }
-async function syncHistory6(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
+function forCurrentConnection(rows2, state, key) {
+  const auth = state.turnAuth ?? {};
+  if (state.connKey && state.connKey !== key) return [];
+  const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
+  if (!mixed) return rows2;
+  let start2 = rows2.length;
+  while (start2 > 0) {
+    const row = rows2[start2 - 1];
+    const turn = row.turnId && auth[row.turnId];
+    if (row.compactionId || !turn || turn.denied || turn.connKey !== key) break;
+    start2--;
+  }
+  return rows2.slice(start2);
+}
+async function syncHistory(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
   const connKey = connectionKey(config);
   const state = readStateDetail(config.dataDir, hostSessionId).state;
   const transcriptPath = input.transcript_path ?? state.transcriptPath;
   const userId = config.subject ?? "user";
   const scan = snapshot ?? await scanCompactions(transcriptPath);
-  const allTagged = scanToTaggedMessages(scan, {
+  const rows2 = scanToTaggedMessages(scan, {
     userId,
     agentId: AGENT_NAME,
     prompts: state.prompts,
     includeCompactions: "all",
     emptyCompactionSummary: false
   }).filter((t) => t.message.role !== "user" || parseCommand(t.message.content) === null);
+  const allTagged = forCurrentConnection(rows2, state, connKey);
+  if (rows2.length && !allTagged.length) {
+    return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent.";
+  }
   const saveEmptyFloor = async () => {
     if (messageIds) return;
     const floor = await transcriptFloor(transcriptPath);
@@ -15430,7 +11495,7 @@ async function syncHistory6(client, hostSessionId, input, { config, debug, snaps
     if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
-    const info = await ensureSessionDetail6(client, {
+    const info = await ensureSessionDetail(client, {
       hostSessionId,
       dataDir: config.dataDir,
       cwd: input.cwd ?? process.cwd(),
@@ -15445,7 +11510,7 @@ async function syncHistory6(client, hostSessionId, input, { config, debug, snaps
     transcriptPath
   });
   const selected = messageIds ? new Set(messageIds) : null;
-  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId6(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
+  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
   if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
   await onPrepared?.(tagged.map((t) => t.message));
   if (!tagged.length) {
@@ -15481,13 +11546,13 @@ async function syncHistory6(client, hostSessionId, input, { config, debug, snaps
     return "EverOS: sync cancelled because upload state changed before sending messages.";
   }
   if (!walSave.ok) {
-    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND6}.`;
+    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND}.`;
   }
   let persistenceFailed = false;
   const onPersistenceFailure = () => {
     persistenceFailed = true;
   };
-  const onBatchCommitted = createBatchCommitter6({
+  const onBatchCommitted = createBatchCommitter({
     dataDir: config.dataDir,
     sessionId: hostSessionId,
     privacyGen: syncGen,
@@ -15500,7 +11565,7 @@ async function syncHistory6(client, hostSessionId, input, { config, debug, snaps
     onPersistenceFailure
   });
   const messages = tagged.map((t) => t.message);
-  const committed = await addMessages6(client, {
+  const committed = await addMessages(client, {
     hostSessionId,
     dataDir: config.dataDir,
     messages,
@@ -15512,7 +11577,7 @@ async function syncHistory6(client, hostSessionId, input, { config, debug, snaps
     onPersistenceFailure
   });
   if (persistenceFailed) {
-    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND6}.`;
+    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND}.`;
   }
   const fullSync = committed === messages.length;
   const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
@@ -15559,7 +11624,7 @@ async function syncHistory6(client, hostSessionId, input, { config, debug, snaps
       return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
     }
     if (!finalSave.ok) {
-      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND6}.`;
+      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND}.`;
     }
   } else {
     const latest = readStateDetail(config.dataDir, hostSessionId);
@@ -15570,13 +11635,13 @@ async function syncHistory6(client, hostSessionId, input, { config, debug, snaps
   if (fullSync) onSynced?.(committed);
   const after = readStateDetail(config.dataDir, hostSessionId).state;
   const project = after.boundProject ?? after.project;
-  const where = project ? `project ${project.name}` : "your personal space";
-  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND6} again to retry the remaining messages.` : "";
+  const where = project ? `project ${project.name}` : "your personal memory";
+  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND} again to retry the remaining messages.` : "";
   return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
 }
 
 // clients/plugins/codex/hooks/scripts/lib/sync-history.js
-import { createHash as createHash18 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 
 // clients/plugins/codex/hooks/scripts/lib/compaction.js
 function hasTrustedFrontier7(state, scan, transcriptPath = null) {
@@ -15709,7 +11774,7 @@ function syncCompactionPolicy7(scan, state, { engineLastSeq, transcriptPath = nu
 }
 
 // clients/plugins/codex/hooks/scripts/lib/progress.js
-function summarizeBatch7(entries) {
+function summarizeBatch2(entries) {
   let endIndex = -1;
   const compactionIds = [];
   const messageIds = [];
@@ -15720,12 +11785,12 @@ function summarizeBatch7(entries) {
   }
   return { endIndex, compactionIds, messageIds };
 }
-function markComplete7(next, scan, turnId) {
+function markComplete2(next, scan, turnId) {
   if (!turnId) return;
   const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
   if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
 }
-function advanceCommittedBatch7(current, batch, {
+function advanceCommittedBatch2(current, batch, {
   scan,
   transcriptPath,
   compactions,
@@ -15751,6 +11816,3743 @@ function advanceCommittedBatch7(current, batch, {
   if (!late && messageIds.length) {
     const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
     next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS2);
+  }
+  if (!late) markComplete2(next, scan, completedTurn);
+  if (next.pendingCompactions?.length) {
+    const known = new Set(next.engineCompactions ?? []);
+    const remaining = next.pendingCompactions.filter(
+      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
+    );
+    if (remaining.length) next.pendingCompactions = remaining;
+    else delete next.pendingCompactions;
+  }
+  return next;
+}
+function stillAuthorized2(cur, privacyGen, connKey) {
+  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
+}
+function createBatchCommitter2({
+  dataDir,
+  sessionId,
+  privacyGen,
+  connKey,
+  scan,
+  transcriptPath,
+  tagged,
+  sync = false,
+  freshEngine = false,
+  onPersistenceFailure,
+  capturedTurn,
+  initialFileId
+}) {
+  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
+  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS2 } : {};
+  return (start2, end) => {
+    const entries = tagged.slice(start2, end);
+    const batch = summarizeBatch2(entries);
+    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
+    const saved = mutateState2(dataDir, sessionId, (cur) => {
+      if (!stillAuthorized2(cur, privacyGen, connKey)) return null;
+      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
+      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch2(cur, batch, {
+        scan,
+        transcriptPath,
+        compactions,
+        sync,
+        completedTurn,
+        resetEngine: freshEngine && start2 === 0
+      });
+      if (capturedTurn && completedTurn) allowContext2(next, capturedTurn, transcriptPath);
+      return next;
+    }, options);
+    if (!saved.ok) onPersistenceFailure?.("batch_progress");
+    return saved.ok && saved.written;
+  };
+}
+function allowContext2(next, turnId, transcriptPath) {
+  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
+  const base = samePath ? next.allowedTurns ?? [] : [];
+  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
+  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+}
+
+// clients/plugins/codex/hooks/scripts/lib/anchors.js
+import { execFileSync as execFileSync2 } from "node:child_process";
+function defaultGitRunner2(args, cwd) {
+  try {
+    const out = execFileSync2("git", ["-C", cwd, ...args], {
+      encoding: "utf8",
+      // These run before the recall deadline starts, inside the hook's own timeout.
+      timeout: 1e3,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    const trimmed = out.trim();
+    return trimmed === "" ? null : trimmed;
+  } catch {
+    return null;
+  }
+}
+function normalizeRemote2(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return null;
+  s = s.replace(/\/+$/, "").replace(/\.git$/, "");
+  let host;
+  let rest;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(s);
+  if (scheme) {
+    if (scheme[1].toLowerCase() === "file") return scheme[2] || null;
+    const afterUser = scheme[2].replace(/^[^/@]*@/, "");
+    const slash = afterUser.indexOf("/");
+    host = slash === -1 ? afterUser : afterUser.slice(0, slash);
+    rest = slash === -1 ? "" : afterUser.slice(slash + 1);
+    host = host.replace(/:\d*$/, "");
+  } else {
+    const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.*)$/.exec(s);
+    if (!scp) return s;
+    host = scp[1];
+    rest = scp[2];
+  }
+  rest = rest.replace(/^\/+/, "");
+  if (!host) return null;
+  return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
+}
+function resolveAnchors2(cwd, gitRunner = defaultGitRunner2) {
+  const anchors = [];
+  const remote = normalizeRemote2(gitRunner(["config", "--get", "remote.origin.url"], cwd));
+  if (remote) anchors.push(`git_remote=${remote}`);
+  const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
+  if (where) anchors.push(`path=${where}`);
+  return anchors;
+}
+
+// clients/plugins/codex/hooks/scripts/lib/everos.js
+var EverosError2 = class extends Error {
+  constructor(status2, code, message, details) {
+    super(message);
+    this.name = "EverosError";
+    this.status = status2;
+    this.code = code;
+    this.details = details ?? null;
+  }
+};
+async function assistantScope2(client, signal) {
+  try {
+    const value = await client.assistantScope(signal);
+    if (typeof value?.outside_projects === "boolean" && (value.project_ids === null || Array.isArray(value.project_ids) && value.project_ids.every((id) => typeof id === "string" && id))) return value;
+  } catch (error) {
+    if (error.status === 404) return { outside_projects: false, project_ids: null };
+    throw error;
+  }
+  return null;
+}
+
+// clients/plugins/codex/hooks/scripts/lib/consolidate.js
+var LEAF_TYPE_SET2 = new Set(AGENT_LEAF_TYPES2);
+var SLEEP_BUFFER9 = new Int32Array(new SharedArrayBuffer(4));
+
+// clients/plugins/codex/hooks/scripts/lib/session.js
+function wantedWriteMode2(memory) {
+  return memory === "agent_memory" ? "work" : void 0;
+}
+async function openOrVerifyMode2(client, body, signal, debug) {
+  try {
+    return await client.openSession(body, signal);
+  } catch (error) {
+    if (error.status !== 409 || !body.mode) throw error;
+    const { mode: _omitted, ...withoutMode } = body;
+    debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
+    try {
+      return await client.openSession(withoutMode, signal);
+    } catch (verifyError) {
+      verifyError.modeReverifyFailed = true;
+      throw verifyError;
+    }
+  }
+}
+async function openWithAnchors2(client, id, anchors, mode, signal, debug) {
+  const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
+  for (const [i, attempt] of tries.entries()) {
+    try {
+      const body = { id, agent: { name: AGENT_NAME2 }, anchors: attempt, ...mode ? { mode } : {} };
+      return await openOrVerifyMode2(client, body, signal, debug);
+    } catch (error) {
+      if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
+      debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
+    }
+  }
+  return null;
+}
+function noteProject2(dataDir, hostSessionId, projectId, mode) {
+  const saved = mutateState2(dataDir, hostSessionId, (state) => {
+    const known = state.boundProject ?? state.project;
+    return {
+      ...state,
+      project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      personalConfirmed: state.destination === "personal" && projectId === null,
+      ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
+    };
+  });
+  if (!saved.ok) throw new Error("could not persist the session destination");
+}
+async function openSession2(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey, resolved = false }) {
+  const mode = wantedWriteMode2(memory);
+  const base = sessionIdFor2(hostSessionId);
+  const currentBinding = () => applyConnectionScope2(readState2(dataDir, hostSessionId), bindingKey).state;
+  const binding = currentBinding();
+  let id = binding.engineSessionId ?? base;
+  const { boundProject, destination: destination2 } = binding;
+  const personal = destination2 === "personal";
+  if (personal && projectId) throw new EverosError2(409, "conflict", "personal mode cannot open a project session");
+  const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
+  if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
+  const saveIdentity = (confirmedPersonal = false) => {
+    if (bindingKey) return;
+    const current = readState2(dataDir, hostSessionId);
+    const needId = id !== base && current.engineSessionId !== id;
+    const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
+    if (!needId && !needConfirm) return;
+    if (!mutateState2(dataDir, hostSessionId, (cur) => ({
+      ...needId ? replaceEngineIdentity2(cur, id) : cur,
+      ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
+    })).ok) {
+      throw new Error("could not persist the replacement session identity");
+    }
+  };
+  const requirePersonal = (session) => {
+    if (session?.project_id !== null) {
+      throw new EverosError2(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    return session;
+  };
+  const checkLatest = (session) => {
+    const latest = currentBinding();
+    if (personal || latest.destination === "personal") return requirePersonal(session);
+    if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
+      throw new EverosError2(409, "conflict", "session destination changed while opening; refusing to write to a different project");
+    }
+    return session;
+  };
+  const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
+  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId2(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
+  for (let probes = 0; ; probes += 1) {
+    try {
+      const session = project ? await openOrVerifyMode2(client, { id, agent: { name: AGENT_NAME2 }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors2(client, id, personal || resolved ? [] : resolveAnchors2(cwd), mode, signal, debug);
+      checkLatest(session);
+      saveIdentity(session?.project_id === null);
+      return session;
+    } catch (error) {
+      const nowPersonal = personal || currentBinding().destination === "personal";
+      if (error.modeReverifyFailed) throw error;
+      if (error.status === 409 && nowPersonal) {
+        const existing = requirePersonal(await client.getSession(id, signal));
+        saveIdentity(true);
+        return existing;
+      }
+      if (error.status === 409) saveIdentity();
+      if (error.status !== 410 || probes === 16) throw error;
+      id = nextEngineSessionId2(base, attempt++);
+    }
+  }
+}
+async function ensureSessionDetail2(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+  const allowed = permission ?? await automaticDestination2(client, { hostSessionId, dataDir, cwd, signal });
+  if (!allowed) throw new EverosError2(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  let project;
+  let lastSeq = 1;
+  try {
+    const session = await openSession2(client, {
+      hostSessionId,
+      dataDir,
+      cwd,
+      memory,
+      signal,
+      debug,
+      projectId: allowed.project?.id,
+      resolved: !allowed.unrestricted
+    });
+    project = session?.project_id;
+    lastSeq = session?.last_seq ?? 0;
+    if (readState2(dataDir, hostSessionId).destination === "personal" && project !== null) {
+      throw new EverosError2(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    noteProject2(dataDir, hostSessionId, project, session?.mode);
+    debug(`session ${session.id}: project ${project ?? "none"}`);
+  } catch (error) {
+    if (error.status !== 409 || error.modeReverifyFailed || readState2(dataDir, hostSessionId).destination !== "auto") throw error;
+    try {
+      const existing = await client.getSession(engineSessionIdFor2(dataDir, hostSessionId), signal);
+      project = existing.project_id;
+      lastSeq = existing.last_seq ?? 1;
+    } catch (probeError) {
+      debug(`session destination unknown: ${probeError.message}`);
+    }
+    if (readState2(dataDir, hostSessionId).destination === "personal" && project !== null) {
+      throw new EverosError2(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    noteProject2(dataDir, hostSessionId, project);
+    debug(`session ${engineSessionIdFor2(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
+  }
+  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
+    throw new EverosError2(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+  }
+  return { id: engineSessionIdFor2(dataDir, hostSessionId), project, lastSeq };
+}
+function spelled2(kind, value) {
+  const text = String(value ?? "").trim();
+  if (kind === "git_remote") return `${kind}=${normalizeRemote2(text)}`;
+  if (kind === "path") return `${kind}=${text.replace(/[/\\]+$/, "") || text.slice(0, 1)}`;
+  return `${kind}=${text}`;
+}
+async function sessionLocation2(client, { hostSessionId, dataDir, cwd, me, signal }) {
+  const { destination: destination2, boundProject, writeMode, initialProject } = readState2(dataDir, hostSessionId);
+  if (destination2 === "personal") return { project: null, writeMode };
+  if (destination2 === "project") return { project: boundProject, writeMode };
+  const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  try {
+    const existing = await client.getSession(engineSessionIdFor2(dataDir, hostSessionId), signal);
+    const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
+    const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
+  } catch (error) {
+    if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+  }
+  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const anchors = resolveAnchors2(cwd);
+  const mine = (me?.projects ?? []).filter(writable2);
+  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  let held;
+  try {
+    held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+  } catch {
+    return { project: void 0, writeMode };
+  }
+  const hits = (attempt) => {
+    const wanted = new Set(attempt.map((a) => spelled2(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled2(a.kind, a.value))));
+  };
+  for (const attempt of [anchors, anchors.slice(0, 1)]) {
+    const found = hits(attempt);
+    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  }
+  return { project: void 0, writeMode };
+}
+function writable2(p) {
+  return !p.archived_at && (p.access === "member" || p.access === "admin");
+}
+async function automaticDestination2(client, options) {
+  const { hostSessionId, dataDir, signal } = options;
+  const start2 = readStateDetail2(dataDir, hostSessionId);
+  if (!start2.ok || !start2.state.upload) return null;
+  const scope = await assistantScope2(client, signal);
+  if (!scope) return null;
+  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
+    return { unrestricted: true };
+  }
+  const me = options.me ?? await client.me(signal);
+  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  const where = await sessionLocation2(client, { ...options, me });
+  if (where.project === void 0) return null;
+  const id = where.project?.id ?? null;
+  const saved = mutateState2(dataDir, hostSessionId, (state) => {
+    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.destination !== "auto" || state.initialProject !== void 0) return null;
+    return { ...state, initialProject: id };
+  });
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
+  if (id === null) return scope.outside_projects ? where : null;
+  if (!me.projects.some((p) => p.id === id && writable2(p))) return null;
+  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+}
+function authStillValid2(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
+  const detail = readStateDetail2(dataDir, hostSessionId);
+  return detail.ok && authorized2(detail.state, expectedPrivacyGen, expectedConnKey);
+}
+function authorized2(state, expectedPrivacyGen, expectedConnKey) {
+  if (!state.upload) return false;
+  if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
+  if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
+  return true;
+}
+async function addMessages2(client, {
+  hostSessionId,
+  dataDir,
+  messages,
+  signal,
+  debug,
+  expectedPrivacyGen,
+  expectedConnKey,
+  onBatchCommitted,
+  onPersistenceFailure
+}) {
+  const id = engineSessionIdFor2(dataDir, hostSessionId);
+  let committed = 0;
+  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES2) {
+    if (!authStillValid2(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+      debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
+      break;
+    }
+    const binding = readState2(dataDir, hostSessionId);
+    if (binding.destination === "personal" && !binding.personalConfirmed) {
+      throw new EverosError2(409, "conflict", "personal session destination is unconfirmed");
+    }
+    if ((binding.engineSessionId ?? sessionIdFor2(hostSessionId)) !== id) break;
+    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES2);
+    const batch = messages.slice(start2, end);
+    try {
+      await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
+    } catch (error) {
+      debug?.(`add failed at offset ${start2}: ${error.message}`);
+      break;
+    }
+    committed += batch.length;
+    const wroteSave = mutateState2(dataDir, hostSessionId, (cur) => {
+      if (!authorized2(cur, expectedPrivacyGen, expectedConnKey)) return null;
+      if ((cur.engineSessionId ?? sessionIdFor2(hostSessionId)) !== id) return null;
+      return { ...cur, wrote: true, hasEngineTurns: true };
+    });
+    if (!wroteSave.ok) {
+      debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
+      onPersistenceFailure?.("wrote_flag");
+      break;
+    }
+    if (!wroteSave.written) break;
+    if (typeof onBatchCommitted === "function") {
+      const keepGoing = onBatchCommitted(start2, end);
+      if (keepGoing === false) {
+        debug?.(`add stopped after batch offset=${start2}: batch commit handler requested stop`);
+        break;
+      }
+    }
+  }
+  return committed;
+}
+async function seal2(client, { hostSessionId, dataDir, signal, debug }) {
+  const state = readState2(dataDir, hostSessionId);
+  if (!state.wrote) {
+    debug("nothing written since the last seal; nothing to seal");
+    return false;
+  }
+  const id = engineSessionIdFor2(dataDir, hostSessionId);
+  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
+  mutateState2(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
+  debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
+  return true;
+}
+async function lockPersonal2(client, hostSessionId, config, signal, expectedGen) {
+  const key = connectionKey2(config);
+  const binding = () => applyConnectionScope2(readState2(config.dataDir, hostSessionId), key).state;
+  const engineId = (state) => state.engineSessionId ?? sessionIdFor2(hostSessionId);
+  const probe = async (id) => {
+    try {
+      const found = await client.getSession(id, signal);
+      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
+      return found;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      return null;
+    }
+  };
+  const before = binding();
+  let session = await probe(engineId(before));
+  if (!session) {
+    const current = binding();
+    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
+      session = await probe(engineId(current));
+    }
+  }
+  if (session && session.project_id !== null) {
+    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
+    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${COMMAND_PREFIX2}personal, or forget this session in the EverOS Console first.`;
+  }
+  const saved = mutateState2(config.dataDir, hostSessionId, (state) => {
+    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const next = {
+      ...applyConnectionScope2(state, key).state,
+      privacyGen: (state.privacyGen ?? 0) + 1,
+      destination: "personal",
+      project: null,
+      personalConfirmed: session?.project_id === null
+    };
+    delete next.boundProject;
+    delete next.live;
+    delete next.liveShown;
+    return next;
+  });
+  if (!saved.ok) return "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
+  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
+}
+
+// clients/plugins/codex/hooks/scripts/lib/sync-history.js
+var SYNC_COMMAND2 = COMMAND_PREFIX2 + "sync";
+function pythonJson2(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(pythonJson2).join(", ")}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson2(value[k])}`).join(", ")}}`;
+}
+function ensureMessageId2(message) {
+  if (typeof message?.message_id === "string" && message.message_id) return message;
+  const canonical = pythonJson2({
+    attachments: (message.attachments ?? []).map((a) => ({
+      content_type: a.content_type,
+      data_base64: a.data_base64,
+      name: a.name
+    })),
+    content: message.content ?? "",
+    role: message.role,
+    sender_id: message.sender_id,
+    sender_name: message.sender_name ?? null,
+    timestamp: message.timestamp,
+    tool_call_id: message.tool_call_id ?? null,
+    tool_calls: (message.tool_calls ?? []).map((tc) => ({
+      function: { arguments: tc.function.arguments, name: tc.function.name },
+      id: tc.id,
+      type: tc.type ?? "function"
+    }))
+  });
+  const message_id = "gen_msg_" + createHash13("md5").update(canonical, "utf8").digest("hex");
+  return { ...message, message_id };
+}
+function forCurrentConnection2(rows2, state, key) {
+  const auth = state.turnAuth ?? {};
+  if (state.connKey && state.connKey !== key) return [];
+  const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
+  if (!mixed) return rows2;
+  let start2 = rows2.length;
+  while (start2 > 0) {
+    const row = rows2[start2 - 1];
+    const turn = row.turnId && auth[row.turnId];
+    if (row.compactionId || !turn || turn.denied || turn.connKey !== key) break;
+    start2--;
+  }
+  return rows2.slice(start2);
+}
+async function syncHistory2(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
+  const connKey = connectionKey2(config);
+  const state = readStateDetail2(config.dataDir, hostSessionId).state;
+  const transcriptPath = input.transcript_path ?? state.transcriptPath;
+  const userId = config.subject ?? "user";
+  const scan = snapshot ?? await scanCompactions2(transcriptPath);
+  const rows2 = scanToTaggedMessages2(scan, {
+    userId,
+    agentId: AGENT_NAME2,
+    prompts: state.prompts,
+    includeCompactions: "all",
+    emptyCompactionSummary: false
+  }).filter((t) => t.message.role !== "user" || parseCommand2(t.message.content) === null);
+  const allTagged = forCurrentConnection2(rows2, state, connKey);
+  if (rows2.length && !allTagged.length) {
+    return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent.";
+  }
+  const saveEmptyFloor = async () => {
+    if (messageIds) return;
+    const floor = await transcriptFloor2(transcriptPath);
+    if (!floor) return;
+    mutateState2(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+          return null;
+        }
+        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS2 }
+    );
+  };
+  if (!allTagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+  if (engineLastSeq === null) {
+    const preOpen = readStateDetail2(config.dataDir, hostSessionId);
+    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
+      return "EverOS: sync stopped before opening session because upload state changed.";
+    }
+    const info = await ensureSessionDetail2(client, {
+      hostSessionId,
+      dataDir: config.dataDir,
+      cwd: input.cwd ?? process.cwd(),
+      memory: config.memory,
+      signal,
+      debug
+    });
+    engineLastSeq = info.lastSeq;
+  }
+  const allowedCompactions = syncCompactionPolicy7(scan, state, {
+    engineLastSeq: engineLastSeq ?? 0,
+    transcriptPath
+  });
+  const selected = messageIds ? new Set(messageIds) : null;
+  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId2(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
+  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
+  await onPrepared?.(tagged.map((t) => t.message));
+  if (!tagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+  const prevIntentMatches = Boolean(
+    state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
+  );
+  const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
+  const syncIntent = prevIntentMatches ? state.syncIntent : {
+    engineLastSeqAtStart: engineLastSeq ?? 0,
+    ...scan.fileId ? { fileId: scan.fileId } : {},
+    ...transcriptPath ? { transcriptPath } : {},
+    ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
+    ...hasTrustedFrontier7(state, scan, transcriptPath) ? { frontierBefore: frontierIndex7(scan, state, transcriptPath) } : {}
+  };
+  let walAborted = false;
+  const walSave = mutateState2(
+    config.dataDir,
+    hostSessionId,
+    (cur) => {
+      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+        walAborted = true;
+        return null;
+      }
+      return { ...cur, syncIntent };
+    },
+    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS2 }
+  );
+  if (walAborted) {
+    return "EverOS: sync cancelled because upload state changed before sending messages.";
+  }
+  if (!walSave.ok) {
+    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND2}.`;
+  }
+  let persistenceFailed = false;
+  const onPersistenceFailure = () => {
+    persistenceFailed = true;
+  };
+  const onBatchCommitted = createBatchCommitter2({
+    dataDir: config.dataDir,
+    sessionId: hostSessionId,
+    privacyGen: syncGen,
+    connKey,
+    scan,
+    transcriptPath,
+    tagged,
+    sync: true,
+    freshEngine: engineLastSeq === 0,
+    onPersistenceFailure
+  });
+  const messages = tagged.map((t) => t.message);
+  const committed = await addMessages2(client, {
+    hostSessionId,
+    dataDir: config.dataDir,
+    messages,
+    signal,
+    debug,
+    expectedPrivacyGen: syncGen,
+    expectedConnKey: connKey,
+    onBatchCommitted,
+    onPersistenceFailure
+  });
+  if (persistenceFailed) {
+    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND2}.`;
+  }
+  const fullSync = committed === messages.length;
+  const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
+  if (fullSync) {
+    let abortedBySwitch = false;
+    const finalSave = mutateState2(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+          abortedBySwitch = true;
+          return null;
+        }
+        const next = { ...cur };
+        if (!selected) {
+          delete next.hadOffGap;
+          delete next.pendingCompactions;
+        }
+        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
+        const engineSet = new Set(next.engineCompactions ?? []);
+        const missingPlanned = (next.syncIntent?.plannedCompactions ?? []).filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
+        if (missingPlanned.length === 0) delete next.syncIntent;
+        const endIndex = selected ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1) : scan.lastEntryIndex;
+        const floor = next.privacyFloor;
+        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath && (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
+        if (transcriptPath && endIndex >= 0 && !laterFloor) {
+          next.privacyFloor = {
+            path: transcriptPath,
+            entryIndex: endIndex,
+            privacyGen: syncGen,
+            ...Number.isFinite(scan.ino) ? { ino: scan.ino } : {},
+            ...scan.fileId ? { fileId: scan.fileId } : {}
+          };
+        }
+        if (syncedTurns.length > 0) {
+          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath) ? [.../* @__PURE__ */ new Set([...next.allowedTurns ?? [], ...syncedTurns])] : syncedTurns;
+          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+        }
+        return next;
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS2 }
+    );
+    if (abortedBySwitch) {
+      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
+    }
+    if (!finalSave.ok) {
+      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND2}.`;
+    }
+  } else {
+    const latest = readStateDetail2(config.dataDir, hostSessionId);
+    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
+      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
+    }
+  }
+  if (fullSync) onSynced?.(committed);
+  const after = readStateDetail2(config.dataDir, hostSessionId).state;
+  const project = after.boundProject ?? after.project;
+  const where = project ? `project ${project.name}` : "your personal memory";
+  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND2} again to retry the remaining messages.` : "";
+  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
+}
+
+// clients/plugins/antigravity/hooks/scripts/lib/sync-history.js
+import { createHash as createHash14 } from "node:crypto";
+
+// clients/plugins/antigravity/hooks/scripts/lib/progress.js
+function summarizeBatch3(entries) {
+  let endIndex = -1;
+  const compactionIds = [];
+  const messageIds = [];
+  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
+    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
+    if (compactionId3) compactionIds.push(compactionId3);
+    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
+  }
+  return { endIndex, compactionIds, messageIds };
+}
+function markComplete3(next, scan, turnId) {
+  if (!turnId) return;
+  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
+  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
+}
+function advanceCommittedBatch3(current, batch, {
+  scan,
+  transcriptPath,
+  compactions,
+  resetEngine = false,
+  sync = false,
+  completedTurn
+}) {
+  const { endIndex, compactionIds, messageIds } = batch;
+  const recorded = recordCommittedCompactions(current, compactionIds, { reset: resetEngine });
+  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
+  const next = { ...applyCompactionReset(recorded, scan, confirmed).next };
+  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
+  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
+  if (resetEngine || !sameFile) {
+    delete next.lastCommittedTurnId;
+    delete next.committedMessageIds;
+  }
+  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
+    next.lastCommittedEntryIndex = endIndex;
+    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
+    if (scan.fileId) next.committedFileId = scan.fileId;
+  }
+  if (!late && messageIds.length) {
+    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
+    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS3);
+  }
+  if (!late) markComplete3(next, scan, completedTurn);
+  if (next.pendingCompactions?.length) {
+    const known = new Set(next.engineCompactions ?? []);
+    const remaining = next.pendingCompactions.filter(
+      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
+    );
+    if (remaining.length) next.pendingCompactions = remaining;
+    else delete next.pendingCompactions;
+  }
+  return next;
+}
+function stillAuthorized3(cur, privacyGen, connKey) {
+  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
+}
+function createBatchCommitter3({
+  dataDir,
+  sessionId,
+  privacyGen,
+  connKey,
+  scan,
+  transcriptPath,
+  tagged,
+  sync = false,
+  freshEngine = false,
+  onPersistenceFailure,
+  capturedTurn,
+  initialFileId
+}) {
+  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
+  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS3 } : {};
+  return (start2, end) => {
+    const entries = tagged.slice(start2, end);
+    const batch = summarizeBatch3(entries);
+    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
+    const saved = mutateState3(dataDir, sessionId, (cur) => {
+      if (!stillAuthorized3(cur, privacyGen, connKey)) return null;
+      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
+      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch3(cur, batch, {
+        scan,
+        transcriptPath,
+        compactions,
+        sync,
+        completedTurn,
+        resetEngine: freshEngine && start2 === 0
+      });
+      if (capturedTurn && completedTurn) allowContext3(next, capturedTurn, transcriptPath);
+      return next;
+    }, options);
+    if (!saved.ok) onPersistenceFailure?.("batch_progress");
+    return saved.ok && saved.written;
+  };
+}
+function allowContext3(next, turnId, transcriptPath) {
+  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
+  const base = samePath ? next.allowedTurns ?? [] : [];
+  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
+  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+}
+
+// clients/plugins/antigravity/hooks/scripts/lib/anchors.js
+import { execFileSync as execFileSync3 } from "node:child_process";
+function defaultGitRunner3(args, cwd) {
+  try {
+    const out = execFileSync3("git", ["-C", cwd, ...args], {
+      encoding: "utf8",
+      // These run before the recall deadline starts, inside the hook's own timeout.
+      timeout: 1e3,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    const trimmed = out.trim();
+    return trimmed === "" ? null : trimmed;
+  } catch {
+    return null;
+  }
+}
+function normalizeRemote3(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return null;
+  s = s.replace(/\/+$/, "").replace(/\.git$/, "");
+  let host;
+  let rest;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(s);
+  if (scheme) {
+    if (scheme[1].toLowerCase() === "file") return scheme[2] || null;
+    const afterUser = scheme[2].replace(/^[^/@]*@/, "");
+    const slash = afterUser.indexOf("/");
+    host = slash === -1 ? afterUser : afterUser.slice(0, slash);
+    rest = slash === -1 ? "" : afterUser.slice(slash + 1);
+    host = host.replace(/:\d*$/, "");
+  } else {
+    const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.*)$/.exec(s);
+    if (!scp) return s;
+    host = scp[1];
+    rest = scp[2];
+  }
+  rest = rest.replace(/^\/+/, "");
+  if (!host) return null;
+  return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
+}
+function resolveAnchors3(cwd, gitRunner = defaultGitRunner3) {
+  const anchors = [];
+  const remote = normalizeRemote3(gitRunner(["config", "--get", "remote.origin.url"], cwd));
+  if (remote) anchors.push(`git_remote=${remote}`);
+  const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
+  if (where) anchors.push(`path=${where}`);
+  return anchors;
+}
+
+// clients/plugins/antigravity/hooks/scripts/lib/agent-memory.js
+var AGENT_TYPE_SET3 = new Set(AGENT_MEMORY_TYPES3);
+
+// clients/plugins/antigravity/hooks/scripts/lib/everos.js
+var EverosError3 = class extends Error {
+  constructor(status2, code, message, details) {
+    super(message);
+    this.name = "EverosError";
+    this.status = status2;
+    this.code = code;
+    this.details = details ?? null;
+  }
+};
+async function assistantScope3(client, signal) {
+  try {
+    const value = await client.assistantScope(signal);
+    if (typeof value?.outside_projects === "boolean" && (value.project_ids === null || Array.isArray(value.project_ids) && value.project_ids.every((id) => typeof id === "string" && id))) return value;
+  } catch (error) {
+    if (error.status === 404) return { outside_projects: false, project_ids: null };
+    throw error;
+  }
+  return null;
+}
+
+// clients/plugins/antigravity/hooks/scripts/lib/consolidate.js
+var LEAF_TYPE_SET3 = new Set(AGENT_LEAF_TYPES3);
+var SLEEP_BUFFER10 = new Int32Array(new SharedArrayBuffer(4));
+
+// clients/plugins/antigravity/hooks/scripts/lib/session.js
+function wantedWriteMode3(memory) {
+  return memory === "agent_memory" ? "work" : void 0;
+}
+async function openOrVerifyMode3(client, body, signal, debug) {
+  try {
+    return await client.openSession(body, signal);
+  } catch (error) {
+    if (error.status !== 409 || !body.mode) throw error;
+    const { mode: _omitted, ...withoutMode } = body;
+    debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
+    try {
+      return await client.openSession(withoutMode, signal);
+    } catch (verifyError) {
+      verifyError.modeReverifyFailed = true;
+      throw verifyError;
+    }
+  }
+}
+async function openWithAnchors3(client, id, anchors, mode, signal, debug) {
+  const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
+  for (const [i, attempt] of tries.entries()) {
+    try {
+      const body = { id, agent: { name: AGENT_NAME3 }, anchors: attempt, ...mode ? { mode } : {} };
+      return await openOrVerifyMode3(client, body, signal, debug);
+    } catch (error) {
+      if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
+      debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
+    }
+  }
+  return null;
+}
+function noteProject3(dataDir, hostSessionId, projectId, mode) {
+  const saved = mutateState3(dataDir, hostSessionId, (state) => {
+    const known = state.boundProject ?? state.project;
+    return {
+      ...state,
+      project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      personalConfirmed: state.destination === "personal" && projectId === null,
+      ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
+    };
+  });
+  if (!saved.ok) throw new Error("could not persist the session destination");
+}
+async function openSession3(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey, resolved = false }) {
+  const mode = wantedWriteMode3(memory);
+  const base = sessionIdFor3(hostSessionId);
+  const currentBinding = () => applyConnectionScope3(readState3(dataDir, hostSessionId), bindingKey).state;
+  const binding = currentBinding();
+  let id = binding.engineSessionId ?? base;
+  const { boundProject, destination: destination2 } = binding;
+  const personal = destination2 === "personal";
+  if (personal && projectId) throw new EverosError3(409, "conflict", "personal mode cannot open a project session");
+  const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
+  if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
+  const saveIdentity = (confirmedPersonal = false) => {
+    if (bindingKey) return;
+    const current = readState3(dataDir, hostSessionId);
+    const needId = id !== base && current.engineSessionId !== id;
+    const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
+    if (!needId && !needConfirm) return;
+    if (!mutateState3(dataDir, hostSessionId, (cur) => ({
+      ...needId ? replaceEngineIdentity3(cur, id) : cur,
+      ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
+    })).ok) {
+      throw new Error("could not persist the replacement session identity");
+    }
+  };
+  const requirePersonal = (session) => {
+    if (session?.project_id !== null) {
+      throw new EverosError3(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    return session;
+  };
+  const checkLatest = (session) => {
+    const latest = currentBinding();
+    if (personal || latest.destination === "personal") return requirePersonal(session);
+    if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
+      throw new EverosError3(409, "conflict", "session destination changed while opening; refusing to write to a different project");
+    }
+    return session;
+  };
+  const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
+  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId3(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
+  for (let probes = 0; ; probes += 1) {
+    try {
+      const session = project ? await openOrVerifyMode3(client, { id, agent: { name: AGENT_NAME3 }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors3(client, id, personal || resolved ? [] : resolveAnchors3(cwd), mode, signal, debug);
+      checkLatest(session);
+      saveIdentity(session?.project_id === null);
+      return session;
+    } catch (error) {
+      const nowPersonal = personal || currentBinding().destination === "personal";
+      if (error.modeReverifyFailed) throw error;
+      if (error.status === 409 && nowPersonal) {
+        const existing = requirePersonal(await client.getSession(id, signal));
+        saveIdentity(true);
+        return existing;
+      }
+      if (error.status === 409) saveIdentity();
+      if (error.status !== 410 || probes === 16) throw error;
+      id = nextEngineSessionId3(base, attempt++);
+    }
+  }
+}
+async function ensureSessionDetail3(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+  const allowed = permission ?? await automaticDestination3(client, { hostSessionId, dataDir, cwd, signal });
+  if (!allowed) throw new EverosError3(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  let project;
+  let lastSeq = 1;
+  try {
+    const session = await openSession3(client, {
+      hostSessionId,
+      dataDir,
+      cwd,
+      memory,
+      signal,
+      debug,
+      projectId: allowed.project?.id,
+      resolved: !allowed.unrestricted
+    });
+    project = session?.project_id;
+    lastSeq = session?.last_seq ?? 0;
+    if (readState3(dataDir, hostSessionId).destination === "personal" && project !== null) {
+      throw new EverosError3(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    noteProject3(dataDir, hostSessionId, project, session?.mode);
+    debug(`session ${session.id}: project ${project ?? "none"}`);
+  } catch (error) {
+    if (error.status !== 409 || error.modeReverifyFailed || readState3(dataDir, hostSessionId).destination !== "auto") throw error;
+    try {
+      const existing = await client.getSession(engineSessionIdFor3(dataDir, hostSessionId), signal);
+      project = existing.project_id;
+      lastSeq = existing.last_seq ?? 1;
+    } catch (probeError) {
+      debug(`session destination unknown: ${probeError.message}`);
+    }
+    if (readState3(dataDir, hostSessionId).destination === "personal" && project !== null) {
+      throw new EverosError3(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    noteProject3(dataDir, hostSessionId, project);
+    debug(`session ${engineSessionIdFor3(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
+  }
+  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
+    throw new EverosError3(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+  }
+  return { id: engineSessionIdFor3(dataDir, hostSessionId), project, lastSeq };
+}
+function spelled3(kind, value) {
+  const text = String(value ?? "").trim();
+  if (kind === "git_remote") return `${kind}=${normalizeRemote3(text)}`;
+  if (kind === "path") return `${kind}=${text.replace(/[/\\]+$/, "") || text.slice(0, 1)}`;
+  return `${kind}=${text}`;
+}
+async function sessionLocation3(client, { hostSessionId, dataDir, cwd, me, signal }) {
+  const { destination: destination2, boundProject, writeMode, initialProject } = readState3(dataDir, hostSessionId);
+  if (destination2 === "personal") return { project: null, writeMode };
+  if (destination2 === "project") return { project: boundProject, writeMode };
+  const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  try {
+    const existing = await client.getSession(engineSessionIdFor3(dataDir, hostSessionId), signal);
+    const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
+    const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
+  } catch (error) {
+    if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+  }
+  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const anchors = resolveAnchors3(cwd);
+  const mine = (me?.projects ?? []).filter(writable3);
+  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  let held;
+  try {
+    held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+  } catch {
+    return { project: void 0, writeMode };
+  }
+  const hits = (attempt) => {
+    const wanted = new Set(attempt.map((a) => spelled3(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled3(a.kind, a.value))));
+  };
+  for (const attempt of [anchors, anchors.slice(0, 1)]) {
+    const found = hits(attempt);
+    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  }
+  return { project: void 0, writeMode };
+}
+function writable3(p) {
+  return !p.archived_at && (p.access === "member" || p.access === "admin");
+}
+async function automaticDestination3(client, options) {
+  const { hostSessionId, dataDir, signal } = options;
+  const start2 = readStateDetail3(dataDir, hostSessionId);
+  if (!start2.ok || !start2.state.upload) return null;
+  const scope = await assistantScope3(client, signal);
+  if (!scope) return null;
+  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
+    return { unrestricted: true };
+  }
+  const me = options.me ?? await client.me(signal);
+  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  const where = await sessionLocation3(client, { ...options, me });
+  if (where.project === void 0) return null;
+  const id = where.project?.id ?? null;
+  const saved = mutateState3(dataDir, hostSessionId, (state) => {
+    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.destination !== "auto" || state.initialProject !== void 0) return null;
+    return { ...state, initialProject: id };
+  });
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
+  if (id === null) return scope.outside_projects ? where : null;
+  if (!me.projects.some((p) => p.id === id && writable3(p))) return null;
+  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+}
+function authStillValid3(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
+  const detail = readStateDetail3(dataDir, hostSessionId);
+  return detail.ok && authorized3(detail.state, expectedPrivacyGen, expectedConnKey);
+}
+function authorized3(state, expectedPrivacyGen, expectedConnKey) {
+  if (!state.upload) return false;
+  if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
+  if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
+  return true;
+}
+async function addMessages3(client, {
+  hostSessionId,
+  dataDir,
+  messages,
+  signal,
+  debug,
+  expectedPrivacyGen,
+  expectedConnKey,
+  onBatchCommitted,
+  onPersistenceFailure
+}) {
+  const id = engineSessionIdFor3(dataDir, hostSessionId);
+  let committed = 0;
+  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES3) {
+    if (!authStillValid3(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+      debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
+      break;
+    }
+    const binding = readState3(dataDir, hostSessionId);
+    if (binding.destination === "personal" && !binding.personalConfirmed) {
+      throw new EverosError3(409, "conflict", "personal session destination is unconfirmed");
+    }
+    if ((binding.engineSessionId ?? sessionIdFor3(hostSessionId)) !== id) break;
+    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES3);
+    const batch = messages.slice(start2, end);
+    try {
+      await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
+    } catch (error) {
+      debug?.(`add failed at offset ${start2}: ${error.message}`);
+      break;
+    }
+    committed += batch.length;
+    const wroteSave = mutateState3(dataDir, hostSessionId, (cur) => {
+      if (!authorized3(cur, expectedPrivacyGen, expectedConnKey)) return null;
+      if ((cur.engineSessionId ?? sessionIdFor3(hostSessionId)) !== id) return null;
+      return { ...cur, wrote: true, hasEngineTurns: true };
+    });
+    if (!wroteSave.ok) {
+      debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
+      onPersistenceFailure?.("wrote_flag");
+      break;
+    }
+    if (!wroteSave.written) break;
+    if (typeof onBatchCommitted === "function") {
+      const keepGoing = onBatchCommitted(start2, end);
+      if (keepGoing === false) {
+        debug?.(`add stopped after batch offset=${start2}: batch commit handler requested stop`);
+        break;
+      }
+    }
+  }
+  return committed;
+}
+async function seal3(client, { hostSessionId, dataDir, signal, debug }) {
+  const state = readState3(dataDir, hostSessionId);
+  if (!state.wrote) {
+    debug("nothing written since the last seal; nothing to seal");
+    return false;
+  }
+  const id = engineSessionIdFor3(dataDir, hostSessionId);
+  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
+  mutateState3(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
+  debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
+  return true;
+}
+async function lockPersonal3(client, hostSessionId, config, signal, expectedGen) {
+  const key = connectionKey3(config);
+  const binding = () => applyConnectionScope3(readState3(config.dataDir, hostSessionId), key).state;
+  const engineId = (state) => state.engineSessionId ?? sessionIdFor3(hostSessionId);
+  const probe = async (id) => {
+    try {
+      const found = await client.getSession(id, signal);
+      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
+      return found;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      return null;
+    }
+  };
+  const before = binding();
+  let session = await probe(engineId(before));
+  if (!session) {
+    const current = binding();
+    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
+      session = await probe(engineId(current));
+    }
+  }
+  if (session && session.project_id !== null) {
+    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
+    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${COMMAND_PREFIX3}personal, or forget this session in the EverOS Console first.`;
+  }
+  const saved = mutateState3(config.dataDir, hostSessionId, (state) => {
+    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const next = {
+      ...applyConnectionScope3(state, key).state,
+      privacyGen: (state.privacyGen ?? 0) + 1,
+      destination: "personal",
+      project: null,
+      personalConfirmed: session?.project_id === null
+    };
+    delete next.boundProject;
+    delete next.live;
+    delete next.liveShown;
+    return next;
+  });
+  if (!saved.ok) return "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
+  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
+}
+
+// clients/plugins/antigravity/hooks/scripts/lib/sync-history.js
+var SYNC_COMMAND3 = COMMAND_PREFIX3 + "sync";
+function pythonJson3(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(pythonJson3).join(", ")}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson3(value[k])}`).join(", ")}}`;
+}
+function ensureMessageId3(message) {
+  if (typeof message?.message_id === "string" && message.message_id) return message;
+  const canonical = pythonJson3({
+    attachments: (message.attachments ?? []).map((a) => ({
+      content_type: a.content_type,
+      data_base64: a.data_base64,
+      name: a.name
+    })),
+    content: message.content ?? "",
+    role: message.role,
+    sender_id: message.sender_id,
+    sender_name: message.sender_name ?? null,
+    timestamp: message.timestamp,
+    tool_call_id: message.tool_call_id ?? null,
+    tool_calls: (message.tool_calls ?? []).map((tc) => ({
+      function: { arguments: tc.function.arguments, name: tc.function.name },
+      id: tc.id,
+      type: tc.type ?? "function"
+    }))
+  });
+  const message_id = "gen_msg_" + createHash14("md5").update(canonical, "utf8").digest("hex");
+  return { ...message, message_id };
+}
+function forCurrentConnection3(rows2, state, key) {
+  const auth = state.turnAuth ?? {};
+  if (state.connKey && state.connKey !== key) return [];
+  const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
+  if (!mixed) return rows2;
+  let start2 = rows2.length;
+  while (start2 > 0) {
+    const row = rows2[start2 - 1];
+    const turn = row.turnId && auth[row.turnId];
+    if (row.compactionId || !turn || turn.denied || turn.connKey !== key) break;
+    start2--;
+  }
+  return rows2.slice(start2);
+}
+async function syncHistory3(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
+  const connKey = connectionKey3(config);
+  const state = readStateDetail3(config.dataDir, hostSessionId).state;
+  const transcriptPath = input.transcript_path ?? state.transcriptPath;
+  const userId = config.subject ?? "user";
+  const scan = snapshot ?? await scanCompactions3(transcriptPath);
+  const rows2 = scanToTaggedMessages4(scan, {
+    userId,
+    agentId: AGENT_NAME3,
+    prompts: state.prompts,
+    includeCompactions: "all",
+    emptyCompactionSummary: false
+  }).filter((t) => t.message.role !== "user" || parseCommand3(t.message.content) === null);
+  const allTagged = forCurrentConnection3(rows2, state, connKey);
+  if (rows2.length && !allTagged.length) {
+    return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent.";
+  }
+  const saveEmptyFloor = async () => {
+    if (messageIds) return;
+    const floor = await transcriptFloor3(transcriptPath);
+    if (!floor) return;
+    mutateState3(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+          return null;
+        }
+        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS3 }
+    );
+  };
+  if (!allTagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+  if (engineLastSeq === null) {
+    const preOpen = readStateDetail3(config.dataDir, hostSessionId);
+    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
+      return "EverOS: sync stopped before opening session because upload state changed.";
+    }
+    const info = await ensureSessionDetail3(client, {
+      hostSessionId,
+      dataDir: config.dataDir,
+      cwd: input.cwd ?? process.cwd(),
+      memory: config.memory,
+      signal,
+      debug
+    });
+    engineLastSeq = info.lastSeq;
+  }
+  const allowedCompactions = syncCompactionPolicy(scan, state, {
+    engineLastSeq: engineLastSeq ?? 0,
+    transcriptPath
+  });
+  const selected = messageIds ? new Set(messageIds) : null;
+  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId3(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
+  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
+  await onPrepared?.(tagged.map((t) => t.message));
+  if (!tagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+  const prevIntentMatches = Boolean(
+    state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
+  );
+  const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
+  const syncIntent = prevIntentMatches ? state.syncIntent : {
+    engineLastSeqAtStart: engineLastSeq ?? 0,
+    ...scan.fileId ? { fileId: scan.fileId } : {},
+    ...transcriptPath ? { transcriptPath } : {},
+    ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
+    ...hasTrustedFrontier(state, scan, transcriptPath) ? { frontierBefore: frontierIndex(scan, state, transcriptPath) } : {}
+  };
+  let walAborted = false;
+  const walSave = mutateState3(
+    config.dataDir,
+    hostSessionId,
+    (cur) => {
+      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+        walAborted = true;
+        return null;
+      }
+      return { ...cur, syncIntent };
+    },
+    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS3 }
+  );
+  if (walAborted) {
+    return "EverOS: sync cancelled because upload state changed before sending messages.";
+  }
+  if (!walSave.ok) {
+    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND3}.`;
+  }
+  let persistenceFailed = false;
+  const onPersistenceFailure = () => {
+    persistenceFailed = true;
+  };
+  const onBatchCommitted = createBatchCommitter3({
+    dataDir: config.dataDir,
+    sessionId: hostSessionId,
+    privacyGen: syncGen,
+    connKey,
+    scan,
+    transcriptPath,
+    tagged,
+    sync: true,
+    freshEngine: engineLastSeq === 0,
+    onPersistenceFailure
+  });
+  const messages = tagged.map((t) => t.message);
+  const committed = await addMessages3(client, {
+    hostSessionId,
+    dataDir: config.dataDir,
+    messages,
+    signal,
+    debug,
+    expectedPrivacyGen: syncGen,
+    expectedConnKey: connKey,
+    onBatchCommitted,
+    onPersistenceFailure
+  });
+  if (persistenceFailed) {
+    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND3}.`;
+  }
+  const fullSync = committed === messages.length;
+  const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
+  if (fullSync) {
+    let abortedBySwitch = false;
+    const finalSave = mutateState3(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+          abortedBySwitch = true;
+          return null;
+        }
+        const next = { ...cur };
+        if (!selected) {
+          delete next.hadOffGap;
+          delete next.pendingCompactions;
+        }
+        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
+        const engineSet = new Set(next.engineCompactions ?? []);
+        const missingPlanned = (next.syncIntent?.plannedCompactions ?? []).filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
+        if (missingPlanned.length === 0) delete next.syncIntent;
+        const endIndex = selected ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1) : scan.lastEntryIndex;
+        const floor = next.privacyFloor;
+        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath && (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
+        if (transcriptPath && endIndex >= 0 && !laterFloor) {
+          next.privacyFloor = {
+            path: transcriptPath,
+            entryIndex: endIndex,
+            privacyGen: syncGen,
+            ...Number.isFinite(scan.ino) ? { ino: scan.ino } : {},
+            ...scan.fileId ? { fileId: scan.fileId } : {}
+          };
+        }
+        if (syncedTurns.length > 0) {
+          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath) ? [.../* @__PURE__ */ new Set([...next.allowedTurns ?? [], ...syncedTurns])] : syncedTurns;
+          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+        }
+        return next;
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS3 }
+    );
+    if (abortedBySwitch) {
+      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
+    }
+    if (!finalSave.ok) {
+      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND3}.`;
+    }
+  } else {
+    const latest = readStateDetail3(config.dataDir, hostSessionId);
+    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
+      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
+    }
+  }
+  if (fullSync) onSynced?.(committed);
+  const after = readStateDetail3(config.dataDir, hostSessionId).state;
+  const project = after.boundProject ?? after.project;
+  const where = project ? `project ${project.name}` : "your personal memory";
+  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND3} again to retry the remaining messages.` : "";
+  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
+}
+
+// clients/plugins/pi/hooks/scripts/lib/sync-history.js
+import { createHash as createHash15 } from "node:crypto";
+
+// clients/plugins/pi/hooks/scripts/lib/progress.js
+function summarizeBatch4(entries) {
+  let endIndex = -1;
+  const compactionIds = [];
+  const messageIds = [];
+  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
+    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
+    if (compactionId3) compactionIds.push(compactionId3);
+    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
+  }
+  return { endIndex, compactionIds, messageIds };
+}
+function markComplete4(next, scan, turnId) {
+  if (!turnId) return;
+  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
+  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
+}
+function advanceCommittedBatch4(current, batch, {
+  scan,
+  transcriptPath,
+  compactions,
+  resetEngine = false,
+  sync = false,
+  completedTurn
+}) {
+  const { endIndex, compactionIds, messageIds } = batch;
+  const recorded = recordCommittedCompactions2(current, compactionIds, { reset: resetEngine });
+  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
+  const next = { ...applyCompactionReset2(recorded, scan, confirmed).next };
+  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
+  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
+  if (resetEngine || !sameFile) {
+    delete next.lastCommittedTurnId;
+    delete next.committedMessageIds;
+  }
+  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
+    next.lastCommittedEntryIndex = endIndex;
+    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
+    if (scan.fileId) next.committedFileId = scan.fileId;
+  }
+  if (!late && messageIds.length) {
+    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
+    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS4);
+  }
+  if (!late) markComplete4(next, scan, completedTurn);
+  if (next.pendingCompactions?.length) {
+    const known = new Set(next.engineCompactions ?? []);
+    const remaining = next.pendingCompactions.filter(
+      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
+    );
+    if (remaining.length) next.pendingCompactions = remaining;
+    else delete next.pendingCompactions;
+  }
+  return next;
+}
+function stillAuthorized4(cur, privacyGen, connKey) {
+  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
+}
+function createBatchCommitter4({
+  dataDir,
+  sessionId,
+  privacyGen,
+  connKey,
+  scan,
+  transcriptPath,
+  tagged,
+  sync = false,
+  freshEngine = false,
+  onPersistenceFailure,
+  capturedTurn,
+  initialFileId
+}) {
+  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
+  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS4 } : {};
+  return (start2, end) => {
+    const entries = tagged.slice(start2, end);
+    const batch = summarizeBatch4(entries);
+    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
+    const saved = mutateState4(dataDir, sessionId, (cur) => {
+      if (!stillAuthorized4(cur, privacyGen, connKey)) return null;
+      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
+      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch4(cur, batch, {
+        scan,
+        transcriptPath,
+        compactions,
+        sync,
+        completedTurn,
+        resetEngine: freshEngine && start2 === 0
+      });
+      if (capturedTurn && completedTurn) allowContext4(next, capturedTurn, transcriptPath);
+      return next;
+    }, options);
+    if (!saved.ok) onPersistenceFailure?.("batch_progress");
+    return saved.ok && saved.written;
+  };
+}
+function allowContext4(next, turnId, transcriptPath) {
+  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
+  const base = samePath ? next.allowedTurns ?? [] : [];
+  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
+  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+}
+
+// clients/plugins/pi/hooks/scripts/lib/anchors.js
+import { execFileSync as execFileSync4 } from "node:child_process";
+function defaultGitRunner4(args, cwd) {
+  try {
+    const out = execFileSync4("git", ["-C", cwd, ...args], {
+      encoding: "utf8",
+      // These run before the recall deadline starts, inside the hook's own timeout.
+      timeout: 1e3,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    const trimmed = out.trim();
+    return trimmed === "" ? null : trimmed;
+  } catch {
+    return null;
+  }
+}
+function normalizeRemote4(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return null;
+  s = s.replace(/\/+$/, "").replace(/\.git$/, "");
+  let host;
+  let rest;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(s);
+  if (scheme) {
+    if (scheme[1].toLowerCase() === "file") return scheme[2] || null;
+    const afterUser = scheme[2].replace(/^[^/@]*@/, "");
+    const slash = afterUser.indexOf("/");
+    host = slash === -1 ? afterUser : afterUser.slice(0, slash);
+    rest = slash === -1 ? "" : afterUser.slice(slash + 1);
+    host = host.replace(/:\d*$/, "");
+  } else {
+    const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.*)$/.exec(s);
+    if (!scp) return s;
+    host = scp[1];
+    rest = scp[2];
+  }
+  rest = rest.replace(/^\/+/, "");
+  if (!host) return null;
+  return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
+}
+function resolveAnchors4(cwd, gitRunner = defaultGitRunner4) {
+  const anchors = [];
+  const remote = normalizeRemote4(gitRunner(["config", "--get", "remote.origin.url"], cwd));
+  if (remote) anchors.push(`git_remote=${remote}`);
+  const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
+  if (where) anchors.push(`path=${where}`);
+  return anchors;
+}
+
+// clients/plugins/pi/hooks/scripts/lib/agent-memory.js
+var AGENT_TYPE_SET4 = new Set(AGENT_MEMORY_TYPES4);
+
+// clients/plugins/pi/hooks/scripts/lib/everos.js
+var EverosError4 = class extends Error {
+  constructor(status2, code, message, details) {
+    super(message);
+    this.name = "EverosError";
+    this.status = status2;
+    this.code = code;
+    this.details = details ?? null;
+  }
+};
+async function assistantScope4(client, signal) {
+  try {
+    const value = await client.assistantScope(signal);
+    if (typeof value?.outside_projects === "boolean" && (value.project_ids === null || Array.isArray(value.project_ids) && value.project_ids.every((id) => typeof id === "string" && id))) return value;
+  } catch (error) {
+    if (error.status === 404) return { outside_projects: false, project_ids: null };
+    throw error;
+  }
+  return null;
+}
+
+// clients/plugins/pi/hooks/scripts/lib/consolidate.js
+var LEAF_TYPE_SET4 = new Set(AGENT_LEAF_TYPES4);
+var SLEEP_BUFFER11 = new Int32Array(new SharedArrayBuffer(4));
+
+// clients/plugins/pi/hooks/scripts/lib/session.js
+function wantedWriteMode4(memory) {
+  return memory === "agent_memory" ? "work" : void 0;
+}
+async function openOrVerifyMode4(client, body, signal, debug) {
+  try {
+    return await client.openSession(body, signal);
+  } catch (error) {
+    if (error.status !== 409 || !body.mode) throw error;
+    const { mode: _omitted, ...withoutMode } = body;
+    debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
+    try {
+      return await client.openSession(withoutMode, signal);
+    } catch (verifyError) {
+      verifyError.modeReverifyFailed = true;
+      throw verifyError;
+    }
+  }
+}
+async function openWithAnchors4(client, id, anchors, mode, signal, debug) {
+  const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
+  for (const [i, attempt] of tries.entries()) {
+    try {
+      const body = { id, agent: { name: AGENT_NAME4 }, anchors: attempt, ...mode ? { mode } : {} };
+      return await openOrVerifyMode4(client, body, signal, debug);
+    } catch (error) {
+      if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
+      debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
+    }
+  }
+  return null;
+}
+function noteProject4(dataDir, hostSessionId, projectId, mode) {
+  const saved = mutateState4(dataDir, hostSessionId, (state) => {
+    const known = state.boundProject ?? state.project;
+    return {
+      ...state,
+      project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      personalConfirmed: state.destination === "personal" && projectId === null,
+      ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
+    };
+  });
+  if (!saved.ok) throw new Error("could not persist the session destination");
+}
+async function openSession4(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey, resolved = false }) {
+  const mode = wantedWriteMode4(memory);
+  const base = sessionIdFor4(hostSessionId);
+  const currentBinding = () => applyConnectionScope4(readState4(dataDir, hostSessionId), bindingKey).state;
+  const binding = currentBinding();
+  let id = binding.engineSessionId ?? base;
+  const { boundProject, destination: destination2 } = binding;
+  const personal = destination2 === "personal";
+  if (personal && projectId) throw new EverosError4(409, "conflict", "personal mode cannot open a project session");
+  const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
+  if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
+  const saveIdentity = (confirmedPersonal = false) => {
+    if (bindingKey) return;
+    const current = readState4(dataDir, hostSessionId);
+    const needId = id !== base && current.engineSessionId !== id;
+    const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
+    if (!needId && !needConfirm) return;
+    if (!mutateState4(dataDir, hostSessionId, (cur) => ({
+      ...needId ? replaceEngineIdentity4(cur, id) : cur,
+      ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
+    })).ok) {
+      throw new Error("could not persist the replacement session identity");
+    }
+  };
+  const requirePersonal = (session) => {
+    if (session?.project_id !== null) {
+      throw new EverosError4(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    return session;
+  };
+  const checkLatest = (session) => {
+    const latest = currentBinding();
+    if (personal || latest.destination === "personal") return requirePersonal(session);
+    if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
+      throw new EverosError4(409, "conflict", "session destination changed while opening; refusing to write to a different project");
+    }
+    return session;
+  };
+  const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
+  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId4(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
+  for (let probes = 0; ; probes += 1) {
+    try {
+      const session = project ? await openOrVerifyMode4(client, { id, agent: { name: AGENT_NAME4 }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors4(client, id, personal || resolved ? [] : resolveAnchors4(cwd), mode, signal, debug);
+      checkLatest(session);
+      saveIdentity(session?.project_id === null);
+      return session;
+    } catch (error) {
+      const nowPersonal = personal || currentBinding().destination === "personal";
+      if (error.modeReverifyFailed) throw error;
+      if (error.status === 409 && nowPersonal) {
+        const existing = requirePersonal(await client.getSession(id, signal));
+        saveIdentity(true);
+        return existing;
+      }
+      if (error.status === 409) saveIdentity();
+      if (error.status !== 410 || probes === 16) throw error;
+      id = nextEngineSessionId4(base, attempt++);
+    }
+  }
+}
+async function ensureSessionDetail4(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+  const allowed = permission ?? await automaticDestination4(client, { hostSessionId, dataDir, cwd, signal });
+  if (!allowed) throw new EverosError4(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  let project;
+  let lastSeq = 1;
+  try {
+    const session = await openSession4(client, {
+      hostSessionId,
+      dataDir,
+      cwd,
+      memory,
+      signal,
+      debug,
+      projectId: allowed.project?.id,
+      resolved: !allowed.unrestricted
+    });
+    project = session?.project_id;
+    lastSeq = session?.last_seq ?? 0;
+    if (readState4(dataDir, hostSessionId).destination === "personal" && project !== null) {
+      throw new EverosError4(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    noteProject4(dataDir, hostSessionId, project, session?.mode);
+    debug(`session ${session.id}: project ${project ?? "none"}`);
+  } catch (error) {
+    if (error.status !== 409 || error.modeReverifyFailed || readState4(dataDir, hostSessionId).destination !== "auto") throw error;
+    try {
+      const existing = await client.getSession(engineSessionIdFor4(dataDir, hostSessionId), signal);
+      project = existing.project_id;
+      lastSeq = existing.last_seq ?? 1;
+    } catch (probeError) {
+      debug(`session destination unknown: ${probeError.message}`);
+    }
+    if (readState4(dataDir, hostSessionId).destination === "personal" && project !== null) {
+      throw new EverosError4(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    noteProject4(dataDir, hostSessionId, project);
+    debug(`session ${engineSessionIdFor4(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
+  }
+  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
+    throw new EverosError4(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+  }
+  return { id: engineSessionIdFor4(dataDir, hostSessionId), project, lastSeq };
+}
+function spelled4(kind, value) {
+  const text = String(value ?? "").trim();
+  if (kind === "git_remote") return `${kind}=${normalizeRemote4(text)}`;
+  if (kind === "path") return `${kind}=${text.replace(/[/\\]+$/, "") || text.slice(0, 1)}`;
+  return `${kind}=${text}`;
+}
+async function sessionLocation4(client, { hostSessionId, dataDir, cwd, me, signal }) {
+  const { destination: destination2, boundProject, writeMode, initialProject } = readState4(dataDir, hostSessionId);
+  if (destination2 === "personal") return { project: null, writeMode };
+  if (destination2 === "project") return { project: boundProject, writeMode };
+  const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  try {
+    const existing = await client.getSession(engineSessionIdFor4(dataDir, hostSessionId), signal);
+    const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
+    const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
+  } catch (error) {
+    if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+  }
+  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const anchors = resolveAnchors4(cwd);
+  const mine = (me?.projects ?? []).filter(writable4);
+  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  let held;
+  try {
+    held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+  } catch {
+    return { project: void 0, writeMode };
+  }
+  const hits = (attempt) => {
+    const wanted = new Set(attempt.map((a) => spelled4(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled4(a.kind, a.value))));
+  };
+  for (const attempt of [anchors, anchors.slice(0, 1)]) {
+    const found = hits(attempt);
+    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  }
+  return { project: void 0, writeMode };
+}
+function writable4(p) {
+  return !p.archived_at && (p.access === "member" || p.access === "admin");
+}
+async function automaticDestination4(client, options) {
+  const { hostSessionId, dataDir, signal } = options;
+  const start2 = readStateDetail4(dataDir, hostSessionId);
+  if (!start2.ok || !start2.state.upload) return null;
+  const scope = await assistantScope4(client, signal);
+  if (!scope) return null;
+  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
+    return { unrestricted: true };
+  }
+  const me = options.me ?? await client.me(signal);
+  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  const where = await sessionLocation4(client, { ...options, me });
+  if (where.project === void 0) return null;
+  const id = where.project?.id ?? null;
+  const saved = mutateState4(dataDir, hostSessionId, (state) => {
+    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.destination !== "auto" || state.initialProject !== void 0) return null;
+    return { ...state, initialProject: id };
+  });
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
+  if (id === null) return scope.outside_projects ? where : null;
+  if (!me.projects.some((p) => p.id === id && writable4(p))) return null;
+  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+}
+function authStillValid4(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
+  const detail = readStateDetail4(dataDir, hostSessionId);
+  return detail.ok && authorized4(detail.state, expectedPrivacyGen, expectedConnKey);
+}
+function authorized4(state, expectedPrivacyGen, expectedConnKey) {
+  if (!state.upload) return false;
+  if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
+  if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
+  return true;
+}
+async function addMessages4(client, {
+  hostSessionId,
+  dataDir,
+  messages,
+  signal,
+  debug,
+  expectedPrivacyGen,
+  expectedConnKey,
+  onBatchCommitted,
+  onPersistenceFailure
+}) {
+  const id = engineSessionIdFor4(dataDir, hostSessionId);
+  let committed = 0;
+  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES4) {
+    if (!authStillValid4(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+      debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
+      break;
+    }
+    const binding = readState4(dataDir, hostSessionId);
+    if (binding.destination === "personal" && !binding.personalConfirmed) {
+      throw new EverosError4(409, "conflict", "personal session destination is unconfirmed");
+    }
+    if ((binding.engineSessionId ?? sessionIdFor4(hostSessionId)) !== id) break;
+    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES4);
+    const batch = messages.slice(start2, end);
+    try {
+      await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
+    } catch (error) {
+      debug?.(`add failed at offset ${start2}: ${error.message}`);
+      break;
+    }
+    committed += batch.length;
+    const wroteSave = mutateState4(dataDir, hostSessionId, (cur) => {
+      if (!authorized4(cur, expectedPrivacyGen, expectedConnKey)) return null;
+      if ((cur.engineSessionId ?? sessionIdFor4(hostSessionId)) !== id) return null;
+      return { ...cur, wrote: true, hasEngineTurns: true };
+    });
+    if (!wroteSave.ok) {
+      debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
+      onPersistenceFailure?.("wrote_flag");
+      break;
+    }
+    if (!wroteSave.written) break;
+    if (typeof onBatchCommitted === "function") {
+      const keepGoing = onBatchCommitted(start2, end);
+      if (keepGoing === false) {
+        debug?.(`add stopped after batch offset=${start2}: batch commit handler requested stop`);
+        break;
+      }
+    }
+  }
+  return committed;
+}
+async function seal4(client, { hostSessionId, dataDir, signal, debug }) {
+  const state = readState4(dataDir, hostSessionId);
+  if (!state.wrote) {
+    debug("nothing written since the last seal; nothing to seal");
+    return false;
+  }
+  const id = engineSessionIdFor4(dataDir, hostSessionId);
+  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
+  mutateState4(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
+  debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
+  return true;
+}
+async function lockPersonal4(client, hostSessionId, config, signal, expectedGen) {
+  const key = connectionKey4(config);
+  const binding = () => applyConnectionScope4(readState4(config.dataDir, hostSessionId), key).state;
+  const engineId = (state) => state.engineSessionId ?? sessionIdFor4(hostSessionId);
+  const probe = async (id) => {
+    try {
+      const found = await client.getSession(id, signal);
+      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
+      return found;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      return null;
+    }
+  };
+  const before = binding();
+  let session = await probe(engineId(before));
+  if (!session) {
+    const current = binding();
+    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
+      session = await probe(engineId(current));
+    }
+  }
+  if (session && session.project_id !== null) {
+    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
+    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${COMMAND_PREFIX4}personal, or forget this session in the EverOS Console first.`;
+  }
+  const saved = mutateState4(config.dataDir, hostSessionId, (state) => {
+    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const next = {
+      ...applyConnectionScope4(state, key).state,
+      privacyGen: (state.privacyGen ?? 0) + 1,
+      destination: "personal",
+      project: null,
+      personalConfirmed: session?.project_id === null
+    };
+    delete next.boundProject;
+    delete next.live;
+    delete next.liveShown;
+    return next;
+  });
+  if (!saved.ok) return "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
+  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
+}
+
+// clients/plugins/pi/hooks/scripts/lib/sync-history.js
+var SYNC_COMMAND4 = COMMAND_PREFIX4 + "sync";
+function pythonJson4(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(pythonJson4).join(", ")}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson4(value[k])}`).join(", ")}}`;
+}
+function ensureMessageId4(message) {
+  if (typeof message?.message_id === "string" && message.message_id) return message;
+  const canonical = pythonJson4({
+    attachments: (message.attachments ?? []).map((a) => ({
+      content_type: a.content_type,
+      data_base64: a.data_base64,
+      name: a.name
+    })),
+    content: message.content ?? "",
+    role: message.role,
+    sender_id: message.sender_id,
+    sender_name: message.sender_name ?? null,
+    timestamp: message.timestamp,
+    tool_call_id: message.tool_call_id ?? null,
+    tool_calls: (message.tool_calls ?? []).map((tc) => ({
+      function: { arguments: tc.function.arguments, name: tc.function.name },
+      id: tc.id,
+      type: tc.type ?? "function"
+    }))
+  });
+  const message_id = "gen_msg_" + createHash15("md5").update(canonical, "utf8").digest("hex");
+  return { ...message, message_id };
+}
+function forCurrentConnection4(rows2, state, key) {
+  const auth = state.turnAuth ?? {};
+  if (state.connKey && state.connKey !== key) return [];
+  const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
+  if (!mixed) return rows2;
+  let start2 = rows2.length;
+  while (start2 > 0) {
+    const row = rows2[start2 - 1];
+    const turn = row.turnId && auth[row.turnId];
+    if (row.compactionId || !turn || turn.denied || turn.connKey !== key) break;
+    start2--;
+  }
+  return rows2.slice(start2);
+}
+async function syncHistory4(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
+  const connKey = connectionKey4(config);
+  const state = readStateDetail4(config.dataDir, hostSessionId).state;
+  const transcriptPath = input.transcript_path ?? state.transcriptPath;
+  const userId = config.subject ?? "user";
+  const scan = snapshot ?? await scanCompactions4(transcriptPath);
+  const rows2 = scanToTaggedMessages6(scan, {
+    userId,
+    agentId: AGENT_NAME4,
+    prompts: state.prompts,
+    includeCompactions: "all",
+    emptyCompactionSummary: false
+  }).filter((t) => t.message.role !== "user" || parseCommand4(t.message.content) === null);
+  const allTagged = forCurrentConnection4(rows2, state, connKey);
+  if (rows2.length && !allTagged.length) {
+    return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent.";
+  }
+  const saveEmptyFloor = async () => {
+    if (messageIds) return;
+    const floor = await transcriptFloor4(transcriptPath);
+    if (!floor) return;
+    mutateState4(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+          return null;
+        }
+        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS4 }
+    );
+  };
+  if (!allTagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+  if (engineLastSeq === null) {
+    const preOpen = readStateDetail4(config.dataDir, hostSessionId);
+    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
+      return "EverOS: sync stopped before opening session because upload state changed.";
+    }
+    const info = await ensureSessionDetail4(client, {
+      hostSessionId,
+      dataDir: config.dataDir,
+      cwd: input.cwd ?? process.cwd(),
+      memory: config.memory,
+      signal,
+      debug
+    });
+    engineLastSeq = info.lastSeq;
+  }
+  const allowedCompactions = syncCompactionPolicy2(scan, state, {
+    engineLastSeq: engineLastSeq ?? 0,
+    transcriptPath
+  });
+  const selected = messageIds ? new Set(messageIds) : null;
+  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId4(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
+  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
+  await onPrepared?.(tagged.map((t) => t.message));
+  if (!tagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+  const prevIntentMatches = Boolean(
+    state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
+  );
+  const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
+  const syncIntent = prevIntentMatches ? state.syncIntent : {
+    engineLastSeqAtStart: engineLastSeq ?? 0,
+    ...scan.fileId ? { fileId: scan.fileId } : {},
+    ...transcriptPath ? { transcriptPath } : {},
+    ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
+    ...hasTrustedFrontier2(state, scan, transcriptPath) ? { frontierBefore: frontierIndex2(scan, state, transcriptPath) } : {}
+  };
+  let walAborted = false;
+  const walSave = mutateState4(
+    config.dataDir,
+    hostSessionId,
+    (cur) => {
+      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+        walAborted = true;
+        return null;
+      }
+      return { ...cur, syncIntent };
+    },
+    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS4 }
+  );
+  if (walAborted) {
+    return "EverOS: sync cancelled because upload state changed before sending messages.";
+  }
+  if (!walSave.ok) {
+    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND4}.`;
+  }
+  let persistenceFailed = false;
+  const onPersistenceFailure = () => {
+    persistenceFailed = true;
+  };
+  const onBatchCommitted = createBatchCommitter4({
+    dataDir: config.dataDir,
+    sessionId: hostSessionId,
+    privacyGen: syncGen,
+    connKey,
+    scan,
+    transcriptPath,
+    tagged,
+    sync: true,
+    freshEngine: engineLastSeq === 0,
+    onPersistenceFailure
+  });
+  const messages = tagged.map((t) => t.message);
+  const committed = await addMessages4(client, {
+    hostSessionId,
+    dataDir: config.dataDir,
+    messages,
+    signal,
+    debug,
+    expectedPrivacyGen: syncGen,
+    expectedConnKey: connKey,
+    onBatchCommitted,
+    onPersistenceFailure
+  });
+  if (persistenceFailed) {
+    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND4}.`;
+  }
+  const fullSync = committed === messages.length;
+  const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
+  if (fullSync) {
+    let abortedBySwitch = false;
+    const finalSave = mutateState4(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+          abortedBySwitch = true;
+          return null;
+        }
+        const next = { ...cur };
+        if (!selected) {
+          delete next.hadOffGap;
+          delete next.pendingCompactions;
+        }
+        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
+        const engineSet = new Set(next.engineCompactions ?? []);
+        const missingPlanned = (next.syncIntent?.plannedCompactions ?? []).filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
+        if (missingPlanned.length === 0) delete next.syncIntent;
+        const endIndex = selected ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1) : scan.lastEntryIndex;
+        const floor = next.privacyFloor;
+        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath && (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
+        if (transcriptPath && endIndex >= 0 && !laterFloor) {
+          next.privacyFloor = {
+            path: transcriptPath,
+            entryIndex: endIndex,
+            privacyGen: syncGen,
+            ...Number.isFinite(scan.ino) ? { ino: scan.ino } : {},
+            ...scan.fileId ? { fileId: scan.fileId } : {}
+          };
+        }
+        if (syncedTurns.length > 0) {
+          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath) ? [.../* @__PURE__ */ new Set([...next.allowedTurns ?? [], ...syncedTurns])] : syncedTurns;
+          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+        }
+        return next;
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS4 }
+    );
+    if (abortedBySwitch) {
+      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
+    }
+    if (!finalSave.ok) {
+      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND4}.`;
+    }
+  } else {
+    const latest = readStateDetail4(config.dataDir, hostSessionId);
+    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
+      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
+    }
+  }
+  if (fullSync) onSynced?.(committed);
+  const after = readStateDetail4(config.dataDir, hostSessionId).state;
+  const project = after.boundProject ?? after.project;
+  const where = project ? `project ${project.name}` : "your personal memory";
+  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND4} again to retry the remaining messages.` : "";
+  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
+}
+
+// clients/plugins/opencode/hooks/scripts/lib/sync-history.js
+import { createHash as createHash16 } from "node:crypto";
+
+// clients/plugins/opencode/hooks/scripts/lib/progress.js
+function summarizeBatch5(entries) {
+  let endIndex = -1;
+  const compactionIds = [];
+  const messageIds = [];
+  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
+    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
+    if (compactionId3) compactionIds.push(compactionId3);
+    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
+  }
+  return { endIndex, compactionIds, messageIds };
+}
+function markComplete5(next, scan, turnId) {
+  if (!turnId) return;
+  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
+  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
+}
+function advanceCommittedBatch5(current, batch, {
+  scan,
+  transcriptPath,
+  compactions,
+  resetEngine = false,
+  sync = false,
+  completedTurn
+}) {
+  const { endIndex, compactionIds, messageIds } = batch;
+  const recorded = recordCommittedCompactions3(current, compactionIds, { reset: resetEngine });
+  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
+  const next = { ...applyCompactionReset3(recorded, scan, confirmed).next };
+  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
+  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
+  if (resetEngine || !sameFile) {
+    delete next.lastCommittedTurnId;
+    delete next.committedMessageIds;
+  }
+  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
+    next.lastCommittedEntryIndex = endIndex;
+    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
+    if (scan.fileId) next.committedFileId = scan.fileId;
+  }
+  if (!late && messageIds.length) {
+    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
+    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS5);
+  }
+  if (!late) markComplete5(next, scan, completedTurn);
+  if (next.pendingCompactions?.length) {
+    const known = new Set(next.engineCompactions ?? []);
+    const remaining = next.pendingCompactions.filter(
+      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
+    );
+    if (remaining.length) next.pendingCompactions = remaining;
+    else delete next.pendingCompactions;
+  }
+  return next;
+}
+function stillAuthorized5(cur, privacyGen, connKey) {
+  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
+}
+function createBatchCommitter5({
+  dataDir,
+  sessionId,
+  privacyGen,
+  connKey,
+  scan,
+  transcriptPath,
+  tagged,
+  sync = false,
+  freshEngine = false,
+  onPersistenceFailure,
+  capturedTurn,
+  initialFileId
+}) {
+  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
+  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS5 } : {};
+  return (start2, end) => {
+    const entries = tagged.slice(start2, end);
+    const batch = summarizeBatch5(entries);
+    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
+    const saved = mutateState5(dataDir, sessionId, (cur) => {
+      if (!stillAuthorized5(cur, privacyGen, connKey)) return null;
+      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
+      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch5(cur, batch, {
+        scan,
+        transcriptPath,
+        compactions,
+        sync,
+        completedTurn,
+        resetEngine: freshEngine && start2 === 0
+      });
+      if (capturedTurn && completedTurn) allowContext5(next, capturedTurn, transcriptPath);
+      return next;
+    }, options);
+    if (!saved.ok) onPersistenceFailure?.("batch_progress");
+    return saved.ok && saved.written;
+  };
+}
+function allowContext5(next, turnId, transcriptPath) {
+  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
+  const base = samePath ? next.allowedTurns ?? [] : [];
+  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
+  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+}
+
+// clients/plugins/opencode/hooks/scripts/lib/anchors.js
+import { execFileSync as execFileSync5 } from "node:child_process";
+function defaultGitRunner5(args, cwd) {
+  try {
+    const out = execFileSync5("git", ["-C", cwd, ...args], {
+      encoding: "utf8",
+      // These run before the recall deadline starts, inside the hook's own timeout.
+      timeout: 1e3,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    const trimmed = out.trim();
+    return trimmed === "" ? null : trimmed;
+  } catch {
+    return null;
+  }
+}
+function normalizeRemote5(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return null;
+  s = s.replace(/\/+$/, "").replace(/\.git$/, "");
+  let host;
+  let rest;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(s);
+  if (scheme) {
+    if (scheme[1].toLowerCase() === "file") return scheme[2] || null;
+    const afterUser = scheme[2].replace(/^[^/@]*@/, "");
+    const slash = afterUser.indexOf("/");
+    host = slash === -1 ? afterUser : afterUser.slice(0, slash);
+    rest = slash === -1 ? "" : afterUser.slice(slash + 1);
+    host = host.replace(/:\d*$/, "");
+  } else {
+    const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.*)$/.exec(s);
+    if (!scp) return s;
+    host = scp[1];
+    rest = scp[2];
+  }
+  rest = rest.replace(/^\/+/, "");
+  if (!host) return null;
+  return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
+}
+function resolveAnchors5(cwd, gitRunner = defaultGitRunner5) {
+  const anchors = [];
+  const remote = normalizeRemote5(gitRunner(["config", "--get", "remote.origin.url"], cwd));
+  if (remote) anchors.push(`git_remote=${remote}`);
+  const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
+  if (where) anchors.push(`path=${where}`);
+  return anchors;
+}
+
+// clients/plugins/opencode/hooks/scripts/lib/agent-memory.js
+var AGENT_TYPE_SET5 = new Set(AGENT_MEMORY_TYPES5);
+
+// clients/plugins/opencode/hooks/scripts/lib/everos.js
+var EverosError5 = class extends Error {
+  constructor(status2, code, message, details) {
+    super(message);
+    this.name = "EverosError";
+    this.status = status2;
+    this.code = code;
+    this.details = details ?? null;
+  }
+};
+async function assistantScope5(client, signal) {
+  try {
+    const value = await client.assistantScope(signal);
+    if (typeof value?.outside_projects === "boolean" && (value.project_ids === null || Array.isArray(value.project_ids) && value.project_ids.every((id) => typeof id === "string" && id))) return value;
+  } catch (error) {
+    if (error.status === 404) return { outside_projects: false, project_ids: null };
+    throw error;
+  }
+  return null;
+}
+
+// clients/plugins/opencode/hooks/scripts/lib/consolidate.js
+var LEAF_TYPE_SET5 = new Set(AGENT_LEAF_TYPES5);
+var SLEEP_BUFFER12 = new Int32Array(new SharedArrayBuffer(4));
+
+// clients/plugins/opencode/hooks/scripts/lib/session.js
+function wantedWriteMode5(memory) {
+  return memory === "agent_memory" ? "work" : void 0;
+}
+async function openOrVerifyMode5(client, body, signal, debug) {
+  try {
+    return await client.openSession(body, signal);
+  } catch (error) {
+    if (error.status !== 409 || !body.mode) throw error;
+    const { mode: _omitted, ...withoutMode } = body;
+    debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
+    try {
+      return await client.openSession(withoutMode, signal);
+    } catch (verifyError) {
+      verifyError.modeReverifyFailed = true;
+      throw verifyError;
+    }
+  }
+}
+async function openWithAnchors5(client, id, anchors, mode, signal, debug) {
+  const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
+  for (const [i, attempt] of tries.entries()) {
+    try {
+      const body = { id, agent: { name: AGENT_NAME5 }, anchors: attempt, ...mode ? { mode } : {} };
+      return await openOrVerifyMode5(client, body, signal, debug);
+    } catch (error) {
+      if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
+      debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
+    }
+  }
+  return null;
+}
+function noteProject5(dataDir, hostSessionId, projectId, mode) {
+  const saved = mutateState5(dataDir, hostSessionId, (state) => {
+    const known = state.boundProject ?? state.project;
+    return {
+      ...state,
+      project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      personalConfirmed: state.destination === "personal" && projectId === null,
+      ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
+    };
+  });
+  if (!saved.ok) throw new Error("could not persist the session destination");
+}
+async function openSession5(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey, resolved = false }) {
+  const mode = wantedWriteMode5(memory);
+  const base = sessionIdFor5(hostSessionId);
+  const currentBinding = () => applyConnectionScope5(readState5(dataDir, hostSessionId), bindingKey).state;
+  const binding = currentBinding();
+  let id = binding.engineSessionId ?? base;
+  const { boundProject, destination: destination2 } = binding;
+  const personal = destination2 === "personal";
+  if (personal && projectId) throw new EverosError5(409, "conflict", "personal mode cannot open a project session");
+  const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
+  if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
+  const saveIdentity = (confirmedPersonal = false) => {
+    if (bindingKey) return;
+    const current = readState5(dataDir, hostSessionId);
+    const needId = id !== base && current.engineSessionId !== id;
+    const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
+    if (!needId && !needConfirm) return;
+    if (!mutateState5(dataDir, hostSessionId, (cur) => ({
+      ...needId ? replaceEngineIdentity5(cur, id) : cur,
+      ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
+    })).ok) {
+      throw new Error("could not persist the replacement session identity");
+    }
+  };
+  const requirePersonal = (session) => {
+    if (session?.project_id !== null) {
+      throw new EverosError5(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    return session;
+  };
+  const checkLatest = (session) => {
+    const latest = currentBinding();
+    if (personal || latest.destination === "personal") return requirePersonal(session);
+    if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
+      throw new EverosError5(409, "conflict", "session destination changed while opening; refusing to write to a different project");
+    }
+    return session;
+  };
+  const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
+  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId5(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
+  for (let probes = 0; ; probes += 1) {
+    try {
+      const session = project ? await openOrVerifyMode5(client, { id, agent: { name: AGENT_NAME5 }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors5(client, id, personal || resolved ? [] : resolveAnchors5(cwd), mode, signal, debug);
+      checkLatest(session);
+      saveIdentity(session?.project_id === null);
+      return session;
+    } catch (error) {
+      const nowPersonal = personal || currentBinding().destination === "personal";
+      if (error.modeReverifyFailed) throw error;
+      if (error.status === 409 && nowPersonal) {
+        const existing = requirePersonal(await client.getSession(id, signal));
+        saveIdentity(true);
+        return existing;
+      }
+      if (error.status === 409) saveIdentity();
+      if (error.status !== 410 || probes === 16) throw error;
+      id = nextEngineSessionId5(base, attempt++);
+    }
+  }
+}
+async function ensureSessionDetail5(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+  const allowed = permission ?? await automaticDestination5(client, { hostSessionId, dataDir, cwd, signal });
+  if (!allowed) throw new EverosError5(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  let project;
+  let lastSeq = 1;
+  try {
+    const session = await openSession5(client, {
+      hostSessionId,
+      dataDir,
+      cwd,
+      memory,
+      signal,
+      debug,
+      projectId: allowed.project?.id,
+      resolved: !allowed.unrestricted
+    });
+    project = session?.project_id;
+    lastSeq = session?.last_seq ?? 0;
+    if (readState5(dataDir, hostSessionId).destination === "personal" && project !== null) {
+      throw new EverosError5(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    noteProject5(dataDir, hostSessionId, project, session?.mode);
+    debug(`session ${session.id}: project ${project ?? "none"}`);
+  } catch (error) {
+    if (error.status !== 409 || error.modeReverifyFailed || readState5(dataDir, hostSessionId).destination !== "auto") throw error;
+    try {
+      const existing = await client.getSession(engineSessionIdFor5(dataDir, hostSessionId), signal);
+      project = existing.project_id;
+      lastSeq = existing.last_seq ?? 1;
+    } catch (probeError) {
+      debug(`session destination unknown: ${probeError.message}`);
+    }
+    if (readState5(dataDir, hostSessionId).destination === "personal" && project !== null) {
+      throw new EverosError5(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    noteProject5(dataDir, hostSessionId, project);
+    debug(`session ${engineSessionIdFor5(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
+  }
+  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
+    throw new EverosError5(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+  }
+  return { id: engineSessionIdFor5(dataDir, hostSessionId), project, lastSeq };
+}
+function spelled5(kind, value) {
+  const text = String(value ?? "").trim();
+  if (kind === "git_remote") return `${kind}=${normalizeRemote5(text)}`;
+  if (kind === "path") return `${kind}=${text.replace(/[/\\]+$/, "") || text.slice(0, 1)}`;
+  return `${kind}=${text}`;
+}
+async function sessionLocation5(client, { hostSessionId, dataDir, cwd, me, signal }) {
+  const { destination: destination2, boundProject, writeMode, initialProject } = readState5(dataDir, hostSessionId);
+  if (destination2 === "personal") return { project: null, writeMode };
+  if (destination2 === "project") return { project: boundProject, writeMode };
+  const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  try {
+    const existing = await client.getSession(engineSessionIdFor5(dataDir, hostSessionId), signal);
+    const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
+    const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
+  } catch (error) {
+    if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+  }
+  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const anchors = resolveAnchors5(cwd);
+  const mine = (me?.projects ?? []).filter(writable5);
+  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  let held;
+  try {
+    held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+  } catch {
+    return { project: void 0, writeMode };
+  }
+  const hits = (attempt) => {
+    const wanted = new Set(attempt.map((a) => spelled5(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled5(a.kind, a.value))));
+  };
+  for (const attempt of [anchors, anchors.slice(0, 1)]) {
+    const found = hits(attempt);
+    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  }
+  return { project: void 0, writeMode };
+}
+function writable5(p) {
+  return !p.archived_at && (p.access === "member" || p.access === "admin");
+}
+async function automaticDestination5(client, options) {
+  const { hostSessionId, dataDir, signal } = options;
+  const start2 = readStateDetail5(dataDir, hostSessionId);
+  if (!start2.ok || !start2.state.upload) return null;
+  const scope = await assistantScope5(client, signal);
+  if (!scope) return null;
+  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
+    return { unrestricted: true };
+  }
+  const me = options.me ?? await client.me(signal);
+  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  const where = await sessionLocation5(client, { ...options, me });
+  if (where.project === void 0) return null;
+  const id = where.project?.id ?? null;
+  const saved = mutateState5(dataDir, hostSessionId, (state) => {
+    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.destination !== "auto" || state.initialProject !== void 0) return null;
+    return { ...state, initialProject: id };
+  });
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
+  if (id === null) return scope.outside_projects ? where : null;
+  if (!me.projects.some((p) => p.id === id && writable5(p))) return null;
+  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+}
+function authStillValid5(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
+  const detail = readStateDetail5(dataDir, hostSessionId);
+  return detail.ok && authorized5(detail.state, expectedPrivacyGen, expectedConnKey);
+}
+function authorized5(state, expectedPrivacyGen, expectedConnKey) {
+  if (!state.upload) return false;
+  if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
+  if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
+  return true;
+}
+async function addMessages5(client, {
+  hostSessionId,
+  dataDir,
+  messages,
+  signal,
+  debug,
+  expectedPrivacyGen,
+  expectedConnKey,
+  onBatchCommitted,
+  onPersistenceFailure
+}) {
+  const id = engineSessionIdFor5(dataDir, hostSessionId);
+  let committed = 0;
+  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES5) {
+    if (!authStillValid5(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+      debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
+      break;
+    }
+    const binding = readState5(dataDir, hostSessionId);
+    if (binding.destination === "personal" && !binding.personalConfirmed) {
+      throw new EverosError5(409, "conflict", "personal session destination is unconfirmed");
+    }
+    if ((binding.engineSessionId ?? sessionIdFor5(hostSessionId)) !== id) break;
+    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES5);
+    const batch = messages.slice(start2, end);
+    try {
+      await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
+    } catch (error) {
+      debug?.(`add failed at offset ${start2}: ${error.message}`);
+      break;
+    }
+    committed += batch.length;
+    const wroteSave = mutateState5(dataDir, hostSessionId, (cur) => {
+      if (!authorized5(cur, expectedPrivacyGen, expectedConnKey)) return null;
+      if ((cur.engineSessionId ?? sessionIdFor5(hostSessionId)) !== id) return null;
+      return { ...cur, wrote: true, hasEngineTurns: true };
+    });
+    if (!wroteSave.ok) {
+      debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
+      onPersistenceFailure?.("wrote_flag");
+      break;
+    }
+    if (!wroteSave.written) break;
+    if (typeof onBatchCommitted === "function") {
+      const keepGoing = onBatchCommitted(start2, end);
+      if (keepGoing === false) {
+        debug?.(`add stopped after batch offset=${start2}: batch commit handler requested stop`);
+        break;
+      }
+    }
+  }
+  return committed;
+}
+async function seal5(client, { hostSessionId, dataDir, signal, debug }) {
+  const state = readState5(dataDir, hostSessionId);
+  if (!state.wrote) {
+    debug("nothing written since the last seal; nothing to seal");
+    return false;
+  }
+  const id = engineSessionIdFor5(dataDir, hostSessionId);
+  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
+  mutateState5(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
+  debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
+  return true;
+}
+async function lockPersonal5(client, hostSessionId, config, signal, expectedGen) {
+  const key = connectionKey5(config);
+  const binding = () => applyConnectionScope5(readState5(config.dataDir, hostSessionId), key).state;
+  const engineId = (state) => state.engineSessionId ?? sessionIdFor5(hostSessionId);
+  const probe = async (id) => {
+    try {
+      const found = await client.getSession(id, signal);
+      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
+      return found;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      return null;
+    }
+  };
+  const before = binding();
+  let session = await probe(engineId(before));
+  if (!session) {
+    const current = binding();
+    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
+      session = await probe(engineId(current));
+    }
+  }
+  if (session && session.project_id !== null) {
+    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
+    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${COMMAND_PREFIX5}personal, or forget this session in the EverOS Console first.`;
+  }
+  const saved = mutateState5(config.dataDir, hostSessionId, (state) => {
+    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const next = {
+      ...applyConnectionScope5(state, key).state,
+      privacyGen: (state.privacyGen ?? 0) + 1,
+      destination: "personal",
+      project: null,
+      personalConfirmed: session?.project_id === null
+    };
+    delete next.boundProject;
+    delete next.live;
+    delete next.liveShown;
+    return next;
+  });
+  if (!saved.ok) return "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
+  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
+}
+
+// clients/plugins/opencode/hooks/scripts/lib/sync-history.js
+var SYNC_COMMAND5 = COMMAND_PREFIX5 + "sync";
+function pythonJson5(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(pythonJson5).join(", ")}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson5(value[k])}`).join(", ")}}`;
+}
+function ensureMessageId5(message) {
+  if (typeof message?.message_id === "string" && message.message_id) return message;
+  const canonical = pythonJson5({
+    attachments: (message.attachments ?? []).map((a) => ({
+      content_type: a.content_type,
+      data_base64: a.data_base64,
+      name: a.name
+    })),
+    content: message.content ?? "",
+    role: message.role,
+    sender_id: message.sender_id,
+    sender_name: message.sender_name ?? null,
+    timestamp: message.timestamp,
+    tool_call_id: message.tool_call_id ?? null,
+    tool_calls: (message.tool_calls ?? []).map((tc) => ({
+      function: { arguments: tc.function.arguments, name: tc.function.name },
+      id: tc.id,
+      type: tc.type ?? "function"
+    }))
+  });
+  const message_id = "gen_msg_" + createHash16("md5").update(canonical, "utf8").digest("hex");
+  return { ...message, message_id };
+}
+function forCurrentConnection5(rows2, state, key) {
+  const auth = state.turnAuth ?? {};
+  if (state.connKey && state.connKey !== key) return [];
+  const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
+  if (!mixed) return rows2;
+  let start2 = rows2.length;
+  while (start2 > 0) {
+    const row = rows2[start2 - 1];
+    const turn = row.turnId && auth[row.turnId];
+    if (row.compactionId || !turn || turn.denied || turn.connKey !== key) break;
+    start2--;
+  }
+  return rows2.slice(start2);
+}
+async function syncHistory5(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
+  const connKey = connectionKey5(config);
+  const state = readStateDetail5(config.dataDir, hostSessionId).state;
+  const transcriptPath = input.transcript_path ?? state.transcriptPath;
+  const userId = config.subject ?? "user";
+  const scan = snapshot ?? await scanCompactions5(transcriptPath);
+  const rows2 = scanToTaggedMessages8(scan, {
+    userId,
+    agentId: AGENT_NAME5,
+    prompts: state.prompts,
+    includeCompactions: "all",
+    emptyCompactionSummary: false
+  }).filter((t) => t.message.role !== "user" || parseCommand5(t.message.content) === null);
+  const allTagged = forCurrentConnection5(rows2, state, connKey);
+  if (rows2.length && !allTagged.length) {
+    return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent.";
+  }
+  const saveEmptyFloor = async () => {
+    if (messageIds) return;
+    const floor = await transcriptFloor5(transcriptPath);
+    if (!floor) return;
+    mutateState5(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+          return null;
+        }
+        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS5 }
+    );
+  };
+  if (!allTagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+  if (engineLastSeq === null) {
+    const preOpen = readStateDetail5(config.dataDir, hostSessionId);
+    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
+      return "EverOS: sync stopped before opening session because upload state changed.";
+    }
+    const info = await ensureSessionDetail5(client, {
+      hostSessionId,
+      dataDir: config.dataDir,
+      cwd: input.cwd ?? process.cwd(),
+      memory: config.memory,
+      signal,
+      debug
+    });
+    engineLastSeq = info.lastSeq;
+  }
+  const allowedCompactions = syncCompactionPolicy3(scan, state, {
+    engineLastSeq: engineLastSeq ?? 0,
+    transcriptPath
+  });
+  const selected = messageIds ? new Set(messageIds) : null;
+  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId5(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
+  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
+  await onPrepared?.(tagged.map((t) => t.message));
+  if (!tagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+  const prevIntentMatches = Boolean(
+    state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
+  );
+  const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
+  const syncIntent = prevIntentMatches ? state.syncIntent : {
+    engineLastSeqAtStart: engineLastSeq ?? 0,
+    ...scan.fileId ? { fileId: scan.fileId } : {},
+    ...transcriptPath ? { transcriptPath } : {},
+    ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
+    ...hasTrustedFrontier3(state, scan, transcriptPath) ? { frontierBefore: frontierIndex3(scan, state, transcriptPath) } : {}
+  };
+  let walAborted = false;
+  const walSave = mutateState5(
+    config.dataDir,
+    hostSessionId,
+    (cur) => {
+      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+        walAborted = true;
+        return null;
+      }
+      return { ...cur, syncIntent };
+    },
+    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS5 }
+  );
+  if (walAborted) {
+    return "EverOS: sync cancelled because upload state changed before sending messages.";
+  }
+  if (!walSave.ok) {
+    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND5}.`;
+  }
+  let persistenceFailed = false;
+  const onPersistenceFailure = () => {
+    persistenceFailed = true;
+  };
+  const onBatchCommitted = createBatchCommitter5({
+    dataDir: config.dataDir,
+    sessionId: hostSessionId,
+    privacyGen: syncGen,
+    connKey,
+    scan,
+    transcriptPath,
+    tagged,
+    sync: true,
+    freshEngine: engineLastSeq === 0,
+    onPersistenceFailure
+  });
+  const messages = tagged.map((t) => t.message);
+  const committed = await addMessages5(client, {
+    hostSessionId,
+    dataDir: config.dataDir,
+    messages,
+    signal,
+    debug,
+    expectedPrivacyGen: syncGen,
+    expectedConnKey: connKey,
+    onBatchCommitted,
+    onPersistenceFailure
+  });
+  if (persistenceFailed) {
+    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND5}.`;
+  }
+  const fullSync = committed === messages.length;
+  const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
+  if (fullSync) {
+    let abortedBySwitch = false;
+    const finalSave = mutateState5(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+          abortedBySwitch = true;
+          return null;
+        }
+        const next = { ...cur };
+        if (!selected) {
+          delete next.hadOffGap;
+          delete next.pendingCompactions;
+        }
+        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
+        const engineSet = new Set(next.engineCompactions ?? []);
+        const missingPlanned = (next.syncIntent?.plannedCompactions ?? []).filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
+        if (missingPlanned.length === 0) delete next.syncIntent;
+        const endIndex = selected ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1) : scan.lastEntryIndex;
+        const floor = next.privacyFloor;
+        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath && (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
+        if (transcriptPath && endIndex >= 0 && !laterFloor) {
+          next.privacyFloor = {
+            path: transcriptPath,
+            entryIndex: endIndex,
+            privacyGen: syncGen,
+            ...Number.isFinite(scan.ino) ? { ino: scan.ino } : {},
+            ...scan.fileId ? { fileId: scan.fileId } : {}
+          };
+        }
+        if (syncedTurns.length > 0) {
+          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath) ? [.../* @__PURE__ */ new Set([...next.allowedTurns ?? [], ...syncedTurns])] : syncedTurns;
+          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+        }
+        return next;
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS5 }
+    );
+    if (abortedBySwitch) {
+      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
+    }
+    if (!finalSave.ok) {
+      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND5}.`;
+    }
+  } else {
+    const latest = readStateDetail5(config.dataDir, hostSessionId);
+    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
+      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
+    }
+  }
+  if (fullSync) onSynced?.(committed);
+  const after = readStateDetail5(config.dataDir, hostSessionId).state;
+  const project = after.boundProject ?? after.project;
+  const where = project ? `project ${project.name}` : "your personal memory";
+  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND5} again to retry the remaining messages.` : "";
+  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
+}
+
+// clients/plugins/dsh/hooks/scripts/lib/sync-history.js
+import { createHash as createHash17 } from "node:crypto";
+
+// clients/plugins/dsh/hooks/scripts/lib/progress.js
+function summarizeBatch6(entries) {
+  let endIndex = -1;
+  const compactionIds = [];
+  const messageIds = [];
+  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
+    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
+    if (compactionId3) compactionIds.push(compactionId3);
+    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
+  }
+  return { endIndex, compactionIds, messageIds };
+}
+function markComplete6(next, scan, turnId) {
+  if (!turnId) return;
+  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
+  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
+}
+function advanceCommittedBatch6(current, batch, {
+  scan,
+  transcriptPath,
+  compactions,
+  resetEngine = false,
+  sync = false,
+  completedTurn
+}) {
+  const { endIndex, compactionIds, messageIds } = batch;
+  const recorded = recordCommittedCompactions4(current, compactionIds, { reset: resetEngine });
+  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
+  const next = { ...applyCompactionReset4(recorded, scan, confirmed).next };
+  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
+  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
+  if (resetEngine || !sameFile) {
+    delete next.lastCommittedTurnId;
+    delete next.committedMessageIds;
+  }
+  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
+    next.lastCommittedEntryIndex = endIndex;
+    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
+    if (scan.fileId) next.committedFileId = scan.fileId;
+  }
+  if (!late && messageIds.length) {
+    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
+    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS6);
+  }
+  if (!late) markComplete6(next, scan, completedTurn);
+  if (next.pendingCompactions?.length) {
+    const known = new Set(next.engineCompactions ?? []);
+    const remaining = next.pendingCompactions.filter(
+      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
+    );
+    if (remaining.length) next.pendingCompactions = remaining;
+    else delete next.pendingCompactions;
+  }
+  return next;
+}
+function stillAuthorized6(cur, privacyGen, connKey) {
+  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
+}
+function createBatchCommitter6({
+  dataDir,
+  sessionId,
+  privacyGen,
+  connKey,
+  scan,
+  transcriptPath,
+  tagged,
+  sync = false,
+  freshEngine = false,
+  onPersistenceFailure,
+  capturedTurn,
+  initialFileId
+}) {
+  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
+  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS6 } : {};
+  return (start2, end) => {
+    const entries = tagged.slice(start2, end);
+    const batch = summarizeBatch6(entries);
+    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
+    const saved = mutateState6(dataDir, sessionId, (cur) => {
+      if (!stillAuthorized6(cur, privacyGen, connKey)) return null;
+      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
+      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch6(cur, batch, {
+        scan,
+        transcriptPath,
+        compactions,
+        sync,
+        completedTurn,
+        resetEngine: freshEngine && start2 === 0
+      });
+      if (capturedTurn && completedTurn) allowContext6(next, capturedTurn, transcriptPath);
+      return next;
+    }, options);
+    if (!saved.ok) onPersistenceFailure?.("batch_progress");
+    return saved.ok && saved.written;
+  };
+}
+function allowContext6(next, turnId, transcriptPath) {
+  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
+  const base = samePath ? next.allowedTurns ?? [] : [];
+  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
+  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+}
+
+// clients/plugins/dsh/hooks/scripts/lib/anchors.js
+import { execFileSync as execFileSync6 } from "node:child_process";
+function defaultGitRunner6(args, cwd) {
+  try {
+    const out = execFileSync6("git", ["-C", cwd, ...args], {
+      encoding: "utf8",
+      // These run before the recall deadline starts, inside the hook's own timeout.
+      timeout: 1e3,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    const trimmed = out.trim();
+    return trimmed === "" ? null : trimmed;
+  } catch {
+    return null;
+  }
+}
+function normalizeRemote6(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return null;
+  s = s.replace(/\/+$/, "").replace(/\.git$/, "");
+  let host;
+  let rest;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(s);
+  if (scheme) {
+    if (scheme[1].toLowerCase() === "file") return scheme[2] || null;
+    const afterUser = scheme[2].replace(/^[^/@]*@/, "");
+    const slash = afterUser.indexOf("/");
+    host = slash === -1 ? afterUser : afterUser.slice(0, slash);
+    rest = slash === -1 ? "" : afterUser.slice(slash + 1);
+    host = host.replace(/:\d*$/, "");
+  } else {
+    const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.*)$/.exec(s);
+    if (!scp) return s;
+    host = scp[1];
+    rest = scp[2];
+  }
+  rest = rest.replace(/^\/+/, "");
+  if (!host) return null;
+  return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
+}
+function resolveAnchors6(cwd, gitRunner = defaultGitRunner6) {
+  const anchors = [];
+  const remote = normalizeRemote6(gitRunner(["config", "--get", "remote.origin.url"], cwd));
+  if (remote) anchors.push(`git_remote=${remote}`);
+  const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
+  if (where) anchors.push(`path=${where}`);
+  return anchors;
+}
+
+// clients/plugins/dsh/hooks/scripts/lib/agent-memory.js
+var AGENT_TYPE_SET6 = new Set(AGENT_MEMORY_TYPES6);
+
+// clients/plugins/dsh/hooks/scripts/lib/everos.js
+var EverosError6 = class extends Error {
+  constructor(status2, code, message, details) {
+    super(message);
+    this.name = "EverosError";
+    this.status = status2;
+    this.code = code;
+    this.details = details ?? null;
+  }
+};
+async function assistantScope6(client, signal) {
+  try {
+    const value = await client.assistantScope(signal);
+    if (typeof value?.outside_projects === "boolean" && (value.project_ids === null || Array.isArray(value.project_ids) && value.project_ids.every((id) => typeof id === "string" && id))) return value;
+  } catch (error) {
+    if (error.status === 404) return { outside_projects: false, project_ids: null };
+    throw error;
+  }
+  return null;
+}
+
+// clients/plugins/dsh/hooks/scripts/lib/consolidate.js
+var LEAF_TYPE_SET6 = new Set(AGENT_LEAF_TYPES6);
+var SLEEP_BUFFER13 = new Int32Array(new SharedArrayBuffer(4));
+
+// clients/plugins/dsh/hooks/scripts/lib/session.js
+function wantedWriteMode6(memory) {
+  return memory === "agent_memory" ? "work" : void 0;
+}
+async function openOrVerifyMode6(client, body, signal, debug) {
+  try {
+    return await client.openSession(body, signal);
+  } catch (error) {
+    if (error.status !== 409 || !body.mode) throw error;
+    const { mode: _omitted, ...withoutMode } = body;
+    debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
+    try {
+      return await client.openSession(withoutMode, signal);
+    } catch (verifyError) {
+      verifyError.modeReverifyFailed = true;
+      throw verifyError;
+    }
+  }
+}
+async function openWithAnchors6(client, id, anchors, mode, signal, debug) {
+  const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
+  for (const [i, attempt] of tries.entries()) {
+    try {
+      const body = { id, agent: { name: AGENT_NAME6 }, anchors: attempt, ...mode ? { mode } : {} };
+      return await openOrVerifyMode6(client, body, signal, debug);
+    } catch (error) {
+      if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
+      debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
+    }
+  }
+  return null;
+}
+function noteProject6(dataDir, hostSessionId, projectId, mode) {
+  const saved = mutateState6(dataDir, hostSessionId, (state) => {
+    const known = state.boundProject ?? state.project;
+    return {
+      ...state,
+      project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      personalConfirmed: state.destination === "personal" && projectId === null,
+      ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
+    };
+  });
+  if (!saved.ok) throw new Error("could not persist the session destination");
+}
+async function openSession6(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey, resolved = false }) {
+  const mode = wantedWriteMode6(memory);
+  const base = sessionIdFor6(hostSessionId);
+  const currentBinding = () => applyConnectionScope6(readState6(dataDir, hostSessionId), bindingKey).state;
+  const binding = currentBinding();
+  let id = binding.engineSessionId ?? base;
+  const { boundProject, destination: destination2 } = binding;
+  const personal = destination2 === "personal";
+  if (personal && projectId) throw new EverosError6(409, "conflict", "personal mode cannot open a project session");
+  const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
+  if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
+  const saveIdentity = (confirmedPersonal = false) => {
+    if (bindingKey) return;
+    const current = readState6(dataDir, hostSessionId);
+    const needId = id !== base && current.engineSessionId !== id;
+    const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
+    if (!needId && !needConfirm) return;
+    if (!mutateState6(dataDir, hostSessionId, (cur) => ({
+      ...needId ? replaceEngineIdentity6(cur, id) : cur,
+      ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
+    })).ok) {
+      throw new Error("could not persist the replacement session identity");
+    }
+  };
+  const requirePersonal = (session) => {
+    if (session?.project_id !== null) {
+      throw new EverosError6(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    return session;
+  };
+  const checkLatest = (session) => {
+    const latest = currentBinding();
+    if (personal || latest.destination === "personal") return requirePersonal(session);
+    if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
+      throw new EverosError6(409, "conflict", "session destination changed while opening; refusing to write to a different project");
+    }
+    return session;
+  };
+  const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
+  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId6(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
+  for (let probes = 0; ; probes += 1) {
+    try {
+      const session = project ? await openOrVerifyMode6(client, { id, agent: { name: AGENT_NAME6 }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors6(client, id, personal || resolved ? [] : resolveAnchors6(cwd), mode, signal, debug);
+      checkLatest(session);
+      saveIdentity(session?.project_id === null);
+      return session;
+    } catch (error) {
+      const nowPersonal = personal || currentBinding().destination === "personal";
+      if (error.modeReverifyFailed) throw error;
+      if (error.status === 409 && nowPersonal) {
+        const existing = requirePersonal(await client.getSession(id, signal));
+        saveIdentity(true);
+        return existing;
+      }
+      if (error.status === 409) saveIdentity();
+      if (error.status !== 410 || probes === 16) throw error;
+      id = nextEngineSessionId6(base, attempt++);
+    }
+  }
+}
+async function ensureSessionDetail6(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+  const allowed = permission ?? await automaticDestination6(client, { hostSessionId, dataDir, cwd, signal });
+  if (!allowed) throw new EverosError6(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  let project;
+  let lastSeq = 1;
+  try {
+    const session = await openSession6(client, {
+      hostSessionId,
+      dataDir,
+      cwd,
+      memory,
+      signal,
+      debug,
+      projectId: allowed.project?.id,
+      resolved: !allowed.unrestricted
+    });
+    project = session?.project_id;
+    lastSeq = session?.last_seq ?? 0;
+    if (readState6(dataDir, hostSessionId).destination === "personal" && project !== null) {
+      throw new EverosError6(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    noteProject6(dataDir, hostSessionId, project, session?.mode);
+    debug(`session ${session.id}: project ${project ?? "none"}`);
+  } catch (error) {
+    if (error.status !== 409 || error.modeReverifyFailed || readState6(dataDir, hostSessionId).destination !== "auto") throw error;
+    try {
+      const existing = await client.getSession(engineSessionIdFor6(dataDir, hostSessionId), signal);
+      project = existing.project_id;
+      lastSeq = existing.last_seq ?? 1;
+    } catch (probeError) {
+      debug(`session destination unknown: ${probeError.message}`);
+    }
+    if (readState6(dataDir, hostSessionId).destination === "personal" && project !== null) {
+      throw new EverosError6(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    noteProject6(dataDir, hostSessionId, project);
+    debug(`session ${engineSessionIdFor6(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
+  }
+  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
+    throw new EverosError6(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+  }
+  return { id: engineSessionIdFor6(dataDir, hostSessionId), project, lastSeq };
+}
+function spelled6(kind, value) {
+  const text = String(value ?? "").trim();
+  if (kind === "git_remote") return `${kind}=${normalizeRemote6(text)}`;
+  if (kind === "path") return `${kind}=${text.replace(/[/\\]+$/, "") || text.slice(0, 1)}`;
+  return `${kind}=${text}`;
+}
+async function sessionLocation6(client, { hostSessionId, dataDir, cwd, me, signal }) {
+  const { destination: destination2, boundProject, writeMode, initialProject } = readState6(dataDir, hostSessionId);
+  if (destination2 === "personal") return { project: null, writeMode };
+  if (destination2 === "project") return { project: boundProject, writeMode };
+  const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  try {
+    const existing = await client.getSession(engineSessionIdFor6(dataDir, hostSessionId), signal);
+    const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
+    const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
+  } catch (error) {
+    if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+  }
+  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const anchors = resolveAnchors6(cwd);
+  const mine = (me?.projects ?? []).filter(writable6);
+  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  let held;
+  try {
+    held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+  } catch {
+    return { project: void 0, writeMode };
+  }
+  const hits = (attempt) => {
+    const wanted = new Set(attempt.map((a) => spelled6(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled6(a.kind, a.value))));
+  };
+  for (const attempt of [anchors, anchors.slice(0, 1)]) {
+    const found = hits(attempt);
+    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  }
+  return { project: void 0, writeMode };
+}
+function writable6(p) {
+  return !p.archived_at && (p.access === "member" || p.access === "admin");
+}
+async function automaticDestination6(client, options) {
+  const { hostSessionId, dataDir, signal } = options;
+  const start2 = readStateDetail6(dataDir, hostSessionId);
+  if (!start2.ok || !start2.state.upload) return null;
+  const scope = await assistantScope6(client, signal);
+  if (!scope) return null;
+  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
+    return { unrestricted: true };
+  }
+  const me = options.me ?? await client.me(signal);
+  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  const where = await sessionLocation6(client, { ...options, me });
+  if (where.project === void 0) return null;
+  const id = where.project?.id ?? null;
+  const saved = mutateState6(dataDir, hostSessionId, (state) => {
+    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.destination !== "auto" || state.initialProject !== void 0) return null;
+    return { ...state, initialProject: id };
+  });
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
+  if (id === null) return scope.outside_projects ? where : null;
+  if (!me.projects.some((p) => p.id === id && writable6(p))) return null;
+  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+}
+function authStillValid6(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
+  const detail = readStateDetail6(dataDir, hostSessionId);
+  return detail.ok && authorized6(detail.state, expectedPrivacyGen, expectedConnKey);
+}
+function authorized6(state, expectedPrivacyGen, expectedConnKey) {
+  if (!state.upload) return false;
+  if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
+  if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
+  return true;
+}
+async function addMessages6(client, {
+  hostSessionId,
+  dataDir,
+  messages,
+  signal,
+  debug,
+  expectedPrivacyGen,
+  expectedConnKey,
+  onBatchCommitted,
+  onPersistenceFailure
+}) {
+  const id = engineSessionIdFor6(dataDir, hostSessionId);
+  let committed = 0;
+  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES6) {
+    if (!authStillValid6(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+      debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
+      break;
+    }
+    const binding = readState6(dataDir, hostSessionId);
+    if (binding.destination === "personal" && !binding.personalConfirmed) {
+      throw new EverosError6(409, "conflict", "personal session destination is unconfirmed");
+    }
+    if ((binding.engineSessionId ?? sessionIdFor6(hostSessionId)) !== id) break;
+    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES6);
+    const batch = messages.slice(start2, end);
+    try {
+      await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
+    } catch (error) {
+      debug?.(`add failed at offset ${start2}: ${error.message}`);
+      break;
+    }
+    committed += batch.length;
+    const wroteSave = mutateState6(dataDir, hostSessionId, (cur) => {
+      if (!authorized6(cur, expectedPrivacyGen, expectedConnKey)) return null;
+      if ((cur.engineSessionId ?? sessionIdFor6(hostSessionId)) !== id) return null;
+      return { ...cur, wrote: true, hasEngineTurns: true };
+    });
+    if (!wroteSave.ok) {
+      debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
+      onPersistenceFailure?.("wrote_flag");
+      break;
+    }
+    if (!wroteSave.written) break;
+    if (typeof onBatchCommitted === "function") {
+      const keepGoing = onBatchCommitted(start2, end);
+      if (keepGoing === false) {
+        debug?.(`add stopped after batch offset=${start2}: batch commit handler requested stop`);
+        break;
+      }
+    }
+  }
+  return committed;
+}
+async function seal6(client, { hostSessionId, dataDir, signal, debug }) {
+  const state = readState6(dataDir, hostSessionId);
+  if (!state.wrote) {
+    debug("nothing written since the last seal; nothing to seal");
+    return false;
+  }
+  const id = engineSessionIdFor6(dataDir, hostSessionId);
+  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
+  mutateState6(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
+  debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
+  return true;
+}
+async function lockPersonal6(client, hostSessionId, config, signal, expectedGen) {
+  const key = connectionKey6(config);
+  const binding = () => applyConnectionScope6(readState6(config.dataDir, hostSessionId), key).state;
+  const engineId = (state) => state.engineSessionId ?? sessionIdFor6(hostSessionId);
+  const probe = async (id) => {
+    try {
+      const found = await client.getSession(id, signal);
+      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
+      return found;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      return null;
+    }
+  };
+  const before = binding();
+  let session = await probe(engineId(before));
+  if (!session) {
+    const current = binding();
+    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
+      session = await probe(engineId(current));
+    }
+  }
+  if (session && session.project_id !== null) {
+    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
+    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${COMMAND_PREFIX6}personal, or forget this session in the EverOS Console first.`;
+  }
+  const saved = mutateState6(config.dataDir, hostSessionId, (state) => {
+    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const next = {
+      ...applyConnectionScope6(state, key).state,
+      privacyGen: (state.privacyGen ?? 0) + 1,
+      destination: "personal",
+      project: null,
+      personalConfirmed: session?.project_id === null
+    };
+    delete next.boundProject;
+    delete next.live;
+    delete next.liveShown;
+    return next;
+  });
+  if (!saved.ok) return "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
+  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
+}
+
+// clients/plugins/dsh/hooks/scripts/lib/sync-history.js
+var SYNC_COMMAND6 = COMMAND_PREFIX6 + "sync";
+function pythonJson6(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(pythonJson6).join(", ")}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson6(value[k])}`).join(", ")}}`;
+}
+function ensureMessageId6(message) {
+  if (typeof message?.message_id === "string" && message.message_id) return message;
+  const canonical = pythonJson6({
+    attachments: (message.attachments ?? []).map((a) => ({
+      content_type: a.content_type,
+      data_base64: a.data_base64,
+      name: a.name
+    })),
+    content: message.content ?? "",
+    role: message.role,
+    sender_id: message.sender_id,
+    sender_name: message.sender_name ?? null,
+    timestamp: message.timestamp,
+    tool_call_id: message.tool_call_id ?? null,
+    tool_calls: (message.tool_calls ?? []).map((tc) => ({
+      function: { arguments: tc.function.arguments, name: tc.function.name },
+      id: tc.id,
+      type: tc.type ?? "function"
+    }))
+  });
+  const message_id = "gen_msg_" + createHash17("md5").update(canonical, "utf8").digest("hex");
+  return { ...message, message_id };
+}
+function forCurrentConnection6(rows2, state, key) {
+  const auth = state.turnAuth ?? {};
+  if (state.connKey && state.connKey !== key) return [];
+  const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
+  if (!mixed) return rows2;
+  let start2 = rows2.length;
+  while (start2 > 0) {
+    const row = rows2[start2 - 1];
+    const turn = row.turnId && auth[row.turnId];
+    if (row.compactionId || !turn || turn.denied || turn.connKey !== key) break;
+    start2--;
+  }
+  return rows2.slice(start2);
+}
+async function syncHistory6(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
+  const connKey = connectionKey6(config);
+  const state = readStateDetail6(config.dataDir, hostSessionId).state;
+  const transcriptPath = input.transcript_path ?? state.transcriptPath;
+  const userId = config.subject ?? "user";
+  const scan = snapshot ?? await scanCompactions6(transcriptPath);
+  const rows2 = scanToTaggedMessages10(scan, {
+    userId,
+    agentId: AGENT_NAME6,
+    prompts: state.prompts,
+    includeCompactions: "all",
+    emptyCompactionSummary: false
+  }).filter((t) => t.message.role !== "user" || parseCommand6(t.message.content) === null);
+  const allTagged = forCurrentConnection6(rows2, state, connKey);
+  if (rows2.length && !allTagged.length) {
+    return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent.";
+  }
+  const saveEmptyFloor = async () => {
+    if (messageIds) return;
+    const floor = await transcriptFloor6(transcriptPath);
+    if (!floor) return;
+    mutateState6(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+          return null;
+        }
+        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS6 }
+    );
+  };
+  if (!allTagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+  if (engineLastSeq === null) {
+    const preOpen = readStateDetail6(config.dataDir, hostSessionId);
+    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
+      return "EverOS: sync stopped before opening session because upload state changed.";
+    }
+    const info = await ensureSessionDetail6(client, {
+      hostSessionId,
+      dataDir: config.dataDir,
+      cwd: input.cwd ?? process.cwd(),
+      memory: config.memory,
+      signal,
+      debug
+    });
+    engineLastSeq = info.lastSeq;
+  }
+  const allowedCompactions = syncCompactionPolicy4(scan, state, {
+    engineLastSeq: engineLastSeq ?? 0,
+    transcriptPath
+  });
+  const selected = messageIds ? new Set(messageIds) : null;
+  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId6(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
+  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
+  await onPrepared?.(tagged.map((t) => t.message));
+  if (!tagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+  const prevIntentMatches = Boolean(
+    state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
+  );
+  const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
+  const syncIntent = prevIntentMatches ? state.syncIntent : {
+    engineLastSeqAtStart: engineLastSeq ?? 0,
+    ...scan.fileId ? { fileId: scan.fileId } : {},
+    ...transcriptPath ? { transcriptPath } : {},
+    ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
+    ...hasTrustedFrontier4(state, scan, transcriptPath) ? { frontierBefore: frontierIndex4(scan, state, transcriptPath) } : {}
+  };
+  let walAborted = false;
+  const walSave = mutateState6(
+    config.dataDir,
+    hostSessionId,
+    (cur) => {
+      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+        walAborted = true;
+        return null;
+      }
+      return { ...cur, syncIntent };
+    },
+    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS6 }
+  );
+  if (walAborted) {
+    return "EverOS: sync cancelled because upload state changed before sending messages.";
+  }
+  if (!walSave.ok) {
+    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND6}.`;
+  }
+  let persistenceFailed = false;
+  const onPersistenceFailure = () => {
+    persistenceFailed = true;
+  };
+  const onBatchCommitted = createBatchCommitter6({
+    dataDir: config.dataDir,
+    sessionId: hostSessionId,
+    privacyGen: syncGen,
+    connKey,
+    scan,
+    transcriptPath,
+    tagged,
+    sync: true,
+    freshEngine: engineLastSeq === 0,
+    onPersistenceFailure
+  });
+  const messages = tagged.map((t) => t.message);
+  const committed = await addMessages6(client, {
+    hostSessionId,
+    dataDir: config.dataDir,
+    messages,
+    signal,
+    debug,
+    expectedPrivacyGen: syncGen,
+    expectedConnKey: connKey,
+    onBatchCommitted,
+    onPersistenceFailure
+  });
+  if (persistenceFailed) {
+    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND6}.`;
+  }
+  const fullSync = committed === messages.length;
+  const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
+  if (fullSync) {
+    let abortedBySwitch = false;
+    const finalSave = mutateState6(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+          abortedBySwitch = true;
+          return null;
+        }
+        const next = { ...cur };
+        if (!selected) {
+          delete next.hadOffGap;
+          delete next.pendingCompactions;
+        }
+        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
+        const engineSet = new Set(next.engineCompactions ?? []);
+        const missingPlanned = (next.syncIntent?.plannedCompactions ?? []).filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
+        if (missingPlanned.length === 0) delete next.syncIntent;
+        const endIndex = selected ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1) : scan.lastEntryIndex;
+        const floor = next.privacyFloor;
+        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath && (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
+        if (transcriptPath && endIndex >= 0 && !laterFloor) {
+          next.privacyFloor = {
+            path: transcriptPath,
+            entryIndex: endIndex,
+            privacyGen: syncGen,
+            ...Number.isFinite(scan.ino) ? { ino: scan.ino } : {},
+            ...scan.fileId ? { fileId: scan.fileId } : {}
+          };
+        }
+        if (syncedTurns.length > 0) {
+          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath) ? [.../* @__PURE__ */ new Set([...next.allowedTurns ?? [], ...syncedTurns])] : syncedTurns;
+          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+        }
+        return next;
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS6 }
+    );
+    if (abortedBySwitch) {
+      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
+    }
+    if (!finalSave.ok) {
+      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND6}.`;
+    }
+  } else {
+    const latest = readStateDetail6(config.dataDir, hostSessionId);
+    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
+      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
+    }
+  }
+  if (fullSync) onSynced?.(committed);
+  const after = readStateDetail6(config.dataDir, hostSessionId).state;
+  const project = after.boundProject ?? after.project;
+  const where = project ? `project ${project.name}` : "your personal memory";
+  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND6} again to retry the remaining messages.` : "";
+  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
+}
+
+// clients/plugins/cursor/hooks/scripts/lib/sync-history.js
+import { createHash as createHash18 } from "node:crypto";
+
+// clients/plugins/cursor/hooks/scripts/lib/progress.js
+function summarizeBatch7(entries) {
+  let endIndex = -1;
+  const compactionIds = [];
+  const messageIds = [];
+  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
+    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
+    if (compactionId3) compactionIds.push(compactionId3);
+    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
+  }
+  return { endIndex, compactionIds, messageIds };
+}
+function markComplete7(next, scan, turnId) {
+  if (!turnId) return;
+  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
+  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
+}
+function advanceCommittedBatch7(current, batch, {
+  scan,
+  transcriptPath,
+  compactions,
+  resetEngine = false,
+  sync = false,
+  completedTurn
+}) {
+  const { endIndex, compactionIds, messageIds } = batch;
+  const recorded = recordCommittedCompactions5(current, compactionIds, { reset: resetEngine });
+  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
+  const next = { ...applyCompactionReset5(recorded, scan, confirmed).next };
+  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
+  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
+  if (resetEngine || !sameFile) {
+    delete next.lastCommittedTurnId;
+    delete next.committedMessageIds;
+  }
+  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
+    next.lastCommittedEntryIndex = endIndex;
+    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
+    if (scan.fileId) next.committedFileId = scan.fileId;
+  }
+  if (!late && messageIds.length) {
+    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
+    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS7);
   }
   if (!late) markComplete7(next, scan, completedTurn);
   if (next.pendingCompactions?.length) {
@@ -15781,12 +15583,12 @@ function createBatchCommitter7({
   initialFileId
 }) {
   const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
-  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS2 } : {};
+  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS7 } : {};
   return (start2, end) => {
     const entries = tagged.slice(start2, end);
     const batch = summarizeBatch7(entries);
     const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
-    const saved = mutateState2(dataDir, sessionId, (cur) => {
+    const saved = mutateState7(dataDir, sessionId, (cur) => {
       if (!stillAuthorized7(cur, privacyGen, connKey)) return null;
       if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
       const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch7(cur, batch, {
@@ -15811,7 +15613,7 @@ function allowContext7(next, turnId, transcriptPath) {
   if (transcriptPath) next.allowedTurnsPath = transcriptPath;
 }
 
-// clients/plugins/codex/hooks/scripts/lib/anchors.js
+// clients/plugins/cursor/hooks/scripts/lib/anchors.js
 import { execFileSync as execFileSync7 } from "node:child_process";
 function defaultGitRunner7(args, cwd) {
   try {
@@ -15860,7 +15662,10 @@ function resolveAnchors7(cwd, gitRunner = defaultGitRunner7) {
   return anchors;
 }
 
-// clients/plugins/codex/hooks/scripts/lib/everos.js
+// clients/plugins/cursor/hooks/scripts/lib/agent-memory.js
+var AGENT_TYPE_SET7 = new Set(AGENT_MEMORY_TYPES7);
+
+// clients/plugins/cursor/hooks/scripts/lib/everos.js
 var EverosError7 = class extends Error {
   constructor(status2, code, message, details) {
     super(message);
@@ -15870,12 +15675,22 @@ var EverosError7 = class extends Error {
     this.details = details ?? null;
   }
 };
+async function assistantScope7(client, signal) {
+  try {
+    const value = await client.assistantScope(signal);
+    if (typeof value?.outside_projects === "boolean" && (value.project_ids === null || Array.isArray(value.project_ids) && value.project_ids.every((id) => typeof id === "string" && id))) return value;
+  } catch (error) {
+    if (error.status === 404) return { outside_projects: false, project_ids: null };
+    throw error;
+  }
+  return null;
+}
 
-// clients/plugins/codex/hooks/scripts/lib/consolidate.js
-var LEAF_TYPE_SET7 = new Set(AGENT_LEAF_TYPES2);
+// clients/plugins/cursor/hooks/scripts/lib/consolidate.js
+var LEAF_TYPE_SET7 = new Set(AGENT_LEAF_TYPES7);
 var SLEEP_BUFFER14 = new Int32Array(new SharedArrayBuffer(4));
 
-// clients/plugins/codex/hooks/scripts/lib/session.js
+// clients/plugins/cursor/hooks/scripts/lib/session.js
 function wantedWriteMode7(memory) {
   return memory === "agent_memory" ? "work" : void 0;
 }
@@ -15898,7 +15713,7 @@ async function openWithAnchors7(client, id, anchors, mode, signal, debug) {
   const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
   for (const [i, attempt] of tries.entries()) {
     try {
-      const body = { id, agent: { name: AGENT_NAME2 }, anchors: attempt, ...mode ? { mode } : {} };
+      const body = { id, agent: { name: AGENT_NAME7 }, anchors: attempt, ...mode ? { mode } : {} };
       return await openOrVerifyMode7(client, body, signal, debug);
     } catch (error) {
       if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
@@ -15908,7 +15723,7 @@ async function openWithAnchors7(client, id, anchors, mode, signal, debug) {
   return null;
 }
 function noteProject7(dataDir, hostSessionId, projectId, mode) {
-  const saved = mutateState2(dataDir, hostSessionId, (state) => {
+  const saved = mutateState7(dataDir, hostSessionId, (state) => {
     const known = state.boundProject ?? state.project;
     return {
       ...state,
@@ -15919,10 +15734,10 @@ function noteProject7(dataDir, hostSessionId, projectId, mode) {
   });
   if (!saved.ok) throw new Error("could not persist the session destination");
 }
-async function openSession7(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey }) {
+async function openSession7(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey, resolved = false }) {
   const mode = wantedWriteMode7(memory);
-  const base = sessionIdFor2(hostSessionId);
-  const currentBinding = () => applyConnectionScope2(readState2(dataDir, hostSessionId), bindingKey).state;
+  const base = sessionIdFor7(hostSessionId);
+  const currentBinding = () => applyConnectionScope7(readState7(dataDir, hostSessionId), bindingKey).state;
   const binding = currentBinding();
   let id = binding.engineSessionId ?? base;
   const { boundProject, destination: destination2 } = binding;
@@ -15932,12 +15747,12 @@ async function openSession7(client, { hostSessionId, dataDir, cwd, memory, signa
   if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
   const saveIdentity = (confirmedPersonal = false) => {
     if (bindingKey) return;
-    const current = readState2(dataDir, hostSessionId);
+    const current = readState7(dataDir, hostSessionId);
     const needId = id !== base && current.engineSessionId !== id;
     const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
     if (!needId && !needConfirm) return;
-    if (!mutateState2(dataDir, hostSessionId, (cur) => ({
-      ...needId ? replaceEngineIdentity2(cur, id) : cur,
+    if (!mutateState7(dataDir, hostSessionId, (cur) => ({
+      ...needId ? replaceEngineIdentity7(cur, id) : cur,
       ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
     })).ok) {
       throw new Error("could not persist the replacement session identity");
@@ -15958,10 +15773,10 @@ async function openSession7(client, { hostSessionId, dataDir, cwd, memory, signa
     return session;
   };
   const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
-  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId2(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
+  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId7(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
   for (let probes = 0; ; probes += 1) {
     try {
-      const session = project ? await openOrVerifyMode7(client, { id, agent: { name: AGENT_NAME2 }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors7(client, id, personal ? [] : resolveAnchors7(cwd), mode, signal, debug);
+      const session = project ? await openOrVerifyMode7(client, { id, agent: { name: AGENT_NAME7 }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors7(client, id, personal || resolved ? [] : resolveAnchors7(cwd), mode, signal, debug);
       checkLatest(session);
       saveIdentity(session?.project_id === null);
       return session;
@@ -15975,41 +15790,121 @@ async function openSession7(client, { hostSessionId, dataDir, cwd, memory, signa
       }
       if (error.status === 409) saveIdentity();
       if (error.status !== 410 || probes === 16) throw error;
-      id = nextEngineSessionId2(base, attempt++);
+      id = nextEngineSessionId7(base, attempt++);
     }
   }
 }
-async function ensureSessionDetail7(client, { hostSessionId, dataDir, cwd, memory, signal, debug }) {
+async function ensureSessionDetail7(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+  const allowed = permission ?? await automaticDestination7(client, { hostSessionId, dataDir, cwd, signal });
+  if (!allowed) throw new EverosError7(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
   let project;
   let lastSeq = 1;
   try {
-    const session = await openSession7(client, { hostSessionId, dataDir, cwd, memory, signal, debug });
+    const session = await openSession7(client, {
+      hostSessionId,
+      dataDir,
+      cwd,
+      memory,
+      signal,
+      debug,
+      projectId: allowed.project?.id,
+      resolved: !allowed.unrestricted
+    });
     project = session?.project_id;
     lastSeq = session?.last_seq ?? 0;
-    if (readState2(dataDir, hostSessionId).destination === "personal" && project !== null) {
+    if (readState7(dataDir, hostSessionId).destination === "personal" && project !== null) {
       throw new EverosError7(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
     }
     noteProject7(dataDir, hostSessionId, project, session?.mode);
     debug(`session ${session.id}: project ${project ?? "none"}`);
   } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState2(dataDir, hostSessionId).destination !== "auto") throw error;
+    if (error.status !== 409 || error.modeReverifyFailed || readState7(dataDir, hostSessionId).destination !== "auto") throw error;
     try {
-      const existing = await client.getSession(engineSessionIdFor2(dataDir, hostSessionId), signal);
+      const existing = await client.getSession(engineSessionIdFor7(dataDir, hostSessionId), signal);
       project = existing.project_id;
       lastSeq = existing.last_seq ?? 1;
     } catch (probeError) {
       debug(`session destination unknown: ${probeError.message}`);
     }
-    if (readState2(dataDir, hostSessionId).destination === "personal" && project !== null) {
+    if (readState7(dataDir, hostSessionId).destination === "personal" && project !== null) {
       throw new EverosError7(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
     }
     noteProject7(dataDir, hostSessionId, project);
-    debug(`session ${engineSessionIdFor2(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
+    debug(`session ${engineSessionIdFor7(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
   }
-  return { id: engineSessionIdFor2(dataDir, hostSessionId), project, lastSeq };
+  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
+    throw new EverosError7(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+  }
+  return { id: engineSessionIdFor7(dataDir, hostSessionId), project, lastSeq };
+}
+function spelled7(kind, value) {
+  const text = String(value ?? "").trim();
+  if (kind === "git_remote") return `${kind}=${normalizeRemote7(text)}`;
+  if (kind === "path") return `${kind}=${text.replace(/[/\\]+$/, "") || text.slice(0, 1)}`;
+  return `${kind}=${text}`;
+}
+async function sessionLocation7(client, { hostSessionId, dataDir, cwd, me, signal }) {
+  const { destination: destination2, boundProject, writeMode, initialProject } = readState7(dataDir, hostSessionId);
+  if (destination2 === "personal") return { project: null, writeMode };
+  if (destination2 === "project") return { project: boundProject, writeMode };
+  const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  try {
+    const existing = await client.getSession(engineSessionIdFor7(dataDir, hostSessionId), signal);
+    const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
+    const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
+  } catch (error) {
+    if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+  }
+  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const anchors = resolveAnchors7(cwd);
+  const mine = (me?.projects ?? []).filter(writable7);
+  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  let held;
+  try {
+    held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+  } catch {
+    return { project: void 0, writeMode };
+  }
+  const hits = (attempt) => {
+    const wanted = new Set(attempt.map((a) => spelled7(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled7(a.kind, a.value))));
+  };
+  for (const attempt of [anchors, anchors.slice(0, 1)]) {
+    const found = hits(attempt);
+    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  }
+  return { project: void 0, writeMode };
+}
+function writable7(p) {
+  return !p.archived_at && (p.access === "member" || p.access === "admin");
+}
+async function automaticDestination7(client, options) {
+  const { hostSessionId, dataDir, signal } = options;
+  const start2 = readStateDetail7(dataDir, hostSessionId);
+  if (!start2.ok || !start2.state.upload) return null;
+  const scope = await assistantScope7(client, signal);
+  if (!scope) return null;
+  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
+    return { unrestricted: true };
+  }
+  const me = options.me ?? await client.me(signal);
+  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  const where = await sessionLocation7(client, { ...options, me });
+  if (where.project === void 0) return null;
+  const id = where.project?.id ?? null;
+  const saved = mutateState7(dataDir, hostSessionId, (state) => {
+    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.destination !== "auto" || state.initialProject !== void 0) return null;
+    return { ...state, initialProject: id };
+  });
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
+  if (id === null) return scope.outside_projects ? where : null;
+  if (!me.projects.some((p) => p.id === id && writable7(p))) return null;
+  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
 }
 function authStillValid7(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
-  const detail = readStateDetail2(dataDir, hostSessionId);
+  const detail = readStateDetail7(dataDir, hostSessionId);
   return detail.ok && authorized7(detail.state, expectedPrivacyGen, expectedConnKey);
 }
 function authorized7(state, expectedPrivacyGen, expectedConnKey) {
@@ -16029,19 +15924,19 @@ async function addMessages7(client, {
   onBatchCommitted,
   onPersistenceFailure
 }) {
-  const id = engineSessionIdFor2(dataDir, hostSessionId);
+  const id = engineSessionIdFor7(dataDir, hostSessionId);
   let committed = 0;
-  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES2) {
+  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES7) {
     if (!authStillValid7(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
       debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
       break;
     }
-    const binding = readState2(dataDir, hostSessionId);
+    const binding = readState7(dataDir, hostSessionId);
     if (binding.destination === "personal" && !binding.personalConfirmed) {
       throw new EverosError7(409, "conflict", "personal session destination is unconfirmed");
     }
-    if ((binding.engineSessionId ?? sessionIdFor2(hostSessionId)) !== id) break;
-    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES2);
+    if ((binding.engineSessionId ?? sessionIdFor7(hostSessionId)) !== id) break;
+    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES7);
     const batch = messages.slice(start2, end);
     try {
       await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
@@ -16050,9 +15945,9 @@ async function addMessages7(client, {
       break;
     }
     committed += batch.length;
-    const wroteSave = mutateState2(dataDir, hostSessionId, (cur) => {
+    const wroteSave = mutateState7(dataDir, hostSessionId, (cur) => {
       if (!authorized7(cur, expectedPrivacyGen, expectedConnKey)) return null;
-      if ((cur.engineSessionId ?? sessionIdFor2(hostSessionId)) !== id) return null;
+      if ((cur.engineSessionId ?? sessionIdFor7(hostSessionId)) !== id) return null;
       return { ...cur, wrote: true, hasEngineTurns: true };
     });
     if (!wroteSave.ok) {
@@ -16072,20 +15967,63 @@ async function addMessages7(client, {
   return committed;
 }
 async function seal7(client, { hostSessionId, dataDir, signal, debug }) {
-  const state = readState2(dataDir, hostSessionId);
+  const state = readState7(dataDir, hostSessionId);
   if (!state.wrote) {
     debug("nothing written since the last seal; nothing to seal");
     return false;
   }
-  const id = engineSessionIdFor2(dataDir, hostSessionId);
+  const id = engineSessionIdFor7(dataDir, hostSessionId);
   const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
-  mutateState2(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
+  mutateState7(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
   return true;
 }
+async function lockPersonal7(client, hostSessionId, config, signal, expectedGen) {
+  const key = connectionKey7(config);
+  const binding = () => applyConnectionScope7(readState7(config.dataDir, hostSessionId), key).state;
+  const engineId = (state) => state.engineSessionId ?? sessionIdFor7(hostSessionId);
+  const probe = async (id) => {
+    try {
+      const found = await client.getSession(id, signal);
+      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
+      return found;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      return null;
+    }
+  };
+  const before = binding();
+  let session = await probe(engineId(before));
+  if (!session) {
+    const current = binding();
+    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
+      session = await probe(engineId(current));
+    }
+  }
+  if (session && session.project_id !== null) {
+    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
+    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${COMMAND_PREFIX7}personal, or forget this session in the EverOS Console first.`;
+  }
+  const saved = mutateState7(config.dataDir, hostSessionId, (state) => {
+    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const next = {
+      ...applyConnectionScope7(state, key).state,
+      privacyGen: (state.privacyGen ?? 0) + 1,
+      destination: "personal",
+      project: null,
+      personalConfirmed: session?.project_id === null
+    };
+    delete next.boundProject;
+    delete next.live;
+    delete next.liveShown;
+    return next;
+  });
+  if (!saved.ok) return "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
+  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
+}
 
-// clients/plugins/codex/hooks/scripts/lib/sync-history.js
-var SYNC_COMMAND7 = COMMAND_PREFIX2 + "sync";
+// clients/plugins/cursor/hooks/scripts/lib/sync-history.js
+var SYNC_COMMAND7 = COMMAND_PREFIX7 + "sync";
 function pythonJson7(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(pythonJson7).join(", ")}]`;
@@ -16115,24 +16053,42 @@ function ensureMessageId7(message) {
   const message_id = "gen_msg_" + createHash18("md5").update(canonical, "utf8").digest("hex");
   return { ...message, message_id };
 }
+function forCurrentConnection7(rows2, state, key) {
+  const auth = state.turnAuth ?? {};
+  if (state.connKey && state.connKey !== key) return [];
+  const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
+  if (!mixed) return rows2;
+  let start2 = rows2.length;
+  while (start2 > 0) {
+    const row = rows2[start2 - 1];
+    const turn = row.turnId && auth[row.turnId];
+    if (row.compactionId || !turn || turn.denied || turn.connKey !== key) break;
+    start2--;
+  }
+  return rows2.slice(start2);
+}
 async function syncHistory7(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
-  const connKey = connectionKey2(config);
-  const state = readStateDetail2(config.dataDir, hostSessionId).state;
+  const connKey = connectionKey7(config);
+  const state = readStateDetail7(config.dataDir, hostSessionId).state;
   const transcriptPath = input.transcript_path ?? state.transcriptPath;
   const userId = config.subject ?? "user";
-  const scan = snapshot ?? await scanCompactions2(transcriptPath);
-  const allTagged = scanToTaggedMessages2(scan, {
+  const scan = snapshot ?? await scanCompactions7(transcriptPath);
+  const rows2 = scanToTaggedMessages12(scan, {
     userId,
-    agentId: AGENT_NAME2,
+    agentId: AGENT_NAME7,
     prompts: state.prompts,
     includeCompactions: "all",
     emptyCompactionSummary: false
-  }).filter((t) => t.message.role !== "user" || parseCommand2(t.message.content) === null);
+  }).filter((t) => t.message.role !== "user" || parseCommand7(t.message.content) === null);
+  const allTagged = forCurrentConnection7(rows2, state, connKey);
+  if (rows2.length && !allTagged.length) {
+    return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent.";
+  }
   const saveEmptyFloor = async () => {
     if (messageIds) return;
-    const floor = await transcriptFloor2(transcriptPath);
+    const floor = await transcriptFloor7(transcriptPath);
     if (!floor) return;
-    mutateState2(
+    mutateState7(
       config.dataDir,
       hostSessionId,
       (cur) => {
@@ -16141,7 +16097,7 @@ async function syncHistory7(client, hostSessionId, input, { config, debug, snaps
         }
         return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
       },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS2 }
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS7 }
     );
   };
   if (!allTagged.length) {
@@ -16150,7 +16106,7 @@ async function syncHistory7(client, hostSessionId, input, { config, debug, snaps
     return "EverOS: upload is on for this session; no local messages to sync yet.";
   }
   if (engineLastSeq === null) {
-    const preOpen = readStateDetail2(config.dataDir, hostSessionId);
+    const preOpen = readStateDetail7(config.dataDir, hostSessionId);
     if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
@@ -16164,7 +16120,7 @@ async function syncHistory7(client, hostSessionId, input, { config, debug, snaps
     });
     engineLastSeq = info.lastSeq;
   }
-  const allowedCompactions = syncCompactionPolicy7(scan, state, {
+  const allowedCompactions = syncCompactionPolicy5(scan, state, {
     engineLastSeq: engineLastSeq ?? 0,
     transcriptPath
   });
@@ -16186,10 +16142,10 @@ async function syncHistory7(client, hostSessionId, input, { config, debug, snaps
     ...scan.fileId ? { fileId: scan.fileId } : {},
     ...transcriptPath ? { transcriptPath } : {},
     ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
-    ...hasTrustedFrontier7(state, scan, transcriptPath) ? { frontierBefore: frontierIndex7(scan, state, transcriptPath) } : {}
+    ...hasTrustedFrontier5(state, scan, transcriptPath) ? { frontierBefore: frontierIndex5(scan, state, transcriptPath) } : {}
   };
   let walAborted = false;
-  const walSave = mutateState2(
+  const walSave = mutateState7(
     config.dataDir,
     hostSessionId,
     (cur) => {
@@ -16199,7 +16155,7 @@ async function syncHistory7(client, hostSessionId, input, { config, debug, snaps
       }
       return { ...cur, syncIntent };
     },
-    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS2 }
+    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS7 }
   );
   if (walAborted) {
     return "EverOS: sync cancelled because upload state changed before sending messages.";
@@ -16242,7 +16198,7 @@ async function syncHistory7(client, hostSessionId, input, { config, debug, snaps
   const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
   if (fullSync) {
     let abortedBySwitch = false;
-    const finalSave = mutateState2(
+    const finalSave = mutateState7(
       config.dataDir,
       hostSessionId,
       (cur) => {
@@ -16277,7 +16233,7 @@ async function syncHistory7(client, hostSessionId, input, { config, debug, snaps
         }
         return next;
       },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS2 }
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS7 }
     );
     if (abortedBySwitch) {
       return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
@@ -16286,278 +16242,17 @@ async function syncHistory7(client, hostSessionId, input, { config, debug, snaps
       return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND7}.`;
     }
   } else {
-    const latest = readStateDetail2(config.dataDir, hostSessionId);
+    const latest = readStateDetail7(config.dataDir, hostSessionId);
     if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
       return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
     }
   }
   if (fullSync) onSynced?.(committed);
-  const after = readStateDetail2(config.dataDir, hostSessionId).state;
+  const after = readStateDetail7(config.dataDir, hostSessionId).state;
   const project = after.boundProject ?? after.project;
-  const where = project ? `project ${project.name}` : "your personal space";
+  const where = project ? `project ${project.name}` : "your personal memory";
   const retry = committed < messages.length ? ` Run ${SYNC_COMMAND7} again to retry the remaining messages.` : "";
   return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
-}
-
-// clients/plugins/claude-code/hooks/scripts/lib/config.js
-var import_profile_store11 = __toESM(require_profile_store6(), 1);
-import fs14 from "node:fs";
-import os from "node:os";
-import path9 from "node:path";
-function nonBlank(v) {
-  return typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
-}
-function expandHome(p, home2) {
-  return p === "~" || p.startsWith("~/") ? path9.join(home2, p.slice(1)) : p;
-}
-function normalizeUrl6(raw) {
-  const candidate = nonBlank(raw);
-  if (candidate === void 0) return null;
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(candidate) ? candidate : `http://${candidate}`;
-  try {
-    const url = new URL(withScheme);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
-  } catch {
-    return null;
-  }
-}
-function boundedInt(raw, fallback, min, max) {
-  const parsed = Number.parseInt(String(raw ?? "").trim(), 10);
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.min(Math.max(parsed, min), max);
-}
-function truthy(v) {
-  return ["1", "true", "yes", "on"].includes(String(v ?? "").trim().toLowerCase());
-}
-function boolSetting(envVal, prefVal, fallback) {
-  const fromEnv = nonBlank(envVal);
-  if (fromEnv !== void 0) {
-    const low = fromEnv.toLowerCase();
-    if (["1", "true", "yes", "on"].includes(low)) return true;
-    if (["0", "false", "no", "off"].includes(low)) return false;
-  }
-  if (typeof prefVal === "boolean") return prefVal;
-  if (typeof prefVal === "string" && prefVal.trim() !== "") {
-    const low = prefVal.trim().toLowerCase();
-    if (["1", "true", "yes", "on"].includes(low)) return true;
-    if (["0", "false", "no", "off"].includes(low)) return false;
-  }
-  return fallback;
-}
-function readJsonObject6(file) {
-  try {
-    const parsed = JSON.parse(fs14.readFileSync(file, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-function pickChoice(raw, allowed, fallback) {
-  const text = nonBlank(raw)?.toLowerCase();
-  return text && allowed.includes(text) ? text : fallback;
-}
-function loadConfig(env = process.env, { independent = false, assistant = AGENT_NAME } = {}) {
-  const home2 = nonBlank(env.HOME) ?? os.homedir();
-  const file = expandHome(nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG) ?? DEFAULT_CLIENT_CONFIG, home2);
-  const envKey = nonBlank(env.EVEROS_KEY);
-  const envUrl = nonBlank(env.EVEROS_URL);
-  const explicit = nonBlank(env.EVEROS_PROFILE);
-  if (independent && (envKey || envUrl || explicit || nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG))) {
-    throw new Error("Unset the explicit EverOS profile, config, URL and key before connecting independently.");
-  }
-  let selected, profileError;
-  try {
-    if (explicit && (envKey || envUrl)) throw new Error("Choose EVEROS_PROFILE or a URL and key.");
-    selected = import_profile_store11.default.select(file, assistant, env, independent);
-  } catch (err) {
-    profileError = err.message;
-    selected = { file, name: explicit || "default", entry: {} };
-  }
-  const { file: clientConfig, name: profile, entry: saved, pending } = selected;
-  const url = normalizeUrl6(envUrl ?? saved.url);
-  if (envUrl && !envKey && saved.key && url !== normalizeUrl6(saved.url)) {
-    profileError = "Set EVEROS_URL and EVEROS_KEY together to change service.";
-  }
-  if (!url && (saved.url || envUrl)) profileError = "Invalid service URL.";
-  const key = pending || profileError ? null : envKey ?? nonBlank(saved.key) ?? null;
-  const pluginConfig = expandHome(nonBlank(env.EVEROS_PLUGIN_CONFIG) ?? DEFAULT_PLUGIN_CONFIG, home2);
-  const prefs = readJsonObject6(pluginConfig);
-  const memory = pickChoice(
-    nonBlank(env.EVEROS_PLUGIN_MEMORY) ?? nonBlank(prefs.memory),
-    MEMORY_MODES,
-    DEFAULT_MEMORY_MODE
-  );
-  const lang = pickChoice(
-    nonBlank(env.EVEROS_PLUGIN_LANG) ?? nonBlank(prefs.lang),
-    LANG_MODES,
-    DEFAULT_LANG
-  );
-  const rawTimeout = nonBlank(env.EVEROS_PLUGIN_RECALL_TIMEOUT_MS);
-  const consolidateAuto = boolSetting(env.EVEROS_PLUGIN_CONSOLIDATE_AUTO, prefs.consolidate_auto, true);
-  const consolidateCount = boundedInt(
-    nonBlank(env.EVEROS_PLUGIN_CONSOLIDATE_COUNT) ?? prefs.consolidate_count,
-    CONSOLIDATE_LEAF_COUNT,
-    1,
-    1e4
-  );
-  const consolidateIdleCount = boundedInt(
-    nonBlank(env.EVEROS_PLUGIN_CONSOLIDATE_IDLE_COUNT) ?? prefs.consolidate_idle_count,
-    CONSOLIDATE_IDLE_LEAF_COUNT,
-    1,
-    1e4
-  );
-  const consolidateIdleMs = boundedInt(
-    nonBlank(env.EVEROS_PLUGIN_CONSOLIDATE_IDLE_MS) ?? prefs.consolidate_idle_ms,
-    CONSOLIDATE_IDLE_MS,
-    1e3,
-    7 * 24 * 60 * 60 * 1e3
-  );
-  const consolidateCheckIntervalMs = boundedInt(
-    nonBlank(env.EVEROS_PLUGIN_CONSOLIDATE_CHECK_INTERVAL_MS) ?? prefs.consolidate_check_interval_ms,
-    CONSOLIDATE_CHECK_INTERVAL_MS,
-    0,
-    24 * 60 * 60 * 1e3
-  );
-  return {
-    assistant,
-    url,
-    independent,
-    profileError,
-    globalFile: selected.globalFile,
-    profileSnapshot: selected.snapshot,
-    // A captured hook or delayed result belongs only to its starting identity.
-    isCurrent() {
-      const now = loadConfig(env, { independent, assistant });
-      return !now.profileError && now.url === url && now.key === key && now.profile === profile && now.clientConfig === clientConfig && now.subject === this.subject && now.spaceId === this.spaceId;
-    },
-    needsApproval: profileError ? null : pending,
-    spaceId: envKey ? null : nonBlank(saved.space_id) ?? null,
-    key,
-    // The subject the saved key belongs to, used only to label the user's
-    // messages; it says nothing about a key given in the environment.
-    subject: envKey ? null : nonBlank(saved.subject) ?? null,
-    clientConfig,
-    pluginConfig,
-    profile,
-    memory,
-    tier: pickChoice(nonBlank(env.EVEROS_PLUGIN_TIER) ?? prefs.tier, SEARCH_TIERS, "medium"),
-    track: pickChoice(nonBlank(env.EVEROS_PLUGIN_TRACK) ?? prefs.track, SEARCH_TRACKS, "work"),
-    lang,
-    longDocuments: boolSetting(env.EVEROS_PLUGIN_LONG_DOCUMENTS, void 0, true),
-    consolidateAuto,
-    consolidateCount,
-    consolidateIdleCount,
-    consolidateIdleMs,
-    consolidateCheckIntervalMs,
-    dataDir: nonBlank(env.CLAUDE_PLUGIN_DATA) ?? nonBlank(env.PLUGIN_DATA) ?? path9.join(home2, ".everos2", "plugins", assistant),
-    recallTimeoutMs: boundedInt(rawTimeout, RECALL_DEADLINE_MS, RECALL_DEADLINE_MIN_MS, RECALL_DEADLINE_MAX_MS),
-    verbose: truthy(env.EVEROS_PLUGIN_VERBOSE),
-    debug: truthy(env.EVEROS_PLUGIN_DEBUG)
-  };
-}
-
-// clients/plugins/claude-code/hooks/scripts/lib/connection.js
-var import_profile_store12 = __toESM(require_profile_store6(), 1);
-
-// clients/plugins/claude-code/hooks/scripts/lib/commands.js
-var typed6 = (name) => `${COMMAND_PREFIX}${name}`;
-var SAVE_FAILED6 = "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
-async function lockPersonal6(client, hostSessionId, config, signal, expectedGen) {
-  const key = connectionKey(config);
-  const binding = () => applyConnectionScope(readState(config.dataDir, hostSessionId), key).state;
-  const engineId = (state) => state.engineSessionId ?? sessionIdFor(hostSessionId);
-  const probe = async (id) => {
-    try {
-      const found = await client.getSession(id, signal);
-      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
-      return found;
-    } catch (error) {
-      if (error.status !== 404) throw error;
-      return null;
-    }
-  };
-  const before = binding();
-  let session = await probe(engineId(before));
-  if (!session) {
-    const current = binding();
-    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
-      session = await probe(engineId(current));
-    }
-  }
-  if (session && session.project_id !== null) {
-    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
-    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${typed6("personal")}, or forget this session in the EverOS Console first.`;
-  }
-  const saved = mutateState(config.dataDir, hostSessionId, (state) => {
-    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
-    const next = {
-      ...applyConnectionScope(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
-      destination: "personal",
-      project: null,
-      personalConfirmed: session?.project_id === null
-    };
-    delete next.boundProject;
-    delete next.live;
-    delete next.liveShown;
-    return next;
-  });
-  if (!saved.ok) return SAVE_FAILED6;
-  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
-}
-
-// clients/plugins/codex/hooks/scripts/lib/config.js
-var import_profile_store13 = __toESM(require_profile_store7(), 1);
-
-// clients/plugins/codex/hooks/scripts/lib/connection.js
-var import_profile_store14 = __toESM(require_profile_store7(), 1);
-
-// clients/plugins/codex/hooks/scripts/lib/commands.js
-var typed7 = (name) => `${COMMAND_PREFIX2}${name}`;
-var SAVE_FAILED7 = "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
-async function lockPersonal7(client, hostSessionId, config, signal, expectedGen) {
-  const key = connectionKey2(config);
-  const binding = () => applyConnectionScope2(readState2(config.dataDir, hostSessionId), key).state;
-  const engineId = (state) => state.engineSessionId ?? sessionIdFor2(hostSessionId);
-  const probe = async (id) => {
-    try {
-      const found = await client.getSession(id, signal);
-      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
-      return found;
-    } catch (error) {
-      if (error.status !== 404) throw error;
-      return null;
-    }
-  };
-  const before = binding();
-  let session = await probe(engineId(before));
-  if (!session) {
-    const current = binding();
-    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
-      session = await probe(engineId(current));
-    }
-  }
-  if (session && session.project_id !== null) {
-    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
-    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${typed7("personal")}, or forget this session in the EverOS Console first.`;
-  }
-  const saved = mutateState2(config.dataDir, hostSessionId, (state) => {
-    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
-    const next = {
-      ...applyConnectionScope2(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
-      destination: "personal",
-      project: null,
-      personalConfirmed: session?.project_id === null
-    };
-    delete next.boundProject;
-    delete next.live;
-    delete next.liveShown;
-    return next;
-  });
-  if (!saved.ok) return SAVE_FAILED7;
-  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
 }
 
 // clients/plugins/scripts/history/hermes-sync.mjs
@@ -16585,7 +16280,7 @@ function hermesContentFingerprint(role, content, calls) {
 }
 var hermesTranscript = {
   scanToTaggedMessages(scan, opts = {}) {
-    const tagged = scanToTaggedMessages12(scan, { agentId: AGENT_NAME8, ...opts });
+    const tagged = scanToTaggedMessages11(scan, { agentId: AGENT_NAME8, ...opts });
     const hostIds = scan?.hermesHostIds;
     if (!hostIds || typeof hostIds !== "object") return tagged;
     const engineSessionId = opts.engineSessionId || sessionIdFor(scan.hostSessionId ?? "");
@@ -16643,7 +16338,7 @@ async function lockPersonal8(client, hostSessionId, config, signal, expectedGen)
       connKey: key
     };
   }, { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS });
-  if (!saved.ok || !saved.written) return "EverOS: could not lock this session to personal space.";
+  if (!saved.ok || !saved.written) return "EverOS: could not bind this session to personal memory.";
   return null;
 }
 async function syncHistory8(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared, hermesAliases }, signal, syncGen, engineLastSeq) {
@@ -16688,7 +16383,7 @@ async function syncHistory8(client, hostSessionId, input, { config, debug, snaps
     transcriptPath
   });
   const selected = messageIds ? new Set(messageIds) : null;
-  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId6(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
+  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
   if (selected && tagged.length !== selected.size) {
     throw new Error("The confirmed history is no longer available; preview this session again.");
   }
@@ -16720,7 +16415,7 @@ async function syncHistory8(client, hostSessionId, input, { config, debug, snaps
   const onPersistenceFailure = () => {
     persistenceFailed = true;
   };
-  const onBatchCommitted = createBatchCommitter6({
+  const onBatchCommitted = createBatchCommitter({
     dataDir: config.dataDir,
     sessionId: hostSessionId,
     privacyGen: syncGen,
@@ -16733,7 +16428,7 @@ async function syncHistory8(client, hostSessionId, input, { config, debug, snaps
     onPersistenceFailure
   });
   const messages = tagged.map((t) => t.message);
-  const committed = await addMessages6(client, {
+  const committed = await addMessages(client, {
     hostSessionId,
     dataDir: config.dataDir,
     messages,
@@ -16778,18 +16473,18 @@ async function syncHistory8(client, hostSessionId, input, { config, debug, snaps
   }
   return `EverOS: synced ${committed} of ${messages.length} local messages; repeats are deduplicated.`;
 }
-var seal8 = seal6;
+var seal8 = seal;
 
 // clients/plugins/scripts/history/adapters.mjs
 var adapters = {
-  "claude-code": { transcript: transcript_exports, syncHistory: syncHistory6, lockPersonal: lockPersonal6, seal: seal6 },
-  codex: { transcript: transcript_exports2, syncHistory: syncHistory7, lockPersonal: lockPersonal7, seal: seal7 },
-  antigravity: { transcript: transcript_exports3, syncHistory, lockPersonal, seal },
-  pi: { transcript: transcript_exports4, syncHistory: syncHistory2, lockPersonal: lockPersonal2, seal: seal2 },
-  opencode: { transcript: transcript_exports5, syncHistory: syncHistory3, lockPersonal: lockPersonal3, seal: seal3 },
-  dsh: { transcript: transcript_exports6, syncHistory: syncHistory4, lockPersonal: lockPersonal4, seal: seal4 },
+  "claude-code": { transcript: transcript_exports, syncHistory, lockPersonal, seal },
+  codex: { transcript: transcript_exports2, syncHistory: syncHistory2, lockPersonal: lockPersonal2, seal: seal2 },
+  antigravity: { transcript: transcript_exports3, syncHistory: syncHistory3, lockPersonal: lockPersonal3, seal: seal3 },
+  pi: { transcript: transcript_exports4, syncHistory: syncHistory4, lockPersonal: lockPersonal4, seal: seal4 },
+  opencode: { transcript: transcript_exports5, syncHistory: syncHistory5, lockPersonal: lockPersonal5, seal: seal5 },
+  dsh: { transcript: transcript_exports6, syncHistory: syncHistory6, lockPersonal: lockPersonal6, seal: seal6 },
   hermes: { transcript: hermesTranscript, syncHistory: syncHistory8, lockPersonal: lockPersonal8, seal: seal8 },
-  cursor: { transcript: transcript_exports7, syncHistory: syncHistory5, lockPersonal: lockPersonal5, seal: seal5 }
+  cursor: { transcript: transcript_exports7, syncHistory: syncHistory7, lockPersonal: lockPersonal7, seal: seal7 }
 };
 var pluginHosts = ["claude-code", "codex", "cursor", "antigravity", "opencode", "pi", "dsh", "hermes"];
 
@@ -16801,17 +16496,17 @@ import { execFileSync as execFileSync8 } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
 
 // clients/plugins/scripts/history/catalog.mjs
-import fs16 from "node:fs";
-import os3 from "node:os";
-import path11 from "node:path";
+import fs15 from "node:fs";
+import os2 from "node:os";
+import path10 from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib2 from "node:zlib";
 
 // clients/plugins/scripts/history/sources.mjs
 import { createHash as createHash20 } from "node:crypto";
-import fs15 from "node:fs";
-import os2 from "node:os";
-import path10 from "node:path";
+import fs14 from "node:fs";
+import os from "node:os";
+import path9 from "node:path";
 
 // clients/plugins/scripts/history/zstd-frames.mjs
 import zlib from "node:zlib";
@@ -16926,10 +16621,10 @@ var HERMES_MEMORY_CONTEXT_RE = /<\s*memory-context\s*>[\s\S]*?<\s*\/\s*memory-co
 var HERMES_EVEROS_MEMORY_RE = /<\s*everos_memory\s*>[\s\S]*?<\s*\/\s*everos_memory\s*>/gi;
 var CURSOR_BOUNDARY_WARNING = "Cursor history import covers Cursor CLI sessions only (Cursor IDE state.vscdb and tool results are not included).";
 function within(root, dir) {
-  if (typeof dir !== "string" || !path10.isAbsolute(dir)) return false;
-  const target = fs15.existsSync(dir) ? fs15.realpathSync(dir) : path10.resolve(dir);
-  const rel = path10.relative(root, target);
-  return !path10.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path10.sep);
+  if (typeof dir !== "string" || !path9.isAbsolute(dir)) return false;
+  const target = fs14.existsSync(dir) ? fs14.realpathSync(dir) : path9.resolve(dir);
+  const rel = path9.relative(root, target);
+  return !path9.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path9.sep);
 }
 function validPathId(value) {
   return typeof value === "string" && /^[\w-]{1,64}$/.test(value);
@@ -16938,14 +16633,14 @@ function validDbId(value) {
   return typeof value === "string" && value.length >= 1 && value.length <= 256 && !/[\0\r\n]/.test(value);
 }
 function fileStamp(file) {
-  const stat = fs15.lstatSync(file, { throwIfNoEntry: false });
+  const stat = fs14.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return "missing";
   if (!stat.isFile()) throw new Error("Expected a regular transcript");
   return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
 }
 function directories(root) {
-  if (!root || !fs15.existsSync(root)) return [];
-  return fs15.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path10.join(root, d.name));
+  if (!root || !fs14.existsSync(root)) return [];
+  return fs14.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path9.join(root, d.name));
 }
 function openSqliteReadOnly(dbPath) {
   const { DatabaseSync } = process.getBuiltinModule?.("node:sqlite") ?? {};
@@ -17007,8 +16702,8 @@ function parseJsonlLines(text) {
   return rows2;
 }
 function parsePiTranscript(file) {
-  const text = fs15.readFileSync(file, "utf8");
-  const stat = fs15.statSync(file);
+  const text = fs14.readFileSync(file, "utf8");
+  const stat = fs14.statSync(file);
   const rows2 = parseJsonlLines(text);
   const header = rows2[0];
   if (!header || header.type !== "session" || typeof header.id !== "string" || typeof header.cwd !== "string") {
@@ -17060,27 +16755,27 @@ function discoverPi(roots, workspace, add, counters, recent = false) {
   const dirs = [];
   const seenDirs = /* @__PURE__ */ new Set();
   const pushDir = (dir) => {
-    if (!dir || !fs15.existsSync(dir)) return;
-    const resolved = fs15.realpathSync(dir);
+    if (!dir || !fs14.existsSync(dir)) return;
+    const resolved = fs14.realpathSync(dir);
     if (seenDirs.has(resolved)) return;
     seenDirs.add(resolved);
     dirs.push(resolved);
   };
   for (const root of roots) {
     if (!root) continue;
-    const sessionsDir = path10.join(root, "sessions");
-    if (fs15.existsSync(sessionsDir)) {
+    const sessionsDir = path9.join(root, "sessions");
+    if (fs14.existsSync(sessionsDir)) {
       pushDir(sessionsDir);
       for (const sub of directories(sessionsDir)) pushDir(sub);
-    } else if (fs15.existsSync(root) && fs15.statSync(root).isDirectory()) {
+    } else if (fs14.existsSync(root) && fs14.statSync(root).isDirectory()) {
       pushDir(root);
       for (const sub of directories(root)) pushDir(sub);
     }
   }
   for (const dir of dirs) {
-    for (const entry of fs15.readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of fs14.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-      const file = path10.join(dir, entry.name);
+      const file = path9.join(dir, entry.name);
       try {
         const before = fileStamp(file);
         const parsed = parsePiTranscript(file);
@@ -17144,12 +16839,12 @@ function readPiSnapshot(item, workspace) {
   });
 }
 function resolveOpenCodeDb(root) {
-  if (!root || !fs15.existsSync(root)) return null;
-  const stat = fs15.lstatSync(root, { throwIfNoEntry: false });
+  if (!root || !fs14.existsSync(root)) return null;
+  const stat = fs14.lstatSync(root, { throwIfNoEntry: false });
   if (!stat) return null;
   if (stat.isFile()) return root;
-  const candidate = path10.join(root, "opencode.db");
-  return fs15.lstatSync(candidate, { throwIfNoEntry: false })?.isFile() ? candidate : null;
+  const candidate = path9.join(root, "opencode.db");
+  return fs14.lstatSync(candidate, { throwIfNoEntry: false })?.isFile() ? candidate : null;
 }
 function openCodeRevertCutoff(revertRaw) {
   const parsed = parseJsonSafe(revertRaw);
@@ -17162,7 +16857,7 @@ function applyOpenCodeRevert(messages, cutoffId) {
   return messages.filter((m) => m.id < cutoffId);
 }
 function opencodeStamp(item) {
-  if (!item?.file || !fs15.existsSync(item.file)) return "missing";
+  if (!item?.file || !fs14.existsSync(item.file)) return "missing";
   const db = openSqliteReadOnly(item.file);
   try {
     const session = db.prepare(
@@ -17212,7 +16907,7 @@ function discoverOpenCode(roots, workspace, add, warnings, recent = false) {
   for (const root of roots) {
     const dbPath = resolveOpenCodeDb(root);
     if (!dbPath) continue;
-    const resolved = fs15.realpathSync(dbPath);
+    const resolved = fs14.realpathSync(dbPath);
     if (seen.has(resolved)) continue;
     seen.add(resolved);
     let db;
@@ -17351,10 +17046,10 @@ function readOpenCodeSnapshot(item, workspace) {
 function readDshLog(file, { headerOnly = false } = {}) {
   let text;
   if (file.endsWith(".zstd")) {
-    const buf = fs15.readFileSync(file);
+    const buf = fs14.readFileSync(file);
     text = headerOnly ? decodeZstdFirstLine(buf) : decodeZstdFrames(buf, Number.POSITIVE_INFINITY, { allowTorn: false }).text;
   } else {
-    text = fs15.readFileSync(file, "utf8");
+    text = fs14.readFileSync(file, "utf8");
     if (headerOnly) {
       const nl = text.indexOf("\n");
       if (nl !== -1) text = text.slice(0, nl);
@@ -17372,13 +17067,13 @@ function readDshLog(file, { headerOnly = false } = {}) {
 function discoverDsh(roots, workspace, add, counters, recent = false) {
   for (const root of roots) {
     if (!root) continue;
-    const sessionsRoot = path10.join(root, "sessions");
-    if (!fs15.existsSync(sessionsRoot)) continue;
+    const sessionsRoot = path9.join(root, "sessions");
+    if (!fs14.existsSync(sessionsRoot)) continue;
     for (const projDir of directories(sessionsRoot)) {
       for (const sessDir of directories(projDir)) {
         for (const name of ["session.v4.jsonl.zstd", "session.v4.jsonl"]) {
-          const file = path10.join(sessDir, name);
-          if (!fs15.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+          const file = path9.join(sessDir, name);
+          if (!fs14.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
           if (file.endsWith(".zstd") && !hasZstdSupport()) {
             counters.compressed++;
             continue;
@@ -17421,7 +17116,7 @@ function discoverDsh(roots, workspace, add, counters, recent = false) {
   }
 }
 function readDshSnapshot(item, workspace) {
-  const stat = fs15.statSync(item.file);
+  const stat = fs14.statSync(item.file);
   const parsed = readDshLog(item.file, { headerOnly: false });
   if (!parsed || !within(workspace, parsed.header.cwd)) {
     throw new Error("Contains history from a different workspace.");
@@ -17450,21 +17145,21 @@ function resolveHermesDbs(roots) {
   const out = [];
   const seen = /* @__PURE__ */ new Set();
   const pushDb = (candidate) => {
-    if (!candidate || !fs15.lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) return;
-    const resolved = fs15.realpathSync(candidate);
+    if (!candidate || !fs14.lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) return;
+    const resolved = fs14.realpathSync(candidate);
     if (seen.has(resolved)) return;
     seen.add(resolved);
     out.push(resolved);
   };
   for (const root of roots) {
-    if (!root || !fs15.existsSync(root)) continue;
-    if (fs15.lstatSync(root, { throwIfNoEntry: false })?.isFile()) {
+    if (!root || !fs14.existsSync(root)) continue;
+    if (fs14.lstatSync(root, { throwIfNoEntry: false })?.isFile()) {
       pushDb(root);
       continue;
     }
-    pushDb(path10.join(root, "state.db"));
-    for (const profileDir of directories(path10.join(root, "profiles"))) {
-      pushDb(path10.join(profileDir, "state.db"));
+    pushDb(path9.join(root, "state.db"));
+    for (const profileDir of directories(path9.join(root, "profiles"))) {
+      pushDb(path9.join(profileDir, "state.db"));
     }
   }
   return out;
@@ -17591,7 +17286,7 @@ function hermesDescendantRewoundUids(db, descendants, msgCols) {
   return new Set(rows2.map((r) => r.message_uid.trim()));
 }
 function hermesChainFromDb(dbPath, tipId) {
-  if (!dbPath || !fs15.existsSync(dbPath)) return null;
+  if (!dbPath || !fs14.existsSync(dbPath)) return null;
   const db = openSqliteReadOnly(dbPath);
   try {
     const sessionsById = loadHermesSessionsMap(db);
@@ -17605,7 +17300,7 @@ function hermesChainFromDb(dbPath, tipId) {
   }
 }
 function hermesStamp(item) {
-  if (!item?.file || !fs15.existsSync(item.file)) return "missing";
+  if (!item?.file || !fs14.existsSync(item.file)) return "missing";
   const db = openSqliteReadOnly(item.file);
   try {
     const sessionsById = loadHermesSessionsMap(db);
@@ -17879,19 +17574,19 @@ function readHermesControlState(item, config, allowProject) {
   }
   const allChainIds = [.../* @__PURE__ */ new Set([...lineage, ...descendants])];
   const explicitCfg = [config?.clientConfig, process.env.EVEROS_AUTH__CLIENT_CONFIG].filter(Boolean);
-  const cfgCandidates = explicitCfg.length ? explicitCfg : [path10.join(os2.homedir(), ".config", "everos2", "client.json")];
+  const cfgCandidates = explicitCfg.length ? explicitCfg : [path9.join(os.homedir(), ".config", "everos2", "client.json")];
   const baseDirs = /* @__PURE__ */ new Set();
   for (const cfgFile of cfgCandidates) {
-    const dir = path10.dirname(cfgFile);
+    const dir = path9.dirname(cfgFile);
     baseDirs.add(dir);
-    if (path10.basename(path10.dirname(dir)) === "assistants") {
-      baseDirs.add(path10.dirname(path10.dirname(dir)));
+    if (path9.basename(path9.dirname(dir)) === "assistants") {
+      baseDirs.add(path9.dirname(path9.dirname(dir)));
     }
   }
   const stateDirs = /* @__PURE__ */ new Set();
   for (const base of baseDirs) {
-    stateDirs.add(path10.join(base, "hermes-session-state"));
-    stateDirs.add(path10.join(base, "assistants", "hermes", "hermes-session-state"));
+    stateDirs.add(path9.join(base, "hermes-session-state"));
+    stateDirs.add(path9.join(base, "assistants", "hermes", "hermes-session-state"));
   }
   const hermesConn = config?.url && config?.key ? createHash20("sha256").update(JSON.stringify([config.url, config.key])).digest("hex") : null;
   let hasPersonal = false;
@@ -17900,13 +17595,13 @@ function readHermesControlState(item, config, allowProject) {
   let tipAliases = null;
   const fingerprints = [descendants];
   for (const stateDir8 of stateDirs) {
-    if (!fs15.existsSync(stateDir8)) continue;
+    if (!fs14.existsSync(stateDir8)) continue;
     for (const sid of allChainIds) {
-      const file = path10.join(stateDir8, createHash20("sha256").update(String(sid)).digest("hex") + ".json");
-      if (!fs15.existsSync(file)) continue;
+      const file = path9.join(stateDir8, createHash20("sha256").update(String(sid)).digest("hex") + ".json");
+      if (!fs14.existsSync(file)) continue;
       let parsed;
       try {
-        parsed = JSON.parse(fs15.readFileSync(file, "utf8"));
+        parsed = JSON.parse(fs14.readFileSync(file, "utf8"));
       } catch {
         return { blocked: "unreadable privacy state" };
       }
@@ -17917,6 +17612,7 @@ function readHermesControlState(item, config, allowProject) {
       }
       const inLineage = lineage.includes(sid);
       const sameConn = Boolean(hermesConn && parsed.connection === hermesConn);
+      if (!sameConn || parsed.connection_since) return { blocked: "session belongs to another connection or spans connections" };
       if (!inLineage && sameConn && parsed.history_reconciled === true) {
         return { blocked: "already synced under a newer compression segment" };
       }
@@ -17978,9 +17674,9 @@ function cursorStamp(item) {
   return item.metaFile ? `${main2}+${fileStamp(item.metaFile)}` : main2;
 }
 function cursorMtime(item) {
-  const main2 = fs15.statSync(item.file).mtimeMs;
+  const main2 = fs14.statSync(item.file).mtimeMs;
   if (!item.metaFile) return main2;
-  return Math.max(main2, fs15.statSync(item.metaFile).mtimeMs);
+  return Math.max(main2, fs14.statSync(item.metaFile).mtimeMs);
 }
 function discoverCursor(roots, workspace, add, warnings, counters, recent = false) {
   let warned = false;
@@ -17991,34 +17687,34 @@ function discoverCursor(roots, workspace, add, warnings, counters, recent = fals
     }
   };
   for (const root of roots) {
-    if (!root || !fs15.existsSync(root)) continue;
+    if (!root || !fs14.existsSync(root)) continue;
     const transcriptsById = /* @__PURE__ */ new Map();
-    const projectsDir = path10.join(root, "projects");
+    const projectsDir = path9.join(root, "projects");
     for (const proj of directories(projectsDir)) {
-      const trRoot = path10.join(proj, "agent-transcripts");
-      if (!fs15.existsSync(trRoot)) continue;
-      for (const entry of fs15.readdirSync(trRoot, { withFileTypes: true })) {
+      const trRoot = path9.join(proj, "agent-transcripts");
+      if (!fs14.existsSync(trRoot)) continue;
+      for (const entry of fs14.readdirSync(trRoot, { withFileTypes: true })) {
         if (entry.isDirectory() && validPathId(entry.name)) {
-          const candidate = path10.join(trRoot, entry.name, `${entry.name}.jsonl`);
-          if (fs15.lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+          const candidate = path9.join(trRoot, entry.name, `${entry.name}.jsonl`);
+          if (fs14.lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) {
             transcriptsById.set(entry.name, candidate);
           }
         } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-          const id = path10.basename(entry.name, ".jsonl");
-          if (validPathId(id)) transcriptsById.set(id, path10.join(trRoot, entry.name));
+          const id = path9.basename(entry.name, ".jsonl");
+          if (validPathId(id)) transcriptsById.set(id, path9.join(trRoot, entry.name));
         }
       }
     }
     const matchedIds = /* @__PURE__ */ new Set();
-    const chatsDir = path10.join(root, "chats");
+    const chatsDir = path9.join(root, "chats");
     for (const hashDir of directories(chatsDir)) {
       for (const sessDir of directories(hashDir)) {
-        const uuid = path10.basename(sessDir);
+        const uuid = path9.basename(sessDir);
         if (!validPathId(uuid)) continue;
-        const metaFile = path10.join(sessDir, "meta.json");
-        if (!fs15.lstatSync(metaFile, { throwIfNoEntry: false })?.isFile()) continue;
+        const metaFile = path9.join(sessDir, "meta.json");
+        if (!fs14.lstatSync(metaFile, { throwIfNoEntry: false })?.isFile()) continue;
         try {
-          const meta = parseJsonSafe(fs15.readFileSync(metaFile, "utf8"));
+          const meta = parseJsonSafe(fs14.readFileSync(metaFile, "utf8"));
           if (!meta || typeof meta.cwd !== "string" || !within(workspace, meta.cwd)) continue;
           if (meta.hasConversation === false) continue;
           const file = transcriptsById.get(uuid);
@@ -18046,12 +17742,12 @@ function discoverCursor(roots, workspace, add, warnings, counters, recent = fals
 }
 async function readCursorSnapshot(item, workspace) {
   if (item.metaFile) {
-    const meta = parseJsonSafe(fs15.readFileSync(item.metaFile, "utf8"));
+    const meta = parseJsonSafe(fs14.readFileSync(item.metaFile, "utf8"));
     if (!meta || typeof meta.cwd !== "string" || !within(workspace, meta.cwd)) {
       throw new Error("Contains history from a different workspace.");
     }
   }
-  const rows2 = parseJsonlLines(fs15.readFileSync(item.file, "utf8"));
+  const rows2 = parseJsonlLines(fs14.readFileSync(item.file, "utf8"));
   for (const row of rows2) {
     const msg = row?.message && typeof row.message === "object" ? row.message : row;
     const role = String(row?.role ?? msg?.role ?? "").toLowerCase();
@@ -18064,31 +17760,31 @@ async function readCursorSnapshot(item, workspace) {
 }
 
 // clients/plugins/scripts/history/catalog.mjs
-var home = os3.homedir();
+var home = os2.homedir();
 var hosts = {
-  "claude-code": process.env.CLAUDE_CONFIG_DIR || path11.join(home, ".claude"),
-  codex: process.env.CODEX_HOME || path11.join(home, ".codex"),
-  antigravity: path11.join(home, ".gemini", "antigravity-cli"),
-  pi: process.env.PI_CODING_AGENT_DIR || path11.join(home, ".pi", "agent"),
-  opencode: process.env.OPENCODE_DB || (process.env.OPENCODE_DATA ? process.env.OPENCODE_DATA : path11.join(process.env.XDG_DATA_HOME || path11.join(home, ".local", "share"), "opencode")),
-  dsh: process.env.DSH_HOME || path11.join(home, ".dsh"),
-  hermes: process.env.HERMES_HOME || path11.join(home, ".hermes"),
-  cursor: path11.join(home, ".cursor")
+  "claude-code": process.env.CLAUDE_CONFIG_DIR || path10.join(home, ".claude"),
+  codex: process.env.CODEX_HOME || path10.join(home, ".codex"),
+  antigravity: path10.join(home, ".gemini", "antigravity-cli"),
+  pi: process.env.PI_CODING_AGENT_DIR || path10.join(home, ".pi", "agent"),
+  opencode: process.env.OPENCODE_DB || (process.env.OPENCODE_DATA ? process.env.OPENCODE_DATA : path10.join(process.env.XDG_DATA_HOME || path10.join(home, ".local", "share"), "opencode")),
+  dsh: process.env.DSH_HOME || path10.join(home, ".dsh"),
+  hermes: process.env.HERMES_HOME || path10.join(home, ".hermes"),
+  cursor: path10.join(home, ".cursor")
 };
 function directories2(root) {
-  if (!fs16.existsSync(root)) return [];
-  return fs16.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path11.join(root, d.name));
+  if (!fs15.existsSync(root)) return [];
+  return fs15.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path10.join(root, d.name));
 }
 function* logFiles(root, codex) {
-  if (!fs16.existsSync(root)) return;
-  for (const f of fs16.readdirSync(root, { withFileTypes: true })) {
-    const file = path11.join(root, f.name);
+  if (!fs15.existsSync(root)) return;
+  for (const f of fs15.readdirSync(root, { withFileTypes: true })) {
+    const file = path10.join(root, f.name);
     if (f.isDirectory() && codex) yield* logFiles(file, true);
     if (f.isFile() && (codex ? /^rollout-.*\.jsonl(?:\.zst)?$/ : /\.jsonl$/).test(f.name)) yield file;
   }
 }
 async function* rows(file, onFirstLine) {
-  const input = fs16.createReadStream(file, { highWaterMark: 16384 });
+  const input = fs15.createReadStream(file, { highWaterMark: 16384 });
   const stream = file.endsWith(".zst") ? input.pipe(zlib2.createZstdDecompress()) : input;
   if (input !== stream) input.on("error", (error) => stream.destroy(error));
   const tail = [];
@@ -18140,15 +17836,15 @@ async function metadata(host, file, recent = false) {
       continue;
     }
     if (row.isSidechain || !row.cwd || !row.sessionId) continue;
-    if (row.sessionId !== path11.basename(file, ".jsonl")) continue;
+    if (row.sessionId !== path10.basename(file, ".jsonl")) continue;
     found = { id: row.sessionId, cwd: row.cwd, time: row.timestamp };
     if (!recent) return found;
   }
   return found ? { ...found, time: last ? new Date(last).toISOString() : null } : null;
 }
 function agyCatalog(root, workspace, add, missing, recent = false) {
-  const dbPath = path11.join(root, "conversation_summaries.db");
-  if (!fs16.existsSync(dbPath)) return;
+  const dbPath = path10.join(root, "conversation_summaries.db");
+  if (!fs15.existsSync(dbPath)) return;
   const { DatabaseSync } = process.getBuiltinModule?.("node:sqlite") ?? {};
   if (!DatabaseSync) throw new Error("SQLite unavailable");
   const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -18166,8 +17862,8 @@ function agyCatalog(root, workspace, add, missing, recent = false) {
         continue;
       }
       if (!dirs.length || !(recent ? dirs.some((dir) => within(workspace, dir)) : dirs.every((dir) => within(workspace, dir)))) continue;
-      const log = path11.join(root, "brain", id, ".system_generated", "logs");
-      const file = ["transcript.jsonl", "transcript_full.jsonl"].map((name) => path11.join(log, name)).find((f) => fs16.lstatSync(f, { throwIfNoEntry: false })?.isFile());
+      const log = path10.join(root, "brain", id, ".system_generated", "logs");
+      const file = ["transcript.jsonl", "transcript_full.jsonl"].map((name) => path10.join(log, name)).find((f) => fs15.lstatSync(f, { throwIfNoEntry: false })?.isFile());
       if (file) add("antigravity", file, { id, cwd: dirs.find((dir) => within(workspace, dir)), workspaces: dirs, time: row.last_modified_time, title: row.title });
       else missing.add("antigravity:" + id);
     }
@@ -18183,14 +17879,14 @@ function stamp(target) {
     return stamp(target.file);
   }
   const file = target;
-  const full = path11.join(path11.dirname(file), "transcript_full.jsonl");
-  return fileStamp(file) + (path11.basename(file) === "transcript.jsonl" ? "+" + fileStamp(full) : "");
+  const full = path10.join(path10.dirname(file), "transcript_full.jsonl");
+  return fileStamp(file) + (path10.basename(file) === "transcript.jsonl" ? "+" + fileStamp(full) : "");
 }
 function activityMtime(item) {
   if (item.host === "opencode") return opencodeMtime(item);
   if (item.host === "hermes") return hermesMtime(item);
   if (item.host === "cursor") return cursorMtime(item);
-  return fs16.statSync(item.file).mtimeMs;
+  return fs15.statSync(item.file).mtimeMs;
 }
 function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : value ? [value] : [];
@@ -18204,7 +17900,7 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
     const idOk = host === "opencode" || host === "hermes" ? validDbId(meta?.id) : validPathId(meta?.id);
     if (!meta || !idOk || !within(workspace, meta.cwd)) return;
     const key = host + ":" + meta.id;
-    const stat = fs16.statSync(file);
+    const stat = fs15.statSync(file);
     const size = Number.isFinite(meta.size) ? meta.size : stat.size;
     const mtimeMs = Number.isFinite(meta.mtime) ? meta.mtime : stat.mtimeMs;
     const snapshotStamp = before ?? stamp({ ...meta, host, file });
@@ -18226,16 +17922,16 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
   }
   for (const host of selectedHosts) {
     if (host === "antigravity") {
-      const profiles = sourceRoots === hosts ? directories2(path11.join(home, ".amux", "agy-accounts", "profiles")) : [];
+      const profiles = sourceRoots === hosts ? directories2(path10.join(home, ".amux", "agy-accounts", "profiles")) : [];
       const roots2 = [
         sourceRoots.antigravity,
-        ...recent && sourceRoots === hosts ? [path11.join(home, ".gemini", "antigravity")] : [],
-        ...profiles.map((p) => path11.join(p, "antigravity-cli"))
+        ...recent && sourceRoots === hosts ? [path10.join(home, ".gemini", "antigravity")] : [],
+        ...profiles.map((p) => path10.join(p, "antigravity-cli"))
       ].flat().filter(Boolean);
       const seen = /* @__PURE__ */ new Set();
       for (const root of roots2) {
-        if (!fs16.existsSync(root)) continue;
-        const resolved = fs16.realpathSync(root);
+        if (!fs15.existsSync(root)) continue;
+        const resolved = fs15.realpathSync(root);
         if (seen.has(resolved)) continue;
         seen.add(resolved);
         try {
@@ -18276,7 +17972,7 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
     }
     const codex = host === "codex";
     if (!sourceRoots[host]) continue;
-    const roots = codex ? ["sessions", "archived_sessions"].map((d) => path11.join(sourceRoots.codex, d)) : directories2(path11.join(sourceRoots[host], "projects"));
+    const roots = codex ? ["sessions", "archived_sessions"].map((d) => path10.join(sourceRoots.codex, d)) : directories2(path10.join(sourceRoots[host], "projects"));
     for (const root of roots) {
       for (const file of logFiles(root, codex)) {
         if (file.endsWith(".zst") && !zlib2.createZstdDecompress) {
@@ -18291,8 +17987,8 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
         }
       }
     }
-    const titles = path11.join(sourceRoots.codex ?? "", "session_index.jsonl");
-    if (codex && fs16.existsSync(titles)) {
+    const titles = path10.join(sourceRoots.codex ?? "", "session_index.jsonl");
+    if (codex && fs15.existsSync(titles)) {
       try {
         for await (const row of rows(titles)) {
           const item = found.get("codex:" + row.id);
@@ -18307,10 +18003,10 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
   if (missing.size) warnings.push("Antigravity sessions in this workspace without a local transcript: " + missing.size);
   if (counters.compressed) warnings.push("Compressed logs skipped without Zstandard support: " + counters.compressed + ". Use Node.js 24+.");
   if (counters.unreadable) warnings.push("Unreadable local logs across all workspaces: " + counters.unreadable);
-  const names = path11.join(home, ".amux", "native-session-index.json");
-  if (process.stdout.isTTY && fs16.existsSync(names)) {
+  const names = path10.join(home, ".amux", "native-session-index.json");
+  if (process.stdout.isTTY && fs15.existsSync(names)) {
     try {
-      for (const row of JSON.parse(fs16.readFileSync(names, "utf8")).records) {
+      for (const row of JSON.parse(fs15.readFileSync(names, "utf8")).records) {
         const host = row.agent === "claude" ? "claude-code" : row.agent;
         const item = found.get(host + ":" + row.nativeSessionId);
         if (item && item.cwd === row.cwd && row.titleResolved && !item.title) item.title = row.fallbackTitle;
@@ -18326,6 +18022,177 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
 import fs17 from "node:fs";
 import os4 from "node:os";
 import path12 from "node:path";
+
+// clients/plugins/claude-code/hooks/scripts/lib/config.js
+var import_profile_store = __toESM(require_profile_store(), 1);
+import fs16 from "node:fs";
+import os3 from "node:os";
+import path11 from "node:path";
+function nonBlank(v) {
+  return typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
+}
+function expandHome(p, home2) {
+  return p === "~" || p.startsWith("~/") ? path11.join(home2, p.slice(1)) : p;
+}
+function normalizeUrl(raw) {
+  const candidate = nonBlank(raw);
+  if (candidate === void 0) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(candidate) ? candidate : `http://${candidate}`;
+  try {
+    const url = new URL(withScheme);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+function isLoopback(url) {
+  try {
+    const host = new URL(url).hostname;
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+function boundedInt(raw, fallback, min, max) {
+  const parsed = Number.parseInt(String(raw ?? "").trim(), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(parsed, min), max);
+}
+function truthy(v) {
+  return ["1", "true", "yes", "on"].includes(String(v ?? "").trim().toLowerCase());
+}
+function boolSetting(envVal, prefVal, fallback) {
+  const fromEnv = nonBlank(envVal);
+  if (fromEnv !== void 0) {
+    const low = fromEnv.toLowerCase();
+    if (["1", "true", "yes", "on"].includes(low)) return true;
+    if (["0", "false", "no", "off"].includes(low)) return false;
+  }
+  if (typeof prefVal === "boolean") return prefVal;
+  if (typeof prefVal === "string" && prefVal.trim() !== "") {
+    const low = prefVal.trim().toLowerCase();
+    if (["1", "true", "yes", "on"].includes(low)) return true;
+    if (["0", "false", "no", "off"].includes(low)) return false;
+  }
+  return fallback;
+}
+function readJsonObject(file) {
+  try {
+    const parsed = JSON.parse(fs16.readFileSync(file, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+function pickChoice(raw, allowed, fallback) {
+  const text = nonBlank(raw)?.toLowerCase();
+  return text && allowed.includes(text) ? text : fallback;
+}
+function loadConfig(env = process.env, { independent = false, assistant = AGENT_NAME, useDefault = false } = {}) {
+  const home2 = nonBlank(env.HOME) ?? nonBlank(env.USERPROFILE) ?? os3.homedir();
+  const file = expandHome(nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG) ?? DEFAULT_CLIENT_CONFIG, home2);
+  const envKey = nonBlank(env.EVEROS_KEY);
+  const envUrl = nonBlank(env.EVEROS_URL);
+  const explicit = nonBlank(env.EVEROS_PROFILE);
+  if (independent && (envKey || envUrl || explicit || nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG))) {
+    throw new Error("Unset the explicit EverOS profile, config, URL and key before connecting independently.");
+  }
+  let selected, profileError;
+  try {
+    if (explicit && (envKey || envUrl)) throw new Error("Choose EVEROS_PROFILE or a URL and key.");
+    selected = import_profile_store.default.select(file, assistant, env, independent, useDefault);
+  } catch (err) {
+    profileError = err.message;
+    selected = { file, name: explicit || "default", entry: {} };
+  }
+  const { file: clientConfig, name: profile, entry: saved, pending } = selected;
+  const url = normalizeUrl(envUrl ?? saved.url);
+  if (envUrl && !envKey && saved.key && url !== normalizeUrl(saved.url)) {
+    profileError = "Set EVEROS_URL and EVEROS_KEY together to change service.";
+  }
+  if (!url && (saved.url || envUrl)) profileError = "Invalid service URL.";
+  const key = pending || profileError ? null : envKey ?? nonBlank(saved.key) ?? null;
+  const pluginConfig = expandHome(nonBlank(env.EVEROS_PLUGIN_CONFIG) ?? DEFAULT_PLUGIN_CONFIG, home2);
+  const prefs = readJsonObject(pluginConfig);
+  const memory = pickChoice(
+    nonBlank(env.EVEROS_PLUGIN_MEMORY) ?? nonBlank(prefs.memory),
+    MEMORY_MODES,
+    DEFAULT_MEMORY_MODE
+  );
+  const lang = pickChoice(
+    nonBlank(env.EVEROS_PLUGIN_LANG) ?? nonBlank(prefs.lang),
+    LANG_MODES,
+    DEFAULT_LANG
+  );
+  const rawTimeout = nonBlank(env.EVEROS_PLUGIN_RECALL_TIMEOUT_MS);
+  const consolidateAuto = boolSetting(env.EVEROS_PLUGIN_CONSOLIDATE_AUTO, prefs.consolidate_auto, true);
+  const consolidateCount = boundedInt(
+    nonBlank(env.EVEROS_PLUGIN_CONSOLIDATE_COUNT) ?? prefs.consolidate_count,
+    CONSOLIDATE_LEAF_COUNT,
+    1,
+    1e4
+  );
+  const consolidateIdleCount = boundedInt(
+    nonBlank(env.EVEROS_PLUGIN_CONSOLIDATE_IDLE_COUNT) ?? prefs.consolidate_idle_count,
+    CONSOLIDATE_IDLE_LEAF_COUNT,
+    1,
+    1e4
+  );
+  const consolidateIdleMs = boundedInt(
+    nonBlank(env.EVEROS_PLUGIN_CONSOLIDATE_IDLE_MS) ?? prefs.consolidate_idle_ms,
+    CONSOLIDATE_IDLE_MS,
+    1e3,
+    7 * 24 * 60 * 60 * 1e3
+  );
+  const consolidateCheckIntervalMs = boundedInt(
+    nonBlank(env.EVEROS_PLUGIN_CONSOLIDATE_CHECK_INTERVAL_MS) ?? prefs.consolidate_check_interval_ms,
+    CONSOLIDATE_CHECK_INTERVAL_MS,
+    0,
+    24 * 60 * 60 * 1e3
+  );
+  return {
+    assistant,
+    url,
+    independent,
+    profileError,
+    envKey: Boolean(envKey),
+    useDefault,
+    connectionState: profileError ? "profile_error" : pending ? "needs_confirmation" : url && key ? "configured" : "not_configured",
+    globalFile: selected.globalFile,
+    profileSnapshot: selected.snapshot,
+    // A captured hook or delayed result belongs only to its starting identity.
+    isCurrent() {
+      const now = loadConfig(env, { independent, assistant, useDefault });
+      return !now.profileError && (!independent || now.profileSnapshot === selected.snapshot) && now.url === url && now.key === key && now.profile === profile && now.clientConfig === clientConfig && now.subject === this.subject && now.spaceId === this.spaceId;
+    },
+    needsApproval: profileError ? null : pending,
+    spaceId: envKey ? null : nonBlank(saved.space_id) ?? null,
+    key,
+    // The subject the saved key belongs to, used only to label the user's
+    // messages; it says nothing about a key given in the environment.
+    subject: envKey ? null : nonBlank(saved.subject) ?? null,
+    clientConfig,
+    pluginConfig,
+    profile,
+    memory,
+    tier: pickChoice(nonBlank(env.EVEROS_PLUGIN_TIER) ?? prefs.tier, SEARCH_TIERS, "medium"),
+    track: pickChoice(nonBlank(env.EVEROS_PLUGIN_TRACK) ?? prefs.track, SEARCH_TRACKS, "work"),
+    lang,
+    longDocuments: boolSetting(env.EVEROS_PLUGIN_LONG_DOCUMENTS, void 0, true),
+    consolidateAuto,
+    consolidateCount,
+    consolidateIdleCount,
+    consolidateIdleMs,
+    consolidateCheckIntervalMs,
+    dataDir: nonBlank(env.CLAUDE_PLUGIN_DATA) ?? nonBlank(env.PLUGIN_DATA) ?? path11.join(home2, ".everos2", "plugins", assistant),
+    recallTimeoutMs: boundedInt(rawTimeout, RECALL_DEADLINE_MS, RECALL_DEADLINE_MIN_MS, RECALL_DEADLINE_MAX_MS),
+    verbose: truthy(env.EVEROS_PLUGIN_VERBOSE),
+    debug: truthy(env.EVEROS_PLUGIN_DEBUG)
+  };
+}
+
+// clients/plugins/scripts/history/transfer.mjs
 var hostDirs = {
   "claude-code": "claude",
   codex: "codex",
@@ -18337,12 +18204,12 @@ var hostDirs = {
   cursor: "cursor"
 };
 async function verifyDestination(config) {
-  const client = createClient6({
+  const client = createClient({
     ...config,
     fetchImpl: (url, options) => fetch(url, { ...options, redirect: "error" })
   });
-  const me = await client.me(deadline6(1e4)).catch((error) => {
-    throw new Error("Cannot verify personal space: " + describeError6(error));
+  const me = await client.me(deadline(1e4)).catch((error) => {
+    throw new Error("Could not verify your EverOS identity. " + describeError(error));
   });
   if (!me?.subject?.id || config.subject && me.subject.id !== config.subject) {
     throw new Error("The engine did not confirm this profile's personal identity. Check your connection.");
@@ -18387,6 +18254,9 @@ function localState(item, config, { allowProject = false, sourceRoots = hosts } 
       const detail = readStateDetail(dataDir, sid);
       if (!detail.ok) return { blocked: "unreadable privacy state" };
       if (detail.missing) continue;
+      if (detail.state.connKey && detail.state.connKey !== key || Object.keys(detail.state.savedConnections ?? {}).length || Object.values(detail.state.turnAuth ?? {}).some((turn) => turn.connKey && turn.connKey !== key)) {
+        return { blocked: "session belongs to another connection or spans connections" };
+      }
       const { state } = applyConnectionScope(detail.state, key);
       if (!state.upload || state.hadOffGap) return { blocked: "upload off or private interval" };
       if (!allowProject && hermesLineageSet.has(sid) && [state, detail.state].some((s) => s.destination === "project" || s.boundProject || s.project)) {
@@ -18484,6 +18354,52 @@ async function readSnapshot(item, workspace, transcript) {
   return scan;
 }
 
+// clients/plugins/claude-code/hooks/scripts/lib/connection.js
+var import_profile_store2 = __toESM(require_profile_store(), 1);
+
+// clients/plugins/claude-code/hooks/scripts/lib/service.js
+var PRODUCTION_GATEWAY = "https://evermemos-gateway-v2.aws.evermind.ai";
+var PRODUCTION_WEB = "https://everos.evermind.ai/everos2";
+function endpoint(value) {
+  if (typeof value !== "string" || /[?#@\s]/.test(value)) return null;
+  const url = normalizeUrl(value);
+  if (!url || !url.startsWith("https://") && !isLoopback(url)) return null;
+  return url;
+}
+function cloudSettings(config, env = process.env) {
+  const prefs = readJsonObject(config.pluginConfig);
+  const gateway = endpoint(env.EVEROS_CLOUD_URL?.trim() || prefs.cloud_url || PRODUCTION_GATEWAY);
+  const web = endpoint(env.EVEROS_CLOUD_WEB_URL?.trim() || prefs.cloud_web_url || (gateway === PRODUCTION_GATEWAY ? PRODUCTION_WEB : null));
+  return { gateway, web };
+}
+
+// clients/plugins/claude-code/hooks/scripts/lib/connection.js
+function onboarding(config, env = process.env) {
+  if (config.profileError) return "EverOS: " + config.profileError + " Memory is off.";
+  if (config.needsApproval) {
+    const prefix = { pi: "/everos ", dsh: "/everos-", opencode: "/everos:" }[config.assistant] ?? "everos ";
+    const confirm = prefix + "confirm " + config.needsApproval.slice(0, 8);
+    const list = prefix + "profile list";
+    const locale = env.LC_ALL || env.LC_MESSAGES || env.LANG || "";
+    const zh = config.lang === "zh" || config.lang === "auto" && /^zh(?:[-_.]|$)/i.test(locale);
+    return (zh ? [
+      `\u81EA\u52A8\u8BB0\u5FC6\u5DF2\u6682\u505C\u3002\u8FDE\u63A5\u5DF2\u53D8\u66F4\u4E3A\u300C${config.profile}\u300D\uFF08${config.url}\uFF09\u3002`,
+      `\u8BF7\u7528 ${list} \u6838\u5BF9\u8EAB\u4EFD\uFF0C\u518D\u9009\u300C\u4EC5\u5F53\u524D\u52A9\u624B\u300D\u300C\u5168\u5C40\u9ED8\u8BA4\u300D\u6216\u300C\u53D6\u6D88\u300D\u3002`,
+      "\u590D\u7528\u540C\u4E00\u8FDE\u63A5\u7684\u52A9\u624B\u5171\u7528\u8BB0\u5FC6\u8BBE\u7F6E\uFF0C\u64A4\u9500\u540E\u90FD\u4F1A\u65AD\u5F00\u3002\u72EC\u7ACB\u8FDE\u63A5\u53EF\u4EE5\u53EA\u65AD\u5F00\u5F53\u524D\u52A9\u624B\u3002",
+      "\u786E\u8BA4\u662F\u540C\u4E00 EverOS \u8EAB\u4EFD\u4E14\u8981\u590D\u7528\u65F6\uFF0C\u8BF7\u672C\u4EBA\u8F93\u5165",
+      confirm
+    ] : [
+      `Automatic memory is paused. Your target changed to "${config.profile}" (${config.url}).`,
+      `Check the identity with ${list}. Choose this assistant only, shared default, or cancel.`,
+      "Reuse shares memory settings. Revoking the connection disconnects all assistants using it. Connect separately to disconnect just this assistant later.",
+      "Only if you recognize this identity and want to reuse the connection, type",
+      confirm
+    ]).join("\n");
+  }
+  const { web } = cloudSettings(config, env);
+  return "EverOS is not connected. Use everos_join with the original invitation or connection code. For a new connection without an invitation, use connect to sign in" + (web ? " at " + web : "") + ". Open the private review link for the user. Only the user may choose whether to include personal memory and confirm. For local entry, run node hooks/scripts/lib/join.js --stdin in the plugin directory. Never ask for an API key.";
+}
+
 // clients/plugins/scripts/history/tasks.mjs
 var hash = (value) => createHash21("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
 var safeLabel = (value) => {
@@ -18520,7 +18436,7 @@ function readJson(file) {
 function taskContext(host, env = process.env) {
   if (!pluginHosts.includes(host)) throw new Error("Unknown initiating plugin host.");
   const config = loadConfig(env, { assistant: host });
-  if (!config.url || !config.key) throw new Error("Connect this plugin to EverOS first.");
+  if (!config.url || !config.key) throw new Error(onboarding(config, env));
   const fingerprint = hash(connectionKey(config));
   const dir = path13.join(config.dataDir, "history-imports", fingerprint);
   const sourceRoots = env.EVEROS_HISTORY_SOURCES ? readJson(env.EVEROS_HISTORY_SOURCES) : hosts;
@@ -18534,7 +18450,7 @@ function spelling(kind, value) {
   if (process.platform === "darwin" && kind === "path" && /^\/(tmp|var)\//.test(value)) {
     return "path=/private" + value;
   }
-  return kind === "git_remote" ? `git_remote=${normalizeRemote6(value)}` : `${kind}=${value}`;
+  return kind === "git_remote" ? `git_remote=${normalizeRemote(value)}` : `${kind}=${value}`;
 }
 function workspaceAnchors(cwd) {
   try {
@@ -18559,7 +18475,7 @@ function workspaceAnchors(cwd) {
     }
     let remote;
     try {
-      remote = normalizeRemote6(git(["config", "--get", "remote.origin.url"]));
+      remote = normalizeRemote(git(["config", "--get", "remote.origin.url"]));
     } catch (error) {
       if (error.status !== 1) return null;
     }
@@ -18572,7 +18488,7 @@ async function destination(client, item, state, me, projects) {
   const sessionId = state.engineSessionId ?? sessionIdFor(item.id);
   let existing;
   try {
-    existing = await client.getSession(sessionId, deadline6(1e4));
+    existing = await client.getSession(sessionId, deadline(1e4));
   } catch (error) {
     if (error.status !== 404) throw error;
   }
@@ -18599,7 +18515,7 @@ async function destination(client, item, state, me, projects) {
         matched.push({
           id: project.id,
           name: safeLabel(project.name),
-          anchors: hits.map((a) => ({ kind: a.kind, value: safeLabel(a.kind === "git_remote" ? normalizeRemote6(a.value) : a.value) }))
+          anchors: hits.map((a) => ({ kind: a.kind, value: safeLabel(a.kind === "git_remote" ? normalizeRemote(a.value) : a.value) }))
         });
       }
     }
@@ -18629,21 +18545,21 @@ function snapshotMessages(item, scan, state, config, engineLastSeq, engineSessio
     emptyCompactionSummary: false
   }).filter((t) => t.message.role !== "user" || parseCommand(t.message.content) === null);
   const allowed = syncCompactionPolicy6(scan, state, { engineLastSeq, transcriptPath: item.file });
-  return tagged.filter((t) => !t.compactionId || allowed.has(t.compactionId)).map((t) => ensureMessageId6(t.message));
+  return tagged.filter((t) => !t.compactionId || allowed.has(t.compactionId)).map((t) => ensureMessageId(t.message));
 }
 async function preview(context, workspacePath, days) {
   if (!Number.isInteger(days) || days < 1 || days > 7) throw new Error("Choose a whole number from 1 to 7 days.");
   const workspace = fs18.realpathSync(workspacePath);
   if (!fs18.statSync(workspace).isDirectory()) throw new Error("Workspace must be a directory.");
-  const client = createClient6(context.config);
+  const client = createClient(context.config);
   const me = await verifyDestination(context.config);
   try {
-    await client.listImports(deadline6(1e4));
+    await client.listImports(deadline(1e4));
   } catch (error) {
     if (error.status === 404) throw new Error("This engine needs an upgrade for history import tasks.");
     throw error;
   }
-  const projects = await Promise.all((me.projects ?? []).filter((p) => p.access !== "viewer").map((p) => client.getProject(p.id, deadline6(1e4))));
+  const projects = await Promise.all((me.projects ?? []).filter((p) => p.access !== "viewer").map((p) => client.getProject(p.id, deadline(1e4))));
   const scanned = Date.now();
   const found = await discover(workspace, Object.keys(adapters), { recent: true, sourceRoots: context.sourceRoots });
   const entries = [];
@@ -18764,7 +18680,7 @@ async function start(context, previewId, choices) {
         messages_total: e.messages_total
       }))
     };
-    const made = await createClient6(context.config).createImport(body, deadline6(6e4));
+    const made = await createClient(context.config).createImport(body, deadline(6e4));
     task.batch_id = made.id;
     task.state = "queued";
     atomicJson(file, task);
@@ -18776,11 +18692,11 @@ function localTasks(context) {
   return fs18.existsSync(dir) ? fs18.readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => ({ file: path13.join(dir, name), task: readJson(path13.join(dir, name)) })) : [];
 }
 async function status(context, id) {
-  const client = createClient6(context.config);
-  return id ? client.getImport(id, deadline6(1e4)) : client.listImports(deadline6(1e4));
+  const client = createClient(context.config);
+  return id ? client.getImport(id, deadline(1e4)) : client.listImports(deadline(1e4));
 }
 async function resume(context, id) {
-  const remote = await createClient6(context.config).getImport(id, deadline6(1e4));
+  const remote = await createClient(context.config).getImport(id, deadline(1e4));
   const found = localTasks(context).find(({ task }) => task.batch_id === id || task.request_id === remote.request_id);
   if (!found) throw new Error("Resume from the original device and plugin connection; this device has no upload checkpoint.");
   found.task.state = "queued";
@@ -18846,7 +18762,7 @@ function launch(context) {
   }
 }
 async function uploadTask(context, file, task, lifetime) {
-  const client = createClient6(context.config);
+  const client = createClient(context.config);
   let stopped;
   let chain = Promise.resolve();
   const save = () => atomicJson(file, task);
@@ -18863,7 +18779,7 @@ async function uploadTask(context, file, task, lifetime) {
       };
       task.pending_report = input;
       save();
-      const result = await client.updateImport(task.batch_id, input, deadline6(6e4));
+      const result = await client.updateImport(task.batch_id, input, deadline(6e4));
       task.generation = result.ack.generation;
       task.revision = result.ack.revision;
       delete task.pending_report;
@@ -18877,7 +18793,7 @@ async function uploadTask(context, file, task, lifetime) {
   };
   if (task.pending_report) {
     try {
-      const ack = await client.updateImport(task.batch_id, task.pending_report, deadline6(6e4));
+      const ack = await client.updateImport(task.batch_id, task.pending_report, deadline(6e4));
       task.generation = ack.ack.generation;
       task.revision = ack.ack.revision;
     } catch (error) {
@@ -18886,7 +18802,7 @@ async function uploadTask(context, file, task, lifetime) {
     delete task.pending_report;
     save();
   }
-  const current = await client.getImport(task.batch_id, deadline6(1e4));
+  const current = await client.getImport(task.batch_id, deadline(1e4));
   task.worker_id = randomUUID2();
   task.generation = current.generation;
   task.revision = 0;
@@ -18907,7 +18823,7 @@ async function uploadTask(context, file, task, lifetime) {
     for (const item of task.entries) {
       if (lifetime.aborted) throw new Error("Worker lifetime ended; resume this import.");
       if (stopped) throw stopped;
-      const remote = await client.getImport(task.batch_id, deadline6(1e4));
+      const remote = await client.getImport(task.batch_id, deadline(1e4));
       if (remote.sessions.find((s) => s.source_key === item.source_key)?.upload_state === "uploaded") continue;
       try {
         const check = () => {
@@ -18939,7 +18855,7 @@ async function uploadTask(context, file, task, lifetime) {
           project_id: item.project_id,
           agent: { name: item.host },
           ...state.writeMode ? { mode: state.writeMode } : {}
-        }, deadline6(6e4));
+        }, deadline(6e4));
         if (opened.project_id !== item.project_id || opened.id !== item.session_id) throw new Error("Session destination changed.");
         let generation = item.privacyGen;
         const diskState = applyConnectionScope(readStateDetail(item.dataDir, item.id).state, connectionKey(context.config)).state;
@@ -18976,7 +18892,7 @@ async function uploadTask(context, file, task, lifetime) {
         });
         if (!saved.ok || !saved.written) throw new Error("Could not persist session authorization.");
         const active = { ...context.config, dataDir: item.dataDir };
-        const writer = createClient6({ ...active, async fetchImpl(url, options) {
+        const writer = createClient({ ...active, async fetchImpl(url, options) {
           check();
           if (stopped || lifetime.aborted) throw stopped ?? new Error("Worker stopped.");
           const body = options.body ? JSON.parse(options.body) : null;
@@ -18984,7 +18900,7 @@ async function uploadTask(context, file, task, lifetime) {
             if (body.session_id !== item.session_id) throw new Error("Frozen session identity changed.");
             options.headers["X-Priority"] = "low";
           }
-          const response = await fetch(url, { ...options, signal: AbortSignal.any([lifetime, deadline6(6e4)]), redirect: "error" });
+          const response = await fetch(url, { ...options, signal: AbortSignal.any([lifetime, deadline(6e4)]), redirect: "error" });
           if (url.endsWith("/memories/add") && response.ok && body.messages?.length) {
             const ids = body.messages.map((m) => m.message_id);
             for (let i = 0; i < ids.length; i += 200) await send("confirm", { source_key: item.source_key, message_ids: ids.slice(i, i + 200) });
@@ -19017,12 +18933,12 @@ async function uploadTask(context, file, task, lifetime) {
         if (sent !== item.messages_total) throw new Error(result);
         if (stamp(item) !== snapshotItem.stamp) throw new Error("Session became active; resume after it becomes quiet.");
         check();
-        const closed = await writer.add({ session_id: item.session_id, messages: [], end_of_session: true }, deadline6(6e4));
+        const closed = await writer.add({ session_id: item.session_id, messages: [], end_of_session: true }, deadline(6e4));
         await send("seal", { source_key: item.source_key, task_id: closed.task_id ?? null });
       } catch (error) {
         if (stopped || lifetime.aborted) throw error;
         await send("fail", { source_key: item.source_key, error: { code: "upload_failed", message: "Resume from the initiating device after resolving the source or connection issue." } });
-        item.error = describeError6(error).slice(0, 240);
+        item.error = describeError(error).slice(0, 240);
         save();
       }
     }
@@ -19060,7 +18976,7 @@ async function run(context) {
         await uploadTask(context, next.file, next.task, controller.signal);
       } catch (error) {
         next.task.state = "interrupted";
-        next.task.error = describeError6(error).slice(0, 240);
+        next.task.error = describeError(error).slice(0, 240);
         atomicJson(next.file, next.task);
       }
     }
@@ -19108,7 +19024,7 @@ if (process.argv[1] && fs19.realpathSync(process.argv[1]) === fs19.realpathSync(
   main().then((result) => {
     if (result !== void 0) console.log(JSON.stringify(result));
   }).catch((error) => {
-    console.error(JSON.stringify({ error: describeError6(error) }));
+    console.error(JSON.stringify({ error: describeError(error) }));
     process.exitCode = 1;
   });
 }

@@ -28,7 +28,7 @@ function load(file) {
     throw new Error("Invalid client configuration.");
   }
   if ("default" in d && "current" in d && d.default !== d.current) {
-    throw new Error("Conflicting default and current profiles.");
+    throw new Error("Conflicting default and current profiles. Review both targets, then use everos profile use NAME --repair.");
   }
   const profiles = clone(d.profiles);
   if (!d.profiles && ("url" in d || "key" in d) && !valid(d)) throw new Error("Incomplete client configuration.");
@@ -39,8 +39,11 @@ function load(file) {
     if (!valid(entry)) throw new Error("Invalid profile URL or key.");
   }
   Object.values(assistants).forEach(nameOf);
-  const selected = "default" in d ? d.default : d.current ?? (profiles.default ? "default" : null);
+  const selected = "default" in d ? d.default : "current" in d ? d.current : (profiles.default ? "default" : null);
   if (selected !== null) nameOf(selected);
+  if (!d.assistants && d.profiles && "current" in d) {
+    recoverBindings(file, profiles, selected, assistants);
+  }
   delete d.current;
   return { ...d, default: selected, profiles, assistants };
 }
@@ -56,18 +59,89 @@ function atomic(file, value) {
   } finally { fs.rmSync(tmp, { force: true }); }
 }
 
-function update(file, change) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const lock = file + ".profiles-lock";
-  for (let tries = 0;; tries++) {
-    try { fs.mkdirSync(lock, { mode: 0o700 }); break; }
-    catch (error) {
-      if (error.code !== "EEXIST" || tries >= 100) throw new Error("Client configuration busy. Retry later.");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-    }
+// A legacy writer can discard "assistants". Existing receipts identify an
+// exact target, but cannot reconstruct a missing subject or space ID.
+function recoverBindings(file, profiles, current, assistants) {
+  let hosts;
+  try { hosts = fs.readdirSync(file + ".approvals"); }
+  catch (error) {
+    if (error.code === "ENOENT") return;
+    throw new Error("Cannot read previous EverOS connections.");
   }
+  const targets = new Map();
+  for (const [name, profile] of Object.entries(profiles)) {
+    const hash = fingerprint(name, profile);
+    targets.set(hash, targets.has(hash) ? null : name);
+  }
+  for (const host of hosts) {
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) continue;
+    let previous;
+    try { previous = remembered(file, host); }
+    catch { continue; } // select() blocks only the affected assistant.
+    const name = targets.get(previous);
+    if (name && name !== current) assistants[host] = name;
+  }
+}
+
+// Same mkdir protocol as the CLI and Hermes. A reaper must win unlink of the
+// exact dead owner's token before it can remove that directory. Never rm -r.
+function reap(lock) {
   try {
-    const data = load(file);
+    const st = fs.lstatSync(lock);
+    if (!st.isDirectory()) return;
+    const names = fs.readdirSync(lock);
+    if (names.length === 0) {
+      if (Date.now() - st.mtimeMs < 60000) return;
+    } else {
+      const match = names.length === 1 && /^([1-9][0-9]{0,9})-[0-9a-f]{24}$/.exec(names[0]);
+      if (!match) return;
+      try { process.kill(Number(match[1]), 0); return; }
+      catch (e) { if (e.code !== "ESRCH") return; }
+      fs.unlinkSync(path.join(lock, names[0]));
+    }
+    fs.rmdirSync(lock);
+  } catch { /* The owner or another contender moved first. */ }
+}
+
+function acquire(lock) {
+  try { fs.mkdirSync(lock, {mode: 0o700}); }
+  catch (e) {
+    if (e.code !== "EEXIST") throw e;
+    reap(lock);
+    return null;
+  }
+  const owner = path.join(lock, process.pid + "-" + randomBytes(12).toString("hex"));
+  try { fs.writeFileSync(owner, "", {mode:0o600, flag:"wx"}); }
+  catch (e) { fs.rmdirSync(lock); throw e; }
+  return () => { fs.unlinkSync(owner); fs.rmdirSync(lock); };
+}
+
+async function withJoinLock(file, signal, run) {
+  fs.mkdirSync(path.dirname(file), {recursive:true, mode:0o700});
+  const until = Date.now() + 15000;
+  while (!signal?.aborted && Date.now() < until) {
+    const release = acquire(file + ".join-lock");
+    if (release) {
+      try { return await run(); } finally { release(); }
+    }
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  throw new Error("A connection is in progress. Check EverOS status before retrying.");
+}
+
+function withProfiles(file, run) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  let release;
+  for (let tries = 0; !(release = acquire(file + ".profiles-lock")); tries++) {
+    if (tries >= 100) throw new Error("Client configuration busy. Retry later.");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+  try { return run(load(file)); }
+  finally { release(); }
+}
+
+function update(file, change) {
+  return withProfiles(file, data => {
     const result = change(data);
     for (const [name, entry] of Object.entries(data.profiles)) {
       nameOf(name);
@@ -79,9 +153,18 @@ function update(file, change) {
       delete data[k];
       if (k in active) data[k] = active[k];
     }
+    data.current = data.default;
+    // Preserve the same receipt format as older readers. A pinned entry
+    // needs a receipt even if the assistant has not yet run after a CLI edit.
+    for (const [host, name] of Object.entries(data.assistants)) {
+      const entry = data.profiles[name];
+      if (!entry) continue;
+      const tag = fingerprint(name, entry);
+      if (!approved(file, host, tag)) approve(file, host, tag);
+    }
     atomic(file, JSON.stringify(data, null, 2) + "\n");
     return result;
-  } finally { fs.rmdirSync(lock); }
+  });
 }
 
 function fingerprint(name, profile) {
@@ -93,6 +176,13 @@ function receipt(file, host) {
   return path.join(file + ".approvals", host);
 }
 
+// The host has no previous target on an upgrade. Only a different saved
+// fingerprint requires a switch decision. Preserve existing receipts.
+function remembered(file, host) {
+  try { return fs.readFileSync(receipt(file, host), "utf8").trim(); }
+  catch (e) { if (e.code === "ENOENT") return null; throw new Error("Cannot read the previous connection."); }
+}
+
 function approved(file, host, target) {
   try { return fs.readFileSync(receipt(file, host), "utf8").trim() === target; }
   catch { return false; }
@@ -100,6 +190,46 @@ function approved(file, host, target) {
 
 function approve(file, host, target) {
   atomic(receipt(file, host), target + "\n");
+}
+
+function rememberBinding(file, host, name, tag) {
+  if (approved(file, host, tag)) return;
+  // A stale reader must not overwrite a more recent selection.
+  withProfiles(file, data => {
+    const entry = data.profiles[name];
+    if (data.assistants[host] !== name || !entry || fingerprint(name, entry) !== tag)
+      throw new Error("The selected connection changed. Check status again.");
+    approve(file, host, tag);
+  });
+}
+
+function rememberInitial(file, host, tag) {
+  const previous = remembered(file, host);
+  if (previous !== null) return previous === tag;
+  const dest = receipt(file, host);
+  try {
+    fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(dest, tag + "\n", { mode: 0o600, flag: "wx" });
+    return true;
+  } catch (e) {
+    if (e.code === "EEXIST") return remembered(file, host) === tag;
+    // Read-only installations can still use an existing, unchanged profile.
+    if (["EROFS", "EACCES", "EPERM"].includes(e.code)) return true;
+    throw new Error("Could not read the saved connection.");
+  }
+}
+
+// Rotate only a verified identity. Hosts that used a different identity
+// keep their switch prompt. Profile names and explicit bindings stay intact.
+function replaceReceipts(file, name, previous, entry) {
+  const old = fingerprint(name, previous);
+  const dir = path.dirname(receipt(file, "codex"));
+  if (!fs.existsSync(dir)) return;
+  for (const host of fs.readdirSync(dir)) {
+    if (/^[a-z][a-z0-9-]{0,63}$/.test(host) && approved(file, host, old)) {
+      approve(file, host, fingerprint(name, entry));
+    }
+  }
 }
 
 function nextName(profiles, stem) {
@@ -110,15 +240,32 @@ function nextName(profiles, stem) {
 
 // An explicit binding wins over an older per-assistant file. A damaged or
 // missing binding is an error, never permission to use a different identity.
-function select(file, host, env, independent) {
+function select(file, host, env, independent, useDefault = false) {
   const explicit = text(env.EVEROS_PROFILE);
   const pinned = text(env.EVEROS_AUTH__CLIENT_CONFIG);
   const override = explicit || (text(env.EVEROS_KEY) && text(env.EVEROS_URL));
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
   const global = load(file);
-  const bound = global.assistants[host];
+  const bound = !useDefault && global.assistants[host];
   const old = path.join(path.dirname(file), "assistants", host, "client.json");
-  const legacy = !override && !pinned && !bound && !independent && fs.existsSync(old);
+  const legacy = !useDefault && !override && !pinned && !bound && !independent &&
+    fs.existsSync(old) && remembered(file, host) === null;
+  // Import the single historical host binding only. Retain the original
+  // file for old clients. Broken mappings are never replaced by a default.
+  if (legacy) {
+    const prior = load(old);
+    const item = prior.profiles[prior.default];
+    if (item && Object.keys(prior.profiles).length === 1) {
+      update(file, pool => {
+        if (pool.assistants[host]) return;
+        const name = Object.keys(pool.profiles).find(k =>
+          fields.every(field => pool.profiles[k][field] === item[field])) ?? nextName(pool.profiles, host);
+        pool.profiles[name] ??= item;
+        pool.assistants[host] = name;
+      });
+      return select(file, host, env, independent, useDefault);
+    }
+  }
   const data = legacy ? load(old) : global;
   const source = legacy ? old : file;
   const name = independent ? nextName(data.profiles, host) :
@@ -129,8 +276,9 @@ function select(file, host, env, independent) {
     throw new Error("The selected profile is missing. Repair the binding before connecting.");
   }
   const tag = entry && fingerprint(name, entry);
-  const pending = tag && !explicit && !text(env.EVEROS_KEY) && !bound && !legacy &&
-    !approved(source, host, tag);
+  const remember = tag && !useDefault && !explicit && !text(env.EVEROS_KEY) && !legacy;
+  if (remember && bound) rememberBinding(source, host, name, tag);
+  const pending = remember && !bound && !rememberInitial(source, host, tag);
   return { file: source, name, entry: entry || {}, pending: pending ? tag : null,
     snapshot: snapshot(global, host, name, legacy ? data : null), legacy, globalFile: file };
 }
@@ -141,7 +289,7 @@ function snapshot(data, host, name, prior = null) {
 }
 
 function write(file, { url, key, subject, spaceId, deviceReceipt, profile, env = process.env,
-  assistant, independent = false, expected, authorized = false, globalFile = file }) {
+  assistant, independent = false, expected, authorized = false, globalFile = file, recover = false }) {
   if (!text(url) || !text(key)) throw new Error("Missing profile URL or key.");
   const explicit = text(env.EVEROS_PROFILE);
   const legacy = globalFile !== file;
@@ -154,11 +302,28 @@ function write(file, { url, key, subject, spaceId, deviceReceipt, profile, env =
     const changed = previous && (previous.key !== key || previous.url !== url ||
       (previous.subject && subject && subject !== previous.subject) ||
       (previous.space_id && spaceId && previous.space_id !== spaceId));
-    if (legacy || independent || (assistant && changed)) {
+    const replacing = recover && !legacy && !independent && previous && previous.url.replace(/\/+$/, "") === url &&
+      subject && previous.subject === subject && (previous.space_id ?? null) === (spaceId ?? null);
+    if (recover && !replacing && previous && changed) {
+      // A valid new key for a different or unknown identity must not
+      // replace a shared default. Keep it inactive until a local selection.
+      const fresh = nextName(data.profiles, assistant);
+      const entry = { url, key, subject: subject ?? null };
+      if (spaceId) entry.space_id = spaceId;
+      if (deviceReceipt) entry.device_receipt = deviceReceipt;
+      data.profiles[fresh] = entry;
+      return { name: fresh, entry, inactive: true };
+    }
+    if (changed && explicit && !replacing && assistant) {
+      throw new Error("EVEROS_PROFILE pins a different identity. Keep it or unset it before selecting another connection.");
+    }
+    if (legacy || independent || (assistant && changed && !replacing)) {
       if (!assistant) throw new Error("Missing assistant.");
       name = nextName(data.profiles, previous || legacy ? assistant : name);
       data.assistants[assistant] = name;
-    } else if (!data.default || (!explicit && !assistant)) {
+    } else if ((!previous && !data.default) || (!explicit && !assistant && !replacing)) {
+      // Only a first connection or an explicit default change can enable
+      // other assistants. Refreshing a private binding never promotes it.
       data.default = name;
     }
     const entry = { ...data.profiles[name], url, key, subject: subject ?? null };
@@ -167,10 +332,11 @@ function write(file, { url, key, subject, spaceId, deviceReceipt, profile, env =
     if (changed) delete entry.space_id;
     if (spaceId) entry.space_id = spaceId;
     data.profiles[name] = entry;
-    return { name, entry };
+    return { name, entry, replacing, previous };
   });
-  if (assistant && authorized) approve(globalFile, assistant, fingerprint(saved.name, saved.entry));
+  if (saved.replacing) replaceReceipts(globalFile, saved.name, saved.previous, saved.entry);
+  if (!saved.inactive && assistant && authorized) approve(globalFile, assistant, fingerprint(saved.name, saved.entry));
   return saved.name;
 }
 
-module.exports = { load, select, write, approve, approved, fingerprint, nextName, update };
+module.exports = { load, select, write, approve, approved, replaceReceipts, fingerprint, nextName, update, withJoinLock };

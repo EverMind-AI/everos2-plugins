@@ -5,7 +5,7 @@
     {
       "name": "everos",
       "source": { "source": "local", "path": "./codex" },
-      "description": "Connect Codex to EverOS Cloud 2.0 or a self-hosted EverOS server. Check your connection, approve access in your browser and use memory tools over MCP.",
+      "description": "Ask Codex to connect to EverOS 2.0 or join a project by invitation. Review what it can remember before you start.",
       "policy": { "installation": "AVAILABLE" },
       "category": "Developer Tools"
     }

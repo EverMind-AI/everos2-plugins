@@ -1,6 +1,6 @@
 import { isSetupMessage, omitMemoryCleanupTurns } from "./credentials.js";
 import crypto from "node:crypto";
-import { parseCommand } from "./commands.js";
+import { parseCommand } from "./command-input.js";
 import { MESSAGE_ID_MAX_LEN, TOOL_RESULT_MAX_CHARS } from "./constants.js";
 
 const INJECTED_EVEROS_CONTEXT = /<everos_context\b[^>]*>[\s\S]*?<\/everos_context>/gi;

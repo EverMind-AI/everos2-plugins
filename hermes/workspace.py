@@ -130,7 +130,7 @@ class Workspace:
             p for p in identity.get("projects", []) if not p.get("archived_at")
         ]
         self.identity = {
-            "space_id": identity.get("space_id"),
+            **({"space_id": identity["space_id"]} if identity.get("space_id") else {}),
             "subject_id": identity["subject"]["id"],
             "server": client.url,
         }
@@ -388,7 +388,7 @@ class Workspace:
                 "registered_elsewhere"
             ):
                 result["next"].append(
-                    "This source is already registered by another connector in this space."
+                    "This source is already registered by another connector."
                 )
             return {**target, "connector": current, **result, "authorize": auth}
         if action == "check":

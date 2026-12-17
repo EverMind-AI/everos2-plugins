@@ -1,18 +1,23 @@
 {
   "name": "everos",
   "version": "2.0.0-dev.0",
-  "description": "EverOS 2.0 memory for Codex. Recalls relevant memories before every prompt, saves each finished turn with its full tool-call trajectory into the session's project, seals the session on exit, and gives the agent the engine's memory tools over MCP. Uses a local connection per assistant and keeps existing shared EverOS profiles.",
+  "description": "EverOS 2.0 memory for Codex. Recalls relevant work and saves conversations and tool calls within your chosen memory scope. Reuses an existing connection on this computer unless you choose a separate one.",
   "author": {
     "name": "EverMind AI"
   },
   "license": "Apache-2.0",
-  "keywords": ["memory", "recall", "persistence", "everos", "mcp"],
+  "keywords": ["everos", "everos2", "everos2.0", "memory", "recall", "mcp"],
   "mcpServers": "./.mcp.json",
   "skills": "./skills/",
   "interface": {
-    "displayName": "EverOS Memory",
-    "shortDescription": "Connect Codex to EverOS Cloud 2.0 or self-hosted memory",
-    "longDescription": "EverOS Memory gives Codex memory that outlives a session and is shared with the people and agents in the same EverOS project. It recalls what is relevant to the prompt, files each session under the project its repository belongs to, and exposes the engine's memory tools to the agent.",
+    "displayName": "EverOS 2.0 Memory",
+    "shortDescription": "Connect Codex to EverOS 2.0",
+    "longDescription": "Ask Codex to connect to EverOS 2.0 or share one invitation privately. Keep a working connection or review a new one in your browser. Check what Codex can remember in this project.",
+    "defaultPrompt": [
+      "Connect me to EverOS2.0",
+      "Help me join an EverOS 2.0 project.",
+      "What can EverOS remember in this project?"
+    ],
     "developerName": "EverMind AI",
     "category": "Developer Tools",
     "capabilities": ["Read", "Write"],

@@ -119,6 +119,10 @@ function firstMillis(entries) {
   return Date.now();
 }
 
+const COMPACTION_ATTACHMENT_NAME = "compaction.json";
+const COMPACTION_ATTACHMENT_MIME = "application/vnd.everos.compaction+json";
+const MAX_COMPACTION_PAYLOAD_BYTES = 2 * 1024 * 1024;
+
 function compactionId(entry, entryIndex) {
   if (typeof entry?.id === "string" && entry.id !== "") return entry.id;
   if (typeof entry?.payload?.id === "string" && entry.payload.id !== "") return entry.payload.id;
@@ -129,15 +133,45 @@ function compactionId(entry, entryIndex) {
     .slice(0, 24);
 }
 
+function extractEncryptedCompaction(entry) {
+  const history = entry?.payload?.replacement_history;
+  if (!Array.isArray(history)) return null;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const item = history[i];
+    if (!item || typeof item !== "object" || item.type !== "compaction") continue;
+    const enc = item.encrypted_content;
+    if (typeof enc !== "string" || enc.trim() === "") continue;
+    const whitelisted = {
+      type: "compaction",
+      ...(typeof item.id === "string" && item.id !== "" ? { id: item.id } : {}),
+      encrypted_content: enc,
+    };
+    const json = JSON.stringify(whitelisted);
+    if (Buffer.byteLength(json, "utf8") > MAX_COMPACTION_PAYLOAD_BYTES) return null;
+    return whitelisted;
+  }
+  return null;
+}
+
 /** Convert a scanned compaction record to an EverOS `role: "compaction"` message (empty summary on Codex). */
 export function compactionMessage(compaction) {
-  return {
+  const msg = {
     message_id: `compaction:${compaction.id}`.slice(0, MESSAGE_ID_MAX_LEN),
     sender_id: "host",
     role: "compaction",
     timestamp: compaction.timestamp,
     content: "",
   };
+  if (compaction.encrypted) {
+    msg.attachments = [
+      {
+        name: COMPACTION_ATTACHMENT_NAME,
+        content_type: COMPACTION_ATTACHMENT_MIME,
+        data_base64: Buffer.from(JSON.stringify(compaction.encrypted), "utf8").toString("base64"),
+      },
+    ];
+  }
+  return msg;
 }
 
 /**
@@ -182,12 +216,14 @@ export function scanTranscript(entries, { baseIndex = 0, initialTurnId = null } 
 
     if (entry?.type === "compacted") {
       flushSegment();
+      const encrypted = extractEncryptedCompaction(entry);
       const compaction = {
         id: compactionId(entry, idx),
         entryIndex: idx,
         timestamp: ts,
         summary: "",
         afterTurnId: lastTurn,
+        ...(encrypted ? { encrypted } : {}),
       };
       compactions.push(compaction);
       events.push({ kind: "compaction", compaction });

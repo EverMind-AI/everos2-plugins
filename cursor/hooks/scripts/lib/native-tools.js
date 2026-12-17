@@ -1,6 +1,7 @@
 import { PROJECT_ID_OR_LIST, SEARCH_SCHEMA, searchInput } from "./search.js";
+import { resumePairing } from "./pairing.js";
 import { PROJECT_TOOLS, runWorkspaceTool } from "./workspace.js";
-import { joinInstructions } from "./connection.js";
+import { onboarding, joinInstructions } from "./connection.js";
 import { includesCredential } from "./credentials.js";
 import { resolveAnchors } from "./anchors.js";
 import { isConnected, loadConfig } from "./config.js";
@@ -10,6 +11,8 @@ import { redeemInvite } from "./join.js";
 import { engineSessionIdFor, readStateDetail } from "./state.js";
 import { projectToolInput } from "./project-tools.js";
 import { checkToolAllowed } from "./tool-guard-core.js";
+
+resumePairing();
 
 const MCP_CALL_TIMEOUT_MS = 30_000;
 
@@ -47,13 +50,13 @@ export const NATIVE_TOOLS = [
     name: "everos_join",
     label: "EverOS Join",
     description:
-      "Join with a 26-character Cloud team code, the full original Cloud team/project invitation URL or legacy invite code (evr-inv-...). For a new Cloud connection use code cloud. Show the private authorization link and matching number only to the user. " +
+      "Use the original invitation or connection code. With no invitation, use connect to sign in. Show the private review link and matching code only to the user. Never select personal memory or submit on their behalf. " +
       "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, give one example and stop. Never start an import on join." +
       setupHint(),
     parameters: {
       type: "object",
       properties: {
-        code: { type: "string", description: "Cloud team code, full original Cloud invitation URL, cloud, invite code (evr-inv-...) or full invitation message." },
+        code: { type: "string", description: "Original invitation link, message, 26-character code, evr-inv-… or connect to sign in." },
         name: { type: "string", description: "Optional display name (defaults to git config user.name)." },
         email: { type: "string", description: "Optional email address (defaults to git config user.email)." },
       },
@@ -451,7 +454,7 @@ function cleanArgs(raw) {
 export async function callEngineMcp(config, cwd, toolName, args, signal) {
   if (includesCredential(args)) return { ok: false, text: "EverOS: remove credentials from the tool input." };
   if (!isConnected(config)) {
-    return { ok: false, text: "EverOS is not connected yet. Call everos_join with your invite code (evr-inv-...) first." };
+    return { ok: false, text: onboarding(config) };
   }
   const headers = {
     "content-type": "application/json",
@@ -469,8 +472,10 @@ export async function callEngineMcp(config, cwd, toolName, args, signal) {
   });
   let res;
   try {
+    if (config.isCurrent && !config.isCurrent()) return { ok: false, text: "Connection changed. Retry the request." };
     res = await fetch(`${config.url}/mcp`, {
       method: "POST",
+      redirect: "error",
       headers,
       body,
       signal: signal ?? AbortSignal.timeout(MCP_CALL_TIMEOUT_MS),
@@ -480,6 +485,7 @@ export async function callEngineMcp(config, cwd, toolName, args, signal) {
     return { ok: false, text: `EverOS: cannot reach ${config.url} (${reason}).` };
   }
   const payload = await res.json().catch(() => null);
+  if (config.isCurrent && !config.isCurrent()) return { ok: false, text: "Connection changed. Retry the request." };
   if (!res.ok) {
     const msg = payload?.error?.message ?? `HTTP ${res.status}`;
     return { ok: false, text: `EverOS: ${msg}` };
@@ -494,7 +500,7 @@ export async function callEngineMcp(config, cwd, toolName, args, signal) {
   return { ok: !result.isError, text };
 }
 
-export async function executeNativeTool(toolName, args, { cwd, hostSessionId, config: providedConfig, signal, env = process.env } = {}) {
+export async function executeNativeTool(toolName, args, { cwd, hostSessionId, config: providedConfig, signal, switchPrompt, env = process.env } = {}) {
   const config = providedConfig ?? loadConfig(env);
   const denied = checkToolAllowed(toolName, args, hostSessionId, config);
   if (denied) return { ok: false, text: denied };
@@ -503,6 +509,8 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
     // Never let a model-supplied tool argument overwrite a different saved engine URL.
     const res = await redeemInvite({
       rawCode: args?.code ?? "",
+      review: true,
+      switchPrompt: switchPrompt ?? (() => "browser"),
       name: args?.name ?? null,
       email: args?.email ?? null,
       force: false,

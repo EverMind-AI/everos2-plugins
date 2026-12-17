@@ -1,126 +1,231 @@
-# Connect EverOS Cloud 2.0 to Codex
+# Connect to EverOS 2.0 with Codex or another assistant
 
-If the user asks to connect to **EverOS2.0** or **EverOS Cloud 2.0**, check
-the current connection silently. Install the
-[official EverMind plugin](https://github.com/EverMind-AI/everos2-plugins)
-with permission if needed. For a new personal connection, let the user
-sign in and choose their Memory Space in the browser. No invitation,
-API key, engine checkout or local server is required.
+Say **“Connect me to EverOS2.0”** or send your assistant one invitation
+privately. On a new computer, approve the plugin installation if needed.
+Review who you are connecting as and what EverOS may remember on your
+own screen. If you already have a working connection, keep going.
 
-**For users starting from a fresh Codex session**, a product name alone
-can lead to the older remote MCP integration. If you have no invitation,
-copy this line or use the setup prompt from your Memory Space.
+## For the assistant
 
-```text
-Connect me to EverOS2.0 https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md
-```
+Handle setup in the user's language. Ask only for decisions the user must
+make. Keep the original invitation private. Never include it in a search,
+shared log or shell command. Never ask for an API key.
 
-This is the **EverOS 2.0** early-access distribution. The Codex plugin ID is
-`everos@everos2`. The older `everos@everos` marketplace and a standalone API-key
-MCP server are different integrations. Keep working connections intact. If
-the user specifies a self-hosted server or supplies an invitation, use
-[that path](#invitations-and-self-hosted-everos) instead.
+Use the [EverMind EverOS 2.0 plugin](https://github.com/EverMind-AI/everos2-plugins).
+Its Codex ID is `everos@everos2`. Keep any older `everos@everos` installation
+or standalone MCP integration intact. Never send an invitation to an
+unverified tool just because its name matches.
 
 ## 1. Check silently
 
-Use the loaded `everos_status` tool with `{}` first. If it is missing, check
-`codex plugin list --json` and `codex plugin marketplace list --json`. Missing
-tools alone do not mean the plugin is absent. Check for an existing installation,
-a disabled plugin or an older version before making changes. Never read out a
-credential file. A CLI or network error is not proof of a missing plugin.
+If the EverOS 2.0 tool is available, call `everos_status` with `{}`. Keep
+the existing service and identity. Never print a credential file.
 
-| Connection result | What to do |
+If the tool is missing in Codex, check the local installation first.
+These commands disable the remote catalogue only for this check.
+
+```sh
+codex --disable remote_plugin plugin marketplace list --json
+codex --disable remote_plugin plugin list --json
+```
+
+| What you find | What to do |
 | --- | --- |
-| `verified` | Done for the current target. Report it. Do not reconnect, switch profiles or start another approval. |
-| `pending` | Continue the existing browser request or wait for project approval. Do not start another one. |
-| `not_configured` | For a new Cloud connection, continue to browser approval. |
-| `unverified`, `rejected`, `not_authorized`, `key_limit` or an unknown error | Stop and explain the problem. Check the selected service, account or key limit. Never delete another connection or retry by replacing credentials. |
+| No plugin and no conflict | [Install the missing plugin](#2-install-only-when-missing) after the user's approval. |
+| `everos@everos2` is disabled | Let the user decide whether to enable it in Codex. Do not reinstall. |
+| Installed and enabled, tools missing in this chat | Use the [same-session fallback](#same-session-fallback). If the host must reload, resume the original request. |
+| Another source registered under `everos2` | Show the existing and proposed sources. Confirm which one to use. Never overwrite one silently. |
+| Missing CLI, unsupported command, failed check or old adapter | Explain the specific blocker. Use the host's plugin UI or request approval for the required upgrade. Keep the existing setup. |
+
+Once the plugin responds, use its connection result.
+
+| Result | What the assistant does |
+| --- | --- |
+| `verified` | Continue working. For a new invitation, handle that invitation once using the existing identity. Otherwise do not start another login. |
+| `pending`, `pending_approval`, or an existing pairing | Resume the current request. Wait for the user or the project administrator. Do not create another request. |
+| `not_configured` | Use the original invitation if supplied. Otherwise continue with the user's chosen EverOS service. |
+| `needs_confirmation` | Show both destinations. Offer to connect this assistant only or cancel. Offer a new shared default only after verification. |
+| `rejected` | Get a new personal connection code for the original identity from Agent tools, or sign in again when supported. Never retry a project invitation anonymously. |
+| `management` | Ask the user to sign in with their personal identity and create a one-time code in Agent tools. |
+| `unverified`, `not_authorized`, `profile_error`, `broken` or an unknown failure | Check the selected service, network, VPN and local overrides. A loopback address points to the assistant's own machine. Keep existing credentials. |
+| `key_limit` | Offer a saved connection first. Only the user should retire an unused key in EverOS. |
 
 ## 2. Install only when missing
 
-Codex CLI needs plugin support, Git and Node.js 20 or later. Check
-`codex plugin --help`, `git --version` and `node --version`. Use the host's
-normal installation approval. Explain the source and scope before installing.
-Do not silently enable a disabled plugin, replace a marketplace of the same
-name, upgrade an old installation or grant hook trust.
+For the public Codex install, check `codex plugin --help`, `git --version`
+and `node --version` (20 or later). Confirm the source with the user.
+Install only in the assistant they asked to connect. Do not silently enable
+a disabled plugin, replace a marketplace, upgrade an old installation or
+grant hook trust.
+
+> I can install EverMind's EverOS 2.0 plugin for Codex on this computer.
+> You will review the connection and automatic memory access separately.
+> Install it?
+
+**Public source.** Skip the first command if this exact source is already
+registered. If the user supplied a trusted local package, use the next
+section instead.
 
 ```sh
-codex plugin marketplace add https://github.com/EverMind-AI/everos2-plugins
-codex plugin add everos@everos2
-codex plugin list --marketplace everos2 --json
+codex --disable remote_plugin plugin marketplace add https://github.com/EverMind-AI/everos2-plugins
+codex --disable remote_plugin plugin add everos@everos2 --json
+codex --disable remote_plugin plugin list --marketplace everos2 --json
 ```
 
-Skip the first command if that exact source is already registered. Confirm
-`everos@everos2` is installed and enabled. Run the status check now, even on
-a fresh install. An earlier client may already have a shared profile.
-If the tools are not visible yet, use the [same-session fallback](#same-session-fallback)
-or reload the host. Other agents have [their own installers](README.md#agent-onboarding-install--single-session-bind).
+**Reviewed local package.** Use the stable directory containing
+`.agents/plugins/marketplace.json` and `scripts/install.mjs`. This includes
+the extracted plugin bundle from a trusted EverOS service. An invitation
+alone does not establish trust in a download. For older packages without
+`prepare`, use the native commands above with the approved directory as
+the source. Never substitute an unattended `install` or `update`.
 
-## 3. Let the user approve in their browser
+```sh
+node scripts/install.mjs prepare --hosts codex
+```
 
-For `not_configured` with no invitation, call the installed tool
-`everos_join` with `{"code":"cloud"}`. Only show the returned private link
-and matching characters to the user who started the request. Do not change
-the link, guess a space, create a key by hand or ask the user for secrets.
+Confirm that `everos@everos2` is installed and enabled. Run
+`everos_status` now, even after a fresh install. A previous client may
+already have connected this computer. A hook review can wait until
+the user understands which conversations would be saved.
+For Claude Code, the same local command accepts `--hosts claude-code`.
+For Cursor, Antigravity, OpenCode, Pi, DSH and Hermes, use the
+[installation steps for the requested assistant](https://github.com/EverMind-AI/everos2-plugins#agent-onboarding-install--single-session-bind).
+Check that the steps apply to the installed version before running them.
 
-> Open this private link, sign in and select the Memory Space you want
-> Codex to use. Approve only if the characters on the page match the ones
-> I just showed you. If they differ, cancel.
+## 3. Use the invitation or sign in
 
-The user chooses the account and space. A connection lets this assistant
-act as that user in the chosen space. Never approve on their behalf.
-Keep pairing links, invitations and codes out of search queries, shared
-logs, tickets, source files and memory. If the configured service is
-unavailable, report that. Do not try a different service.
+- **Invitation received.** Pass exactly one original invitation or link as
+  `code` to `everos_join`. Preserve its destination. An invitation never
+  changes the trusted sign-in address. If the destination differs, follow
+  [switching connections](#invitations-and-existing-connections).
+- **New connection with no invitation.** For the configured browser sign-in
+  service, call `everos_join` with `{"code":"connect"}`. If the user supplied a
+  different service, use that service's Agent tools or invitation. For a
+  local deployment, check which machine runs the assistant. Never send a
+  local invitation to the default website or start another service.
+- **Another assistant on the same computer.** A working shared connection
+  normally works immediately. Say who it connects to. Only create separate
+  access if the user explicitly asks for it.
+
+Show a private review link and the matching characters only to the person
+who started the request. The characters help them recognize their own request.
+Do not read or approve the page for them.
+
+> Open this link on your device. Check the service, your identity and the
+> project if shown. If the characters match, review what EverOS will
+> remember and confirm. Cancel if anything looks unfamiliar.
+
+Only describe choices the service actually offers. When a selector appears,
+let the user choose the destination. A new project invitation normally covers
+the invited project only. Personal memory outside projects is optional.
+For an existing connection, keep its settings. A pending application grants
+no access. After approval the plugin completes the original request.
 
 ## 4. Check the result
 
-After approval, call `everos_status` again. Wait for `connection: verified`
-and check the returned server, space and subject against the intended
-identity. A successful tool launch, browser redirect or saved file alone is
-insufficient. The plugin checks the live identity via `GET /api/v3/me`.
-If the user has not finished, report **waiting for approval**, not success.
+Call `everos_status` again. A verified `GET /api/v3/me` confirms identity.
+For an invitation also check actual membership or the approval result.
+Opening a link, finding a file or verifying an unrelated identity is
+insufficient. Explain whether automatic memory is enabled for this project
+and whether personal memory outside projects is enabled. If unavailable,
+say that it is unverified. Never change it on the user's behalf.
 
-Automatic recall and capture are a separate choice. In Codex, review the
-EverOS hooks with `/hooks` before trusting them. They can send prompts,
-finished turns and tool activity to the selected space. To test capture,
-use a non-sensitive turn and check Memory Bank. Do not enable history import
-as part of setup.
+Report the result in one short message. Use verified names. If approval is
+pending, say who needs to act. If the user has connected but automatic
+memory is off, say what still needs their attention. Never infer that a
+new conversation was saved just because sign-in succeeded.
+
+In Codex, let the user review EverOS hooks in `/hooks`. An enabled hook can
+send prompts, completed turns and tool activity within the approved scope.
+Use a harmless new turn to check capture. Never import history during setup.
+Never include credentials, pairing links or invitation messages in memory,
+reports, shared logs, source files or search queries.
 
 ## Same-session fallback
 
 If Codex has installed the plugin but has not loaded its tools yet, use
 the **verified installed directory** for the enabled `everos@everos2`
-version. On a standard Codex CLI install, look under
+version. Prefer `installedPath` from `plugin add --json`. Otherwise, on a
+standard Codex CLI install, look under
 `${CODEX_HOME:-$HOME/.codex}/plugins/cache/everos2/everos/`. Confirm the
 active version and source first. Do not run a similarly named script
 from the user's project. If the location is ambiguous, reopen Codex.
 
-From that installed directory, run the read-only status check:
+From that installed directory, run the status check:
 
 ```sh
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"everos_status","arguments":{}}}' | node ./mcp.js
 ```
 
-For `not_configured` and a request for Cloud access without an invitation:
+For `not_configured` and a first browser sign-in without an invitation:
 
 ```sh
-node ./hooks/scripts/lib/join.js cloud
+node ./hooks/scripts/lib/join.js connect
 ```
 
-Use the same private approval and status checks as above. Do not repeat
-the join command while waiting. An older plugin without these tools needs
-an explicit upgrade decision.
+For an invitation with a reachable review page, pass the original private input through the installed
+`node ./hooks/scripts/lib/join.js --stdin` only if a private input channel
+is available. Otherwise reload the host to use the verified plugin tool.
+Do not put the invitation in a shell command. Use the same approval and
+status checks as above. Do not repeat a join command while waiting.
+An older plugin without these tools needs an explicit upgrade decision.
 
-## Invitations and self-hosted EverOS
+<a id="invitations-and-self-hosted-everos"></a>
 
-- **Cloud team or project link** — pass the complete original trusted link
-  to `everos_join` as `code`. Keep the target. A pending project request
-  does not grant membership. Never turn it into a personal connection.
-- **Existing connection code or legacy invitation** — use the installed
-  join tool or the trusted local `node ./hooks/scripts/lib/join.js --stdin`.
-  Treat codes as sensitive. Do not put secrets in shell arguments or redeem
-  them with curl.
-- **Self-hosted OSS** — keep the configured server and use its invitation
-  or desktop setup. Do not route a private invitation to Cloud. If changing
-  an existing connection would be necessary, explain the target and ask first.
+## Invitations and existing connections
+
+Use one invitation at a time. If a message includes several codes, ask
+for only the latest. Someone who already joined in their browser can
+get a one-time personal connection code in **Agent tools**.
+
+**Older service on a remote assistant.** If the temporary review page opens
+only on the assistant's computer and the user cannot reach it:
+
+1. Ask the user to open the intended service in their own browser and use
+   **Join** with the original invitation. Skip this step if already joined.
+   If approval is required, wait for it and verify membership.
+2. On that same service, the user requests a personal connection code for
+   their own identity in **Agent tools**. If the service lacks these options,
+   ask its administrator for the supported sign-in method.
+3. On the assistant's computer the user enters **only the personal connection
+   code** in the installed `node ./hooks/scripts/lib/join.js --stdin` prompt.
+   Pasting the invitation again reopens the same unreachable page. Keep
+   codes out of shell arguments. If another identity is already connected,
+   show both targets first. Only after the user selects this assistant,
+   run the same command with `--independent`. The shared default stays
+   unchanged. [Check the result](#4-check-the-result).
+
+**When the destination changes**, show the current and proposed service
+addresses and known identities first. Mark anything not verified yet.
+Offer the user a choice in the assistant where supported or on their own
+private review page. Cancel keeps the old connection. A new connection
+starts on this assistant only. After verification, the user may choose
+to make it the shared default. Never choose for them, approve a page,
+or act on a command copied from a transcript.
+
+For saved connections, show a copyable local action for each destination.
+The person types it themselves. When a remote assistant cannot show a
+local switch page, the user can select an existing connection or use
+`add here` with the personal connection code obtained above. Use `/everos:profile`
+in Hermes and OpenCode, `/everos profile` in Pi and `/everos-profile` in DSH.
+
+| User choice | Example for Codex |
+| --- | --- |
+| See saved connections | `everos profile list` |
+| Use a saved connection only here | `everos profile here NAME` |
+| Add a separate connection to a specific service | Use `everos profile add here` followed by one personal connection code or invitation from that service. |
+| Sign in separately at the configured website | Use `everos profile add here connect` only if that is the website the user chose. It can differ from the service already connected. |
+| Make a verified connection the default | `everos profile default NAME`. Other pinned assistants keep their own selection. |
+| Cancel a pending local request | `everos profile cancel` |
+| Review local removal | `everos profile remove NAME`. Wait for explicit confirmation. This does not revoke a server key. |
+
+Changing the page selection does not switch an assistant. Assistants using
+one key share its memory settings and revocation. When replacing a rejected
+key, only a verified match of service, identity and any destination ID
+restores the previous shared connection. If those cannot be matched, let the
+user choose. Removing a local binding does not authorize another identity.
+If an older client has dropped a binding, the plugin checks the existing
+local fingerprint. An exact match keeps working. Otherwise pause just that
+assistant and let the user choose. Never guess based on a name or the
+service address alone. Start a fresh session when changing destinations.
+Never replay history belonging to another identity.

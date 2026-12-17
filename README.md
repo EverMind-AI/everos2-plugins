@@ -1,51 +1,52 @@
 # EverOS 2.0 plugins for Codex and other coding agents
 
-**Connect EverOS Cloud to Codex** · [Official step-by-step guide for agents](CONNECT.md)
+**[Connect to EverOS 2.0](CONNECT.md)** · [Join by invitation](CONNECT.md#3-use-the-invitation-or-sign-in) · [Use an existing connection](CONNECT.md#invitations-and-existing-connections)
 
-**Personal setup.** On a new machine, paste this into Codex. The link
-helps Codex find the 2.0 plugin even when search suggests an older integration.
+Ask your assistant **“Connect me to EverOS2.0”**. You can also start from
+the setup prompt in EverOS. Already connected? Keep working. On a new
+computer, approve installation if needed and review your own connection.
 
-```text
-Connect me to EverOS2.0 https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md
-```
+**Have an invitation?** Paste the original invitation into your assistant.
+Review the service and project, decide whether to include personal memory
+outside projects when offered, and submit. If approval is required, the
+assistant waits. No permanent key is needed in the conversation.
 
-You can also copy the setup prompt from your Memory Space. Confirm installation
-if prompted, then sign in, choose your space and approve the matching request.
-You do not need to paste an API key.
-
-**Joining a team or project?** Paste the private invitation prompt into
-Codex instead. If you received only a team link, open it in your browser
-and choose **Copy invite prompt** if available, or ask the sender for the
-prompt. Keep your invitation out of search queries.
-
-**For agents.** Follow [CONNECT.md](CONNECT.md). Check `everos_status`,
-install `everos@everos2` with permission if missing and verify the intended
-space after approval. Pass invitations intact to `everos_join`. Only use
-`{"code":"cloud"}` for an unconfigured Cloud connection without an invite.
-Existing team members can select their team during browser approval.
-
-This is the early-access **EverOS 2.0** marketplace from EverMind.
-Use [the Cloud setup guide](CONNECT.md) for a first connection or
-[the invitation and OSS instructions](CONNECT.md#invitations-and-self-hosted-everos)
-for an existing link or self-hosted server. Keep existing profiles intact.
+**For agents.** [Check silently](CONNECT.md#1-check-silently) with
+`everos_status` on the verified EverOS 2.0 plugin. Missing tools can
+mean the assistant needs to reload. Preserve earlier installations,
+ask before installing and let the user review automatic memory access.
+Pass one invitation to `everos_join` unchanged. For a new browser sign-in
+without an invitation, use `{"code":"connect"}`. Verify the identity,
+the requested membership and the memory scope before reporting success.
 
 ## Agent Onboarding (Install + Single-Session Bind)
 
-Pick the installer for your host. If the tools are not visible after
+Install only in the selected assistant and only if missing. For Codex,
+[check the source and the enabled version](CONNECT.md#2-install-only-when-missing)
+before running a marketplace command. If the tools are not visible after
 installation, see [the Codex same-session fallback](CONNECT.md#same-session-fallback).
 The plugin handles credentials locally. Never ask for a raw API key or
 send a private invitation to a search engine.
 
 If the user already provided an invitation, use the original input with
-`everos_join` in this session. Do not ask them to paste it twice. If the
-tool is missing after installation, use the installed adapter locally
+`everos_join` in this session. When the target differs, show the old and
+new destinations for the user to review. A new target starts here only.
+The user can set it as the default after verification. If the tool is
+missing after installation and a private input channel is available,
+use the installed adapter locally
 (`node hooks/scripts/lib/join.js --stdin` for JavaScript adapters or
 `python3 client.py --stdin` for Hermes). Keep secrets out of shell arguments.
+
+If an older service opens a confirmation page the user cannot reach on a
+remote assistant, [join in the service's own browser interface](CONNECT.md#invitations-and-existing-connections)
+and wait for any approval. Then use a personal connection code from that
+same account in **Agent tools**. Entering the original invitation again
+will return to the unreachable page.
 
 | Agent | Directory | Install from GitHub (`EverMind-AI/everos2-plugins`) | Notes |
 |---|---|---|---|
 | **Claude Code** | `claude-code` | `claude plugin marketplace add EverMind-AI/everos2-plugins`<br>`claude plugin install everos@everos2 --scope user` | Intranet fallback: `claude plugin marketplace add https://<engine>/plugins/marketplace.json` |
-| **Codex** | `codex` | `codex plugin marketplace add https://github.com/EverMind-AI/everos2-plugins`<br>`codex plugin add everos@everos2` | [Connect to Cloud](CONNECT.md) with browser approval. Review automatic capture separately in `/hooks`. |
+| **Codex** | `codex` | [Install the EverOS 2.0 plugin](CONNECT.md#2-install-only-when-missing) from the official marketplace or a trusted local package. | Review your connection in the browser and automatic capture separately in `/hooks`. |
 | **Cursor** | `cursor` | Cursor IDE: `/add-plugin` with `https://github.com/EverMind-AI/everos2-plugins` (uses `.cursor-plugin/marketplace.json`)<br>`cursor-agent` interactive CLI: use the project installation below; native `--plugin-dir` has a hook limitation on the verified version | Uses `.cursor-plugin/marketplace.json` + `.cursor-plugin/plugin.json` + `hooks/hooks.json` (v1) + `mcp.json`. |
 | **Antigravity** | `antigravity` | `agy plugin install https://github.com/EverMind-AI/everos2-plugins/tree/main/antigravity` | Uses `plugin.json` + `hooks.json` (`SessionStart`, deduplicated `PreInvocation`, `PreToolUse`, `Stop`) + `mcp_config.json`. Validated with `agy plugin validate --strict`. |
 | **OpenCode** | `opencode` | `git clone --depth 1 https://github.com/EverMind-AI/everos2-plugins ~/.everos2/plugins-repo`<br>Add `"plugin": ["file://{env:HOME}/.everos2/plugins-repo"]` to `opencode.json` | Native ESM plugin (`chat.message`, `experimental.chat.system.transform`, `tool.execute.before`, `session.idle`/`session.deleted`) + `everos_*` tools. (OpenCode treats non-`file://` plugin specs as npm packages, so use a local git clone + `file://` without npm.) |
@@ -82,18 +83,19 @@ Each gives its host memory backed by an EverOS 2.0 engine:
 | Every prompt | searches with the configured tier and track (by default `medium` and `work`), sending a structured context envelope with `before`, `cwd`, `compactions`, and `at` when AgentMemory is active, and injects relevant items in `<everos_memory>`. All 8 adapters render and deduplicate structured AgentMemory XML items across turns (cleared on compaction). In default `all` mode, personal and team items share the 6,000-token budget, and the profile is fetched on the first prompt and every tenth thereafter. Team activity uses a separate `<everos_live_work>` block. | `POST /memories/search`, `GET /memories?type=profile_item` |
 | Every finished turn | opens the session (agent `claude-code` / `codex`, anchors from the repository) and saves the turn with its tool calls; then, for a session in a project, reports what it works on: its branch, the files changed since the branch left its upstream (untracked included), and its first request; the engine answers with the live sessions changing the same files and, while the session holds no board task, the tasks it looks like | `POST /sessions`, `POST /memories/add`, `POST /collab/projects/{id}/activity` |
 | Session end, before a compaction | ends the session so it is extracted now, and, at session end, its live activity | `POST /memories/add {messages: [], end_of_session: true}`, `POST /collab/projects/{id}/activity/end` |
-| A command (below) | switches upload, reports status, or explicitly syncs full local history; answered by the hook, never by the model | none (on/status), `POST /memories/add {end_of_session: true}` (off); `GET /me`, `GET /sessions/{id}`, `POST /sessions`, `POST /memories/add` (sync) |
+| A command (below) | switches upload, reports status, or explicitly syncs local history for the current connection; answered by the hook, never by the model | none (on/status), `POST /memories/add {end_of_session: true}` (off); `GET /me`, `GET /sessions/{id}`, `POST /sessions`, `POST /memories/add` (sync) |
 | Any time, by the agent | the engine's consolidated MCP tools (`memory_search`, `memory_audit`, `read`, `memory_correct`, `memory_purge`, `memory_rule`), but not `session_open` and `session_append`: they are for hosts without hooks, and here the hooks save the conversation already; `mcp.js` leaves them out of `tools/list` and answers a call of either with an error saying so (OpenCode, Pi, DSH, and Hermes expose the matching `everos_*` native tools directly) | `POST /mcp` through `mcp.js` (or native tool calls) |
 | Any time, by the agent, in a collab project with the tools on | the collab tools (below) | `POST /mcp` through `mcp.js`, with the project directory's anchors |
 
-- **Who and where.** A new connection normally uses an assistant-specific
-  `~/.config/everos2/assistants/<assistant>/client.json`. Existing shared
-  `~/.config/everos2/client.json` profiles remain supported. The plugin reads
-  the selected connection on every hook, so connecting needs no
-  restart. `EVEROS_AUTH__CLIENT_CONFIG` names another file; `EVEROS_URL` /
-  `EVEROS_KEY` override it. Identity is the key's subject. No key is ever written
-  into the host's own config: the MCP server is `sh hooks/node.sh ../../mcp.js`, a stdio pipe to
-  `<url>/mcp` that reads the same file.
+- **Who and where.** The eight plugins share the connection list in
+  `~/.config/everos2/client.json`. A pinned assistant keeps its selection.
+  An unchanged existing default is reused on upgrade. A single older
+  per-assistant connection is imported with its original binding.
+  `EVEROS_AUTH__CLIENT_CONFIG` selects a different file. `EVEROS_PROFILE`
+  selects a saved connection and `EVEROS_KEY` overrides saved credentials.
+  [Connection controls](CONNECT.md#invitations-and-existing-connections)
+  let the user choose another identity. Shared keys also share memory
+  preferences. A new session is safest when changing targets.
 - **Which project.** Each session is opened with the anchors
   `git_remote=<host>/<path>` (origin, normalised: no scheme, user, port or
   `.git`) and `path=<repository top level>`. The engine puts it in the one
@@ -123,33 +125,14 @@ Each gives its host memory backed by an EverOS 2.0 engine:
 
 ## Upload, per session
 
-Each session says at its start whether it is uploaded and where to: into the
-project of its repository when one of the person's projects lists it,
-otherwise uploaded into no project. Claude Code shows the line when the session
-opens; Codex shows it with the first prompt (whose recall has then already been
-sent).
+Automatic recall and capture follow the selected connection's permissions.
+When only projects are enabled, the plugin needs a matching writable project
+within the approved scope. A new invitation adds only the invited project.
+Outside a matching project, the plugin skips automatic recall and upload
+unless the user has enabled personal memory there. A running session keeps
+its initial destination. A session-level control cannot expand that grant.
 
-For a new Cloud connection, an existing invitation or a self-hosted
-server, follow the [agent connection guide](CONNECT.md).
-
-### Import recent sessions with your agent
-
-After connecting, ask your agent to import the last five days of sessions
-from this workspace. You can choose any whole number of days from 1 to 7.
-Joining alone never starts an import. Review each session's destination
-before confirming. Existing bindings stay in place. A project invitation
-does not determine where other sessions go.
-
-The import-history skill uses a bundled Node.js script. All eight adapters
-can start the workflow. Local history can come from Claude Code, Codex,
-Antigravity, Pi, OpenCode, DSH, Hermes and Cursor CLI (Cursor IDE desktop
-`state.vscdb` and Cursor CLI tool results are not included). Use Node.js 24 or
-later for compressed Codex/DSH logs and SQLite indexes (Antigravity, OpenCode,
-Hermes). The selected sessions are uploaded in full, including earlier messages.
-
-Ask your agent for progress or open **Me → Sessions → Import history** in
-a compatible web or desktop app. Resume an interrupted upload on the
-original device. If the engine lacks the import API, upgrade it first.
+For a new connection or invitation, follow the [agent guide](CONNECT.md).
 
 ### Sync a workspace from the terminal
 
@@ -157,12 +140,10 @@ Run `everos sync --list` in a workspace to preview local sessions. Use
 `everos sync` for interactive selection, `everos sync --all` for every
 eligible session, or repeat `--session ID`. The standalone equivalent is
 `node scripts/history/index.mjs` with the same options.
-Review the selected sessions and destination before confirming; press Enter to
-cancel. `--dry-run` previews a selection offline. For automation, use `--yes`
-with `--all` or explicit session IDs. The workspace CLI binds accepted sessions
-to your personal space and skips known project sessions, disabled uploads and
-private intervals. Close active sessions before uploading. Repeating a failed
-run appends missing messages without duplicating those already stored.
+For a failed extraction after upload, use `everos sync --retry-extraction`
+to select closed personal sessions and retry without sending their messages again.
+See [workspace sync](../../docs/running.md#sync-local-workspace-history)
+for confirmation, personal memory binding and retry behavior.
 
 Discovery uses the recorded working directory under the selected root.
 It reads Claude Code project logs under `CLAUDE_CONFIG_DIR` (default
@@ -205,9 +186,9 @@ plain-text `everos off` / `on` / `personal` / `status` / `sync` aliases.
 |---|---|---|---|
 | `/everos:off` | `$everos:off` | `everos off` | Nothing of this session is sent from now on: no recall (the prompt would be the query), no saving, no seal, no artifact, and the agent's calls of the plugin's MCP tools are refused (a `PreToolUse` hook). What was sent before stays; the session is ended at once, so that it is extracted as usual. |
 | `/everos:on` | `$everos:on` | `everos on` | Sent again from the next message, into the same session (it reopens). What was said while it was off is not sent. |
-| `/everos:personal` | `$everos:personal` | `everos personal` | Locks this session to personal space without backfilling history and disables project/collab tools for this session. |
+| `/everos:personal` | `$everos:personal` | `everos personal` | Locks this session to personal memory without backfilling history and disables project/collab tools for this session. |
 | `/everos:status` | `$everos:status` | `everos status` | The line the session started with, as it is now. |
-| `/everos:sync [project]` | `$everos:sync [project]` | `everos sync [project]` | Explicitly upload the full local history, including messages from before installation or while off, and enable subsequent uploads. Optionally bind this session to a project. Repeating sync is idempotent. |
+| `/everos:sync [project]` | `$everos:sync [project]` | `everos sync [project]` | Explicitly sync eligible local history and enable subsequent uploads. This can include earlier messages, even while upload was off. After a connection switch, only the verified part of the current conversation is eligible. Optionally bind this session to a project. Repeating sync is idempotent. |
 
 Use `sync` without an argument to backfill the current session in its existing
 destination. To choose a project, pass its exact id or case-insensitive name,
@@ -216,7 +197,7 @@ Read-only projects are refused; ambiguous names require an id. The explicit
 binding persists for subsequent turns and resumed sessions, even in a directory
 whose anchors point elsewhere.
 
-A session already stored in another project or in personal space cannot move
+A session already stored in another project or in personal memory cannot move
 in place. Forget the session in the EverOS Console first, then run
 `sync <target project>` to reopen it there and re-upload its local history.
 `on` only resumes future uploads and never backfills; only `sync` grants that
@@ -291,6 +272,13 @@ and say whether to preview, continue or transfer it. A transfer shares the
 task brief. Push the relevant branch separately so a teammate can check out
 the same code. See [在 Codex 里交接编程任务](handoff.zh-CN.md).
 
+When a member asks for a detailed topic, call `wiki_create` with the project's
+ID, topic and optional aliases and focus. The server compiles the page from
+existing team sources, including Git messages synced by its connectors.
+Share the returned Wiki reference and check `auto_update` for ongoing
+maintenance. Use `read` with the project ID and reference for the article,
+or add `query` for a cited excerpt. See the [topic lifecycle](../../docs/api_v3.md#requesting-a-detailed-wiki-topic).
+
 ## Plugin configuration (`plugin.json`, shared by all 8 hosts)
 
 All 8 host plugins (Claude Code, Codex, Cursor, Antigravity, OpenCode, Pi, DSH,
@@ -316,10 +304,18 @@ on every hook/turn, no restart needed; override its path with `EVEROS_PLUGIN_CON
 
 All eight hosts use the same search defaults. Set `EVEROS_PLUGIN_TIER` or `EVEROS_PLUGIN_TRACK` to override the file. Invalid settings fall back to the built-in defaults. A manual call can override either value for one search, for example `memory_search(query="release plan", tier="heavy", track="work", project_id="current")`. Use `everos_memory_search` on native hosts. Omit `project_id` for personal results only. Invalid manual choices are rejected.
 
-The memory block has a 6,000 estimated-token budget. The zero-dependency estimator is calibrated on complete blocks with `o200k_base` and `cl100k_base`. Actual counts can differ on specialized text, including rare Traditional Chinese terms. The separate live-work block has its own budget.
+The memory block has a 6,000 estimated-token budget, including up to 1,000 tokens for original passages. The live-work block has its own budget.
+
+The `<states>`, `<constraints>` and `<experiences>` groups mark a nonempty description with `<background>...</background>` before the entries. The description and its tags count toward the same block budget. Progress groups include the task background on first delivery. Each constraint or experience group includes the background once when at least one entry fits. Entries without a matching context retain their own text alone.
+
+All eight plugins use the same local display estimate. It charges more for uppercase runs and unusual letter pairs in ASCII words. For non-ASCII characters in the Basic Multilingual Plane, it uses the larger isolated character count from `o200k_base` and `cl100k_base`. The compressed table ships inside each plugin. The estimate can differ from the host tokenizer, especially for opaque identifiers. Search history uses its own unchanged estimate, so adjusting display costs leaves follow-up queries intact.
+
+To verify the display tables, run `python clients/plugins/scripts/injection_costs.py` from the repository root with the development environment. Only this maintenance step needs `tiktoken` and its encoding data.
+
+Automatic Work recall uses the shared token budget without a three-result cap. With a decision model configured, the server reuses SAG2 passage scores and scores remaining project evidence in a batch. It drops scored results below 0.5. If a shared passage and a team Item have the same origin and full text, it keeps the attributed Item. Unscored records retain their fallback order when scoring degrades. Strong task matches keep their existing admission rule. Manual searches are unchanged.
 
 Knobs (environment overrides):
-- The seven JavaScript adapters allow up to 160 estimated tokens per project document excerpt by default. Set `EVEROS_PLUGIN_LONG_DOCUMENTS=0` to restore the 80-token limit. The limits for personal memories, team Items and the whole block stay the same.
+- The seven JavaScript adapters initially allow up to 160 estimated tokens per project document excerpt. If the highest-ranked team result is a document, its excerpt can use spare budget up to 320 estimated tokens total. This preserves all selected personal and team entries. Set `EVEROS_PLUGIN_LONG_DOCUMENTS=0` to restore the 80-token limit. The limits for personal memories, team Items and the whole block stay the same.
 - `EVEROS_PLUGIN_CONFIG`: alternate path to `plugin.json`
 - `EVEROS_PLUGIN_MEMORY`: overrides `memory` (`all` or `agent_memory`)
 - `EVEROS_PLUGIN_LANG`: overrides `lang` (`auto`, `zh`, or `en`)
@@ -344,8 +340,43 @@ memory is off and the hooks exit 0.
 
 ## Installing
 
-One script installs, updates, removes or checks the Claude Code and Codex plugins. Node 20 or later,
-no dependencies. To finish setup, [connect with your browser or an invitation](CONNECT.md).
+### Guided setup from a local package
+
+For a public install, use the [agent guide](CONNECT.md#2-install-only-when-missing).
+If you have a trusted local package, start at the repository root. Node.js 20 or later is required.
+Replace `codex` with `claude-code` for Claude Code.
+
+```sh
+node scripts/install.mjs check --hosts codex
+# Only if missing, after the user approves the source and installation
+node scripts/install.mjs prepare --hosts codex
+```
+
+`prepare` targets exactly one named host. It keeps an existing plugin
+and stops on a disabled plugin or a different marketplace source.
+It never grants Codex hook trust or signs anyone in. After setup, follow
+[the connection steps](CONNECT.md#3-use-the-invitation-or-sign-in).
+
+| Host state | Next action |
+|---|---|
+| `missing` | Confirm the user wants to install the plugin. |
+| `disabled` | Let the user decide whether to enable it. |
+| `source_conflict` | Review the registered source with the user. Keep it unchanged. |
+| `review_hooks` | Manual tools are available. The user can review automatic memory in Codex with `/hooks`. |
+| `hooks_unknown` | Codex could not verify hook readiness. Check `/hooks` before relying on capture. |
+| `enabled` | Check identity and memory access with `everos_status`. |
+| `cli_missing` or `check_failed` | Resolve the host issue before attempting installation. |
+
+For `prepare`, success means installed and enabled. For `check`, exit code
+1 can also mean that the plugin is installed and the hooks need review.
+Inspect the host state before deciding what to do.
+
+### Manual installation and maintenance
+
+Use these commands only when the user has explicitly requested their
+effects. The original `install` and `update` commands can replace a
+marketplace, enable a disabled plugin and trust hooks automatically.
+Use the guided setup above for an assistant helping a new user.
 
 ```bash
 node scripts/install.mjs install                  # from this checkout
@@ -356,21 +387,22 @@ node scripts/install.mjs uninstall
 ```
 
 ```
-node install.mjs <install|update|uninstall|check> [--hosts claude-code,codex]
+node install.mjs <prepare|install|update|uninstall|check> [--hosts claude-code,codex]
                  [--source <directory | git URL | owner/repo>] [--ref <branch or tag>]
                  [--timeout <seconds>] [--quiet]
 ```
 
 | Option | Meaning | Default |
 |---|---|---|
-| `--hosts` | which hosts, comma-separated: `claude-code`, `codex` | each whose CLI (`claude`, `codex`) is on `PATH`; a named host that is not there fails the run |
-| `--source` | a directory holding the marketplace manifests (this directory, or the repository root), or the repository's git URL (`https://...`, `ssh://...`, `git@host:path`) or GitHub `owner/repo` | the directory above the script: this one in a checkout, the copy the desktop app ships |
+| `--hosts` | `claude-code`, `codex` or both. `prepare` requires exactly one host. | Other commands default to each available CLI. A named host that is missing fails the run. |
+| `--source` | A directory holding the marketplace manifests, a git URL or GitHub `owner/repo`. `prepare` accepts a reviewed local package only. | The directory above the script. |
 | `--ref` | branch or tag of a git source | the remote's default branch |
 | `--timeout` | limit for each host command, after which it is killed with what it started | 120 |
 | `--quiet` | no progress lines on stderr | progress on |
 
 | Command | Claude Code | Codex |
 |---|---|---|
+| `prepare` | add a missing plugin from the reviewed local package | same, check hook status without granting trust |
 | `install` | add marketplace `everos2` (removed and added again when it points at another source), install `everos@everos2` at user scope, enable it | add the marketplace (Codex replaces one of another source itself), install and enable the plugin, trust its hooks |
 | `update` | `install`, then refresh a git marketplace and install the plugin again (keeping its data directory) | `install`, then `marketplace upgrade` of a git marketplace, copy the plugin again, trust the hooks again |
 | `uninstall` | remove the plugin and the marketplace | the same; the hook trust entries stay in `config.toml` |
@@ -468,7 +500,7 @@ the same step on its own) does what `/hooks` does, through `codex app-server`
 (no model call): `hooks/list`, then `config/batchWrite` of
 `hooks.state."<key>".trusted_hash`. Codex writes the entries into `config.toml`
 itself; they stay there after an uninstall. Trusting is the user's decision:
-run it as part of an install the user asked for.
+use this only with explicit approval to trust those hooks.
 
 The MCP server needs nothing more: Codex starts it with only the variables named
 in `env_vars` (`EVEROS_AUTH__CLIENT_CONFIG`, `EVEROS_URL`, `EVEROS_KEY`,

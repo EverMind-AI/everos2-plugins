@@ -91,7 +91,10 @@ class SessionControls:
                 if state["destination"] == "personal"
                 else "auto",
                 "await_next": True,
+                "connection_since": time.time() * 1000,
             }
+            # Keep a stable lower bound even if this first read is a status check.
+            self.save(state)
         return state
 
     def save(self, state: dict[str, Any]) -> None:
@@ -108,18 +111,26 @@ class SessionControls:
 
     @contextlib.contextmanager
     def _file_lock(self, suffix: str):
-        import fcntl
+        if os.name == "nt":
+            import msvcrt
+        else:
+            import fcntl
 
         self.path.parent.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path.parent.mkdir(exist_ok=True, mode=0o700)
         fd = os.open(self.path.with_suffix(suffix), os.O_CREAT | os.O_RDWR, 0o600)
+        acquired = False
         try:
             deadline = time.monotonic() + 30
             while True:
                 try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if os.name == "nt":
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
                     break
-                except BlockingIOError:
+                except (BlockingIOError, PermissionError):
                     if time.monotonic() >= deadline:
                         raise ControlBlockedError(
                             "EverOS: session state is busy; retry the command."
@@ -127,8 +138,14 @@ class SessionControls:
                     time.sleep(0.005)
             yield
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
+            try:
+                if acquired:
+                    if os.name == "nt":
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    else:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
 
     @contextlib.contextmanager
     def network(self):
@@ -168,6 +185,7 @@ class SessionControls:
                 "destination",
                 "project_id",
                 "resume_at",
+                "connection_since",
                 "await_next",
             ):
                 if key in previous:

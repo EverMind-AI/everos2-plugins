@@ -94,6 +94,7 @@ export function createClient(config) {
     identity(signal) { return call("GET", "/me", undefined, signal, true); },
     // Only local, typed tools construct routes. No raw HTTP operation is exposed to a host.
     workspace(method, path, body, signal) { return call(method, path, body, signal); },
+    assistantScope(signal) { return call("GET", "/me/assistant-scope", undefined, signal, true); },
     me(signal) { return call("GET", "/me", undefined, signal); },
     status(signal) { return call("GET", "/status", undefined, signal); },
     openSession(body, signal) { return call("POST", "/sessions", body, signal); },
@@ -160,4 +161,19 @@ export function createClient(config) {
       return call("POST", "/knowledge/documents", form, signal);
     },
   };
+}
+
+// Metadata only. Never send the conversation, remote or local path to decide
+// if automatic processing is permitted. Older servers have no opt-in record.
+export async function assistantScope(client, signal) {
+  try {
+    const value = await client.assistantScope(signal);
+    if (typeof value?.outside_projects === "boolean" &&
+        (value.project_ids === null || (Array.isArray(value.project_ids) &&
+         value.project_ids.every((id) => typeof id === "string" && id)))) return value;
+  } catch (error) {
+    if (error.status === 404) return { outside_projects: false, project_ids: null };
+    throw error;
+  }
+  return null;
 }

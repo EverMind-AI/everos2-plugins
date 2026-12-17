@@ -6,7 +6,7 @@ import { compactionCountForEngine, observeCompactionsInRecall } from "./compacti
 import { isConnected, resolveLang } from "./config.js";
 import { supportsWorkQuery, validCachedStatus } from "./engine-status.js";
 import { createClient, deadline, describeError } from "./everos.js";
-import { ensureSessionDetail } from "./session.js";
+import { automaticDestination, ensureSessionDetail } from "./session.js";
 import { buildQuery, shouldRecall } from "./query.js";
 import { render, renderLive, summaryLine } from "./render.js";
 import {
@@ -322,6 +322,25 @@ export async function recall(input, { config, debug }) {
   const scopedState = scopedDetail.state;
   const initialPrivacyGen = scopedState.privacyGen ?? 0;
 
+  // With no turn to authorize and no possible context, a local command or
+  // short prompt needs no request, including a scope lookup.
+  if (!turnId && !input.transcript_path && !scopedState.transcriptPath && !shouldRecall(prompt)) return undefined;
+
+  const client = createClient(config);
+  let failureCheckingScope;
+  const permission = await automaticDestination(client, {
+    hostSessionId: sessionId, dataDir: config.dataDir, cwd: input.cwd ?? process.cwd(),
+    signal: deadline(config.recallTimeoutMs),
+  }).catch((err) => { failureCheckingScope = err; return null; });
+  if (!permission) {
+    if (turnId) recordTurnAuth(config.dataDir, sessionId, turnId, { privacyGen: initialPrivacyGen, denied: true });
+    if (failureCheckingScope && claimWarning(config.dataDir, sessionId)) {
+      return { systemMessage: `EverOS at ${config.url} ${describeError(failureCheckingScope)} — this prompt goes without memories.` };
+    }
+    debug("Automatic memory paused: no permitted destination");
+    return undefined;
+  }
+
   // Stamp turn authorization before short-prompt / invite filtering so Stop
   // knows which privacy generation and connection authorized this turn.
   if (turnId) {
@@ -363,12 +382,11 @@ export async function recall(input, { config, debug }) {
   if (previousRecalls === undefined) return undefined;
   const wantProfile = !agentOnly && previousRecalls % PROFILE_EVERY_RECALLS === 0;
 
-  const client = createClient(config);
   const signal = deadline(timing.remainingMs);
   let project = state.destination === "project" ? state.boundProject : undefined;
   let ownSession = null;
   try {
-    const opened = await ensureSessionDetail(client, { hostSessionId: sessionId, dataDir: config.dataDir, cwd: input.cwd ?? process.cwd(), memory: config.memory, signal, debug });
+    const opened = await ensureSessionDetail(client, { permission, hostSessionId: sessionId, dataDir: config.dataDir, cwd: input.cwd ?? process.cwd(), memory: config.memory, signal, debug });
     const verified = readStateDetail(config.dataDir, sessionId);
     if (!verified.ok) return undefined;
     project = verified.state.destination === "personal" ? null : verified.state.project;
@@ -376,6 +394,7 @@ export async function recall(input, { config, debug }) {
   } catch (error) {
     debug(`recall session identity failed: ${error.message}`);
     if (state.destination === "auto") updateState(config.dataDir, sessionId, { project: undefined });
+    if (!permission.unrestricted) return undefined;
   }
   const current = readStateDetail(config.dataDir, sessionId);
   const replaced = ownSession && current.state.engineSessionId === ownSession
