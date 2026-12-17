@@ -1,30 +1,35 @@
-# EverOS 2.0 plugins (8 coding agents, one GitHub repository)
+# EverOS 2.0 plugins for Codex and other coding agents
 
-The engine serves these eight adapters at `/plugins/*`. Public GitHub installs
-use [EverMind-AI/everos2-plugins](https://github.com/EverMind-AI/everos2-plugins),
-published separately. See [Maintaining the plugins](#maintaining-the-plugins)
-for the single-folder export and the shared-file workflow.
+**Connect EverOS Cloud to Codex** · [Official step-by-step guide for agents](CONNECT.md)
 
-One unified GitHub repository ([`EverMind-AI/everos2-plugins`](https://github.com/EverMind-AI/everos2-plugins)) provides zero-dependency plugins for **all 8 supported coding agents** (no npm/PyPI publishing required).
+Ask **"Connect me to EverOS"**. For a new Cloud 2.0 connection, the
+assistant checks `everos_status`, installs `everos@everos2` if missing,
+and calls `everos_join` with `{"code":"cloud"}` only when unconfigured.
+Sign in, choose your Memory Space and approve the matching request.
+No invitation or API key is required. Verify the result with `everos_status`.
+
+This is the early-access **EverOS 2.0** marketplace from EverMind.
+Use [the Cloud setup guide](CONNECT.md) for a first connection or
+[the invitation and OSS instructions](CONNECT.md#invitations-and-self-hosted-everos)
+for an existing link or self-hosted server. Keep existing profiles intact.
 
 ## Agent Onboarding (Install + Single-Session Bind)
 
-When a user pastes an EverOS invite code (`evr-inv-...`):
+Pick the installer for your host. If the tools are not visible after
+installation, see [the Codex same-session fallback](CONNECT.md#same-session-fallback).
+The plugin handles credentials locally. Never ask for a raw API key or
+send a private invitation to a search engine.
 
-1. **Already installed (`everos_join` tool available)**: call `everos_join` directly with the invite code.
-2. **Not installed yet**: install the plugin for your host from the table below.
-3. **Bind immediately in the SAME session** (do not ask the user to paste the invite code again):
-   - If `everos_join` is now available (hosts with hot-reload, e.g. Antigravity), call `everos_join` directly.
-   - Otherwise locate the newly installed plugin's `hooks/scripts/lib/join.js` (all 7 JS hosts) and run:
-     `node <plugin-dir>/hooks/scripts/lib/join.js "<invite-code>"`
-     (Hermes: `python3 <plugin-dir>/client.py --join "<invite-code>"`).
-   - It automatically reads `git config user.name` and `git config user.email`, writes `~/.config/everos2/client.json` (`0600`), enforces cross-engine confirmation, and never prints any API key.
-   - **Never** call `/api/v3/collab/invites/redeem` with `curl` or print any `evk_` API key in chat. Only fall back to asking the user to open a new session if you cannot run the installer/script (e.g. GUI-only Cursor `/add-plugin`).
+If the user already provided an invitation, use the original input with
+`everos_join` in this session. Do not ask them to paste it twice. If the
+tool is missing after installation, use the installed adapter locally
+(`node hooks/scripts/lib/join.js --stdin` for JavaScript adapters or
+`python3 client.py --stdin` for Hermes). Keep secrets out of shell arguments.
 
 | Agent | Directory | Install from GitHub (`EverMind-AI/everos2-plugins`) | Notes |
 |---|---|---|---|
 | **Claude Code** | `claude-code` | `claude plugin marketplace add EverMind-AI/everos2-plugins`<br>`claude plugin install everos@everos2 --scope user` | Intranet fallback: `claude plugin marketplace add https://<engine>/plugins/marketplace.json` |
-| **Codex** | `codex` | `codex plugin marketplace add https://github.com/EverMind-AI/everos2-plugins`<br>`codex plugin add everos@everos2` | **Important**: Codex installs hooks untrusted — run `/hooks` in Codex and trust EverOS hooks (or run `node scripts/codex-trust-hooks.mjs`). Re-trust after plugin updates. |
+| **Codex** | `codex` | `codex plugin marketplace add https://github.com/EverMind-AI/everos2-plugins`<br>`codex plugin add everos@everos2` | [Connect to Cloud](CONNECT.md) with browser approval. Review automatic capture separately in `/hooks`. |
 | **Cursor** | `cursor` | Cursor IDE: `/add-plugin` with `https://github.com/EverMind-AI/everos2-plugins` (uses `.cursor-plugin/marketplace.json`)<br>`cursor-agent` interactive CLI: use the project installation below; native `--plugin-dir` has a hook limitation on the verified version | Uses `.cursor-plugin/marketplace.json` + `.cursor-plugin/plugin.json` + `hooks/hooks.json` (v1) + `mcp.json`. |
 | **Antigravity** | `antigravity` | `agy plugin install https://github.com/EverMind-AI/everos2-plugins/tree/main/antigravity` | Uses `plugin.json` + `hooks.json` (`SessionStart`, deduplicated `PreInvocation`, `PreToolUse`, `Stop`) + `mcp_config.json`. Validated with `agy plugin validate --strict`. |
 | **OpenCode** | `opencode` | `git clone --depth 1 https://github.com/EverMind-AI/everos2-plugins ~/.everos2/plugins-repo`<br>Add `"plugin": ["file://{env:HOME}/.everos2/plugins-repo"]` to `opencode.json` | Native ESM plugin (`chat.message`, `experimental.chat.system.transform`, `tool.execute.before`, `session.idle`/`session.deleted`) + `everos_*` tools. (OpenCode treats non-`file://` plugin specs as npm packages, so use a local git clone + `file://` without npm.) |
@@ -65,11 +70,10 @@ Each gives its host memory backed by an EverOS 2.0 engine:
 | Any time, by the agent | the engine's MCP tools (`memory_search`, `read`, `memory_correct`, `memory_correct_batch`, `memory_purge`, `memory_rules`, `memory_rule_set`, `memory_rule_revoke`, `raw_read`), but not `session_open` and `session_append`: they are for hosts without hooks, and here the hooks save the conversation already; `mcp.js` leaves them out of `tools/list` and answers a call of either with an error saying so | `POST /mcp` through `mcp.js` |
 | Any time, by the agent, in a collab project with the tools on | the collab tools (below) | `POST /mcp` through `mcp.js`, with the project directory's anchors |
 
-- **Who and where.** The engine address and key come from
-  `~/.config/everos2/client.json` (the profile `EVEROS_PROFILE` names, else the
-  file's `current` one, each `{"url", "key", "subject"}`; the earlier flat form
-  is the profile `default`. Written by the `everos_join` tool or the desktop app), read
-  on every hook, so connecting needs no
+- **Who and where.** A new connection normally uses an assistant-specific
+  `~/.config/everos2/assistants/<assistant>/client.json`. Existing shared
+  `~/.config/everos2/client.json` profiles remain supported. The plugin reads
+  the selected connection on every hook, so connecting needs no
   restart. `EVEROS_AUTH__CLIENT_CONFIG` names another file; `EVEROS_URL` /
   `EVEROS_KEY` override it. Identity is the key's subject. No key is ever written
   into the host's own config: the MCP server is `sh hooks/node.sh ../../mcp.js`, a stdio pipe to
@@ -109,11 +113,8 @@ otherwise uploaded into no project. Claude Code shows the line when the session
 opens; Codex shows it with the first prompt (whose recall has then already been
 sent).
 
-To connect a machine with an invite code (`evr-inv-...`) or join another project,
-paste the code or full invitation into a new session so the agent calls the
-**`everos_join`** tool (always exposed by all adapters; it writes
-`~/.config/everos2/client.json` with mode `0600` and never returns the secret
-key to the model).
+For a new Cloud connection, an existing invitation or a self-hosted
+server, follow the [agent connection guide](CONNECT.md).
 
 ### Import recent sessions with your agent
 
@@ -312,8 +313,7 @@ memory is off and the hooks exit 0.
 ## Installing
 
 One script installs, updates, removes or checks the Claude Code and Codex plugins. Node 20 or later,
-no dependencies. Once installed, teammates paste their invite code (`evr-inv-...`)
-into a new agent session so the agent calls `everos_join` (no backend checkout needed).
+no dependencies. To finish setup, [connect with your browser or an invitation](CONNECT.md).
 
 ```bash
 node scripts/install.mjs install                  # from this checkout
