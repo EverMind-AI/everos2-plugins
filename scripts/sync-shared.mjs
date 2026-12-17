@@ -9,7 +9,7 @@ const generic = ["cursor", "antigravity", "opencode", "pi", "dsh"];
 const hosts = ["claude-code", "codex", ...generic];
 const external = hosts.filter((host) => host !== "pi"); // Pi embeds its tools.
 const lib = "hooks/scripts/lib";
-const local = new Set(["hook-io.js", "transcript.js", "native-memory.js", "history-ids.js"]);
+const local = new Set(["hook-io.js", "transcript.js", "native-memory.js", "history-ids.js", "zod-schema.js"]);
 const common = [
   "activity.js", "agent-memory.js", "agent-query.js", "anchors.js", "command-input.js",
   "commands.js", "compaction.js", "config.js", "profile-store.cjs", "consolidate.js", "credentials.js", "connection.js", "constants.js",
