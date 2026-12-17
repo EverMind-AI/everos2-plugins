@@ -82,7 +82,7 @@ export const NATIVE_TOOLS = [
     name: "everos_read",
     label: "EverOS Read",
     description:
-      "Open a project wiki page (wiki:<path>), entity bundle (entity:<name>), source document (source:<id>), or cited chunk (chunk:<id>) from EverOS.",
+      "Open a handoff (task:<id_or_title>), project wiki page (wiki:<path>), entity bundle (entity:<name>), source document (source:<id>), or cited chunk (chunk:<id>) from EverOS.",
     parameters: {
       type: "object",
       properties: {

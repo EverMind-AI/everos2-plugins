@@ -269,6 +269,7 @@ function collabLine(hit, self, documentTokens) {
       return `${s.agent ? `${who}'s ${oneLine(s.agent, 30)}` : who}${bits.length ? ` (${bits.join(", ")})` : ""}`;
     };
     const parts = [reviewNotice(t), `status ${oneLine(t.status, 20)}`].filter(Boolean);
+    if (t.id) parts.push(`task:${oneLine(t.id, 80)}`);
     if (t.assignee) parts.push(`assigned to ${oneLine(t.assignee, 60)}`);
     if (t.live) parts.push(`being worked on now by ${live(t.live)}`);
     else if (t.holder) parts.push(`being worked on now by ${oneLine(t.holder, 60)}${t.holder_seen_at ? ` (seen ${minute(t.holder_seen_at)})` : ""}`);
@@ -669,8 +670,8 @@ export function renderLive(live) {
       lines.push(`- "${oneLine(c.name, 120)}" (task ${oneLine(c.id, 60)}, status ${oneLine(c.status, 20)}${c.assignee ? `, assigned to ${oneLine(c.assignee, 60)}` : ""}${held})`);
     }
     lines.push(
-      `If the user's work is one of these, take it before going on: the task_update tool with {id, status: "in_progress", session: "${oneLine(live.session, 80)}"}. ` +
-        "If someone else is working on it now, tell the user who, and ask before starting; if none of these is it, leave them, and create the task with the task_create tool when the work changes something.",
+      `For changes only, verify the match on the board and read its task brief before taking it: the task_update tool with {id, status: "in_progress", session: "${oneLine(live.session, 80)}"}. ` +
+        "If someone else is working on it now, tell the user who, and ask before starting; if none matches, check the board before creating a new task.",
     );
   }
   if (!lines.length) return null;
