@@ -720,6 +720,16 @@ function stripInjectedMemory(text) {
 var COMMAND = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 function parseCommand(prompt) {
+  const raw = String(prompt ?? "").trim();
+  if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
+  if (/^(?:confirm everos sign-in|\u786e\u8ba4\u767b\u5f55\s*EverOS|everos +web) +[0-9]{6}$/i.test(raw)) {
+    return { name: "web", error: "Use the sign-in command from your browser." };
+  }
+  const web = /^(?:[/$]everos:web|\/everos-web|\/everos +web)(?: +([^\r\n]+))?$/i.exec(raw.replace(SKILL_LINK, "$1"));
+  if (web) {
+    if (!web[1]) return { name: "web" };
+    return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
+  }
   const text = stripHostWrappers(String(prompt ?? "")).trim().replace(SKILL_LINK, "$1");
   const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
   if (sync) {
@@ -1970,6 +1980,16 @@ function stripInjectedMemory2(text) {
 var COMMAND2 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK2 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 function parseCommand2(prompt) {
+  const raw = String(prompt ?? "").trim();
+  if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
+  if (/^(?:confirm everos sign-in|\u786e\u8ba4\u767b\u5f55\s*EverOS|everos +web) +[0-9]{6}$/i.test(raw)) {
+    return { name: "web", error: "Use the sign-in command from your browser." };
+  }
+  const web = /^(?:[/$]everos:web|\/everos-web|\/everos +web)(?: +([^\r\n]+))?$/i.exec(raw.replace(SKILL_LINK2, "$1"));
+  if (web) {
+    if (!web[1]) return { name: "web" };
+    return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
+  }
   const text = stripHostWrappers2(String(prompt ?? "")).trim().replace(SKILL_LINK2, "$1");
   const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
   if (sync) {
@@ -2593,6 +2613,16 @@ function stripHostWrappers3(s) {
 var COMMAND3 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK3 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 function parseCommand3(prompt) {
+  const raw = String(prompt ?? "").trim();
+  if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
+  if (/^(?:confirm everos sign-in|\u786e\u8ba4\u767b\u5f55\s*EverOS|everos +web) +[0-9]{6}$/i.test(raw)) {
+    return { name: "web", error: "Use the sign-in command from your browser." };
+  }
+  const web = /^(?:[/$]everos:web|\/everos-web|\/everos +web)(?: +([^\r\n]+))?$/i.exec(raw.replace(SKILL_LINK3, "$1"));
+  if (web) {
+    if (!web[1]) return { name: "web" };
+    return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
+  }
   const text = stripHostWrappers3(String(prompt ?? "")).trim().replace(SKILL_LINK3, "$1");
   const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
   if (sync) {
@@ -2699,11 +2729,6 @@ function omitMemoryCleanupTurns3(items, getMessage = (item) => item) {
 
 // clients/plugins/antigravity/hooks/scripts/lib/generic-turn.js
 import crypto from "node:crypto";
-
-// clients/plugins/antigravity/hooks/scripts/lib/state.js
-import fs5 from "node:fs";
-import path3 from "node:path";
-import { createHash as createHash5 } from "node:crypto";
 
 // clients/plugins/antigravity/hooks/scripts/lib/state-data.js
 var LEDGER_KEYS3 = ["tasks", "lines", "states", "constraints", "experiences"];
@@ -2956,7 +2981,24 @@ function replaceEngineIdentity3(state, id) {
   return next;
 }
 
+// clients/plugins/antigravity/hooks/scripts/lib/agent-memory.js
+var AGENT_TYPE_SET3 = new Set(AGENT_MEMORY_TYPES3);
+
+// clients/plugins/antigravity/hooks/scripts/lib/everos.js
+var EverosError = class extends Error {
+  constructor(status2, code, message, details) {
+    super(message);
+    this.name = "EverosError";
+    this.status = status2;
+    this.code = code;
+    this.details = details ?? null;
+  }
+};
+
 // clients/plugins/antigravity/hooks/scripts/lib/state.js
+import fs5 from "node:fs";
+import path3 from "node:path";
+import { createHash as createHash5 } from "node:crypto";
 var EMPTY3 = () => ({ wrote: false, warned: false, recalls: 0, prompts: {}, upload: true, destination: "auto" });
 var SLEEP_BUFFER3 = new Int32Array(new SharedArrayBuffer(4));
 var CORRUPT_LOCK_REAP_MS3 = 6e4;
@@ -3404,20 +3446,6 @@ function resolveAnchors(cwd, gitRunner = defaultGitRunner) {
   if (where) anchors.push(`path=${where}`);
   return anchors;
 }
-
-// clients/plugins/antigravity/hooks/scripts/lib/agent-memory.js
-var AGENT_TYPE_SET3 = new Set(AGENT_MEMORY_TYPES3);
-
-// clients/plugins/antigravity/hooks/scripts/lib/everos.js
-var EverosError = class extends Error {
-  constructor(status2, code, message, details) {
-    super(message);
-    this.name = "EverosError";
-    this.status = status2;
-    this.code = code;
-    this.details = details ?? null;
-  }
-};
 
 // clients/plugins/antigravity/hooks/scripts/lib/consolidate.js
 var LEAF_TYPE_SET = new Set(AGENT_LEAF_TYPES3);
@@ -4840,7 +4868,7 @@ function createClient2({ url, key, fetchImpl = fetch }) {
     try {
       res = await fetchImpl(`${url}/api/v3${path10}`, {
         method,
-        ...identity ? { redirect: "error" } : {},
+        ...identity || path10 === "/web-login/approve" ? { redirect: "error" } : {},
         signal,
         headers: {
           authorization: `Bearer ${key}`,
@@ -4873,6 +4901,9 @@ function createClient2({ url, key, fetchImpl = fetch }) {
     throw new EverosError2(res.status, void 0, `${method} ${path10}: unexpected response (HTTP ${res.status})`);
   }
   return {
+    approveWebLogin(code, signal) {
+      return call("POST", "/web-login/approve", { code }, signal);
+    },
     identity(signal) {
       return call("GET", "/me", void 0, signal, true);
     },

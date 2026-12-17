@@ -39,6 +39,7 @@ const CONTROL_DESCRIPTIONS = {
   off: "Stop EverOS recall, saving, and memory tools for this session",
   on: "Resume EverOS from the next message, without uploading the off period",
   personal: "Keep this session in personal memory, without moving an existing team session",
+  web: "Open EverOS or confirm a browser sign-in with six digits",
   status: "Show this session's EverOS connection, destination, and upload state",
   sync: "Explicitly upload this session's full local history: [project] or --personal",
 };
@@ -209,7 +210,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
     config: async (config) => {
       config.command ??= {};
       for (const [name, description] of Object.entries(CONTROL_DESCRIPTIONS)) {
-        config.command[`everos:${name}`] = { description, template: `everos ${name} $ARGUMENTS`, subtask: false };
+        config.command[`everos:${name}`] = { description, template: name === "web" ? "/everos:web $ARGUMENTS" : `everos ${name} $ARGUMENTS`, subtask: false };
       }
       config.skills ??= {};
       const skillsPath = fileURLToPath(new URL("./skills/", import.meta.url));
@@ -220,9 +221,11 @@ export const EverosPlugin = async (pluginCtx = {}) => {
       const name = String(input.command ?? "").replace(/^everos:/, "");
       if (input.command !== `everos:${name}` || !Object.hasOwn(CONTROL_DESCRIPTIONS, name)) return;
       const args = String(input.arguments ?? "").trim();
-      if (name !== "sync" && args) return finishControl(`EverOS: Usage: /everos:${name}`);
-      const text = `everos ${name}${args ? ` ${args}` : ""}`;
-      const result = await executeControl(parseCommand(text), input.sessionID, text);
+      if (name !== "sync" && name !== "web" && args) return finishControl(`EverOS: Usage: /everos:${name}`);
+      const text = `/everos:${name}${args ? ` ${args}` : ""}`;
+      const command = parseCommand(text);
+      if (!command) return finishControl("EverOS: invalid command.");
+      const result = await executeControl(command, input.sessionID, text);
       return finishControl(result.stop);
     },
 

@@ -1331,6 +1331,28 @@ class Everos2Client:
             return payload["data"]
         return payload
 
+    def web_login(self, code: str) -> str:
+        """A host command, never a model tool. Do not forward user-supplied URLs."""
+        gateway, web = _cloud_settings(os.environ)
+        if self.url == gateway:
+            return web if web and not code else "Use the EverOS Cloud website to sign in."
+        scheme, host, _ = _origin(self.url)
+        local = host in ("localhost", "127.0.0.1", "::1")
+        if scheme != "https" and not local:
+            return "Use the team's HTTPS address for browser sign-in."
+        if not code:
+            note = " (this computer only)" if local else ""
+            return f"Open EverOS{note}\n{self.url}/#web-login"
+        if not re.fullmatch(r"[0-9]{6}", code):
+            return "Use /everos:web with the six digits from your own browser."
+        try:
+            approved = self._api("POST", "/web-login/approve", body={"code":code})
+        except EverosError:
+            return "Could not confirm. Check the workspace and start again in your browser."
+        if isinstance(approved, dict) and approved.get("approved") is True:
+            return "Confirmed. Check the account in your browser and choose Continue."
+        return "This engine does not support browser sign-in."
+
     def identity(self) -> dict[str, Any]:
         headers: dict[str, str] = {}
         data = self._api(

@@ -95,11 +95,11 @@ export default function everosPiExtension(pi) {
 
   if (typeof pi.registerCommand === "function") {
     pi.registerCommand("everos", {
-      description: "EverOS memory controls: /everos status | off | on | personal | sync",
+      description: "EverOS memory controls: /everos status | off | on | personal | sync | web [code]",
       async handler(args, ctx) {
         const config = loadConfig();
         const sessionId = sessionIdOf(ctx);
-        const text = `everos ${String(args ?? "").trim()}`.trim();
+        const text = `/everos ${String(args ?? "").trim()}`.trim();
         const cmd = parseCommand(text) ?? { name: "status", arg: "" };
         const before = readStateDetail(config.dataDir, sessionId);
         if (cmd.name === "sync" || (cmd.name === "on" && (!before.ok || !before.state.upload))) {

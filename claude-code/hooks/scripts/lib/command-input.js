@@ -10,6 +10,19 @@ const COMMAND = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S
 const SKILL_LINK = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 
 export function parseCommand(prompt) {
+  // Authorization is opt-in. Never strip quotes, code blocks or tool output
+  // to turn a piece of conversation into a sign-in confirmation.
+  const raw = String(prompt ?? "").trim();
+  if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
+  // Suppress legacy confirmations in transcripts without approving a login.
+  if (/^(?:confirm everos sign-in|\u786e\u8ba4\u767b\u5f55\s*EverOS|everos +web) +[0-9]{6}$/i.test(raw)) {
+    return { name: "web", error: "Use the sign-in command from your browser." };
+  }
+  const web = /^(?:[/$]everos:web|\/everos-web|\/everos +web)(?: +([^\r\n]+))?$/i.exec(raw.replace(SKILL_LINK, "$1"));
+  if (web) {
+    if (!web[1]) return { name: "web" };
+    return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
+  }
   const text = stripHostWrappers(String(prompt ?? "")).trim().replace(SKILL_LINK, "$1");
   const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
   if (sync) {

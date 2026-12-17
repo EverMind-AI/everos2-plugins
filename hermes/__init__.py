@@ -126,7 +126,7 @@ _PROFILE_MAX_LINES = 8
 _BLOCK_MAX_CHARS = 8000
 _MAX_CONTENT_CHARS = 250_000  # safely below 1 MiB UTF-8 even for 4-byte chars
 _CONTROL_RE = re.compile(
-    r"^(?:[/$]everos:|/?everos\s+)(off|on|personal|status|sync)(?:\s|$)", re.I
+    r"^(?:[/$]everos:|/?everos\s+)(off|on|personal|status|sync|web)(?:\s|$)", re.I
 )
 
 
@@ -1120,7 +1120,7 @@ class EverosMemoryProvider(MemoryProvider):
         """Handle a host-dispatched user command; never exposed as a model tool."""
         if not session_id:
             return "EverOS: the host did not identify this session; no setting was changed."
-        if name != "sync" and raw_args.strip():
+        if name not in ("sync", "web") and raw_args.strip():
             return f"EverOS: /everos:{name} takes no arguments."
         cfg = load_client_config()
         controls = self._controls(session_id, cfg)
@@ -1168,6 +1168,12 @@ class EverosMemoryProvider(MemoryProvider):
                         + seal_note
                     )
                 return "EverOS: upload is on from your next message. Messages from while it was off are not sent; /everos:sync explicitly uploads local history."
+            if name == "web":
+                if not cfg.url or not cfg.key:
+                    return "Connect this agent to EverOS before signing in to the web console."
+                if raw_args.strip() and not controls.read()["upload"]:
+                    return "EverOS is off here. Confirm from another connected conversation."
+                return Everos2Client(cfg.url, cfg.key).web_login(raw_args.strip())
             if name == "status":
                 state = controls.read()
                 where = (
@@ -2442,6 +2448,7 @@ def register(ctx: Any) -> None:
         "personal": "Lock an unbound session to personal memory.",
         "status": "Show this session's EverOS upload and destination settings.",
         "sync": "Explicitly upload the full local Hermes conversation history.",
+        "web": "Open EverOS or confirm a browser sign-in with six digits.",
     }
     for name, description in descriptions.items():
 

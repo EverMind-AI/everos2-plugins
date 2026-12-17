@@ -44,7 +44,7 @@ export function createClient({ url, key, fetchImpl = fetch }) {
     try {
       res = await fetchImpl(`${url}/api/v3${path}`, {
         method,
-        ...(identity ? { redirect: "error" } : {}),
+        ...(identity || path === "/web-login/approve" ? { redirect: "error" } : {}),
         signal,
         headers: {
           authorization: `Bearer ${key}`,
@@ -82,6 +82,7 @@ export function createClient({ url, key, fetchImpl = fetch }) {
   }
 
   return {
+    approveWebLogin(code, signal) { return call("POST", "/web-login/approve", { code }, signal); },
     identity(signal) { return call("GET", "/me", undefined, signal, true); },
     // Only local, typed tools construct routes. No raw HTTP operation is exposed to a host.
     workspace(method, path, body, signal) { return call(method, path, body, signal); },

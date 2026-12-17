@@ -1,3 +1,4 @@
+import { webLogin } from "./web-login.js";
 import { isConnected } from "./config.js";
 import { onboarding } from "./connection.js";
 import { syncHistory } from "./sync-history.js";
@@ -357,6 +358,7 @@ async function sync(hostSessionId, command, input, { config, debug }) {
 export async function runCommand(command, input, ctx) {
   const hostSessionId = input.session_id ?? "unknown";
   const said = {
+    web: () => webLogin(command, input, ctx),
     off: () => off(hostSessionId, ctx),
     on: () => on(hostSessionId, input, ctx),
     status: () => status(hostSessionId, ctx),
