@@ -111,6 +111,11 @@ _EVEROS_MEMORY_BLOCK_RE = re.compile(
     r"<\s*everos_memory\s*>[\s\S]*?<\s*/\s*everos_memory\s*>", re.I
 )
 _XML_TAG_RE = re.compile(r"<(\s*/?\s*[A-Za-z][A-Za-z0-9_:-]*[^>]*)>")
+_CONTINUATION = re.compile(
+    r"(?:\u8bf7?\u7ee7\u7eed(?:\u6267\u884c|\u8fdb\u884c)?\u5427?|"
+    r"(?:please\s+)?(?:continue|go\s+on|keep\s+going))[\s.!\u3002\uff01\u2026]*",
+    re.I,
+)
 _INVITE_CODE_RE = re.compile(r"evr-inv-[a-z2-7]+", re.I)
 _API_KEY_RE = re.compile(r"evk_[A-Za-z0-9_-]{8,}|evr-key-[a-z0-9_-]{24,}", re.I)
 _YAML_FRONTMATTER_RE = re.compile(r"\A---\s*\n.*?\n---\s*(?:\n|\Z)", re.S)
@@ -231,6 +236,8 @@ def _with_pictures(item):
     content = item.get("content")
     if not isinstance(content, str):
         return content
+    if item.get("type") == "collab.item" and (item.get("data") or {}).get("current") is False:
+        content = "[not current] " + content
     captions = [
         "[Picture] " + p["content"]
         for p in item.get("related_pictures") or []
@@ -668,20 +675,38 @@ def _map_turn_messages(
 
 
 _MEMORY_CLEANUP_TOOL_RE = re.compile(
-    r"^(?:everos_)?memory_(?:audit|purge|correct|correct_batch)$", re.I
+    r"^(?:mcp_everos_everos_|mcp_everos_|everos_)?memory_(?:audit|purge|correct|correct_batch)$",
+    re.I,
 )
-_MCP_DISPATCH_TOOL_RE = re.compile(r"^(?:call_mcp_tool|use_mcp_tool|mcp_call)$", re.I)
+_MCP_DISPATCH_TOOL_RE = re.compile(
+    r"^(?:call_mcp_tool|use_mcp_tool|mcp_call|calldynamictool)$", re.I
+)
 _CODE_RUNNER_TOOL_RE = re.compile(r"^(?:exec|code_execution|js_repl|run_code)$", re.I)
 _CODE_CLEANUP_REF_RE = re.compile(
-    r"\b(?:tools\s*(?:\.\s*|\[\s*['\"])|mcp__[\w-]+__)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b",
+    r"\b(?:tools\s*(?:\.\s*|\[\s*['\"])|mcp__[\w-]+__|mcp_everos_(?:everos_)?)(?:[\w-]+__)?(?:everos_)?memory_(?:audit|purge|correct|correct_batch)\b",
     re.I,
 )
 
 
+def _unwrap_string(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if len(text) >= 2 and text.startswith('"') and text.endswith('"'):
+        try:
+            decoded = json.loads(text)
+            if isinstance(decoded, str):
+                text = decoded.strip()
+        except ValueError:
+            pass
+    return text
+
+
 def _is_memory_cleanup_tool(name: Any) -> bool:
-    if not isinstance(name, str) or not name:
+    raw = _unwrap_string(name)
+    if not raw:
         return False
-    tail = re.split(r"__|[.:/]", name)[-1]
+    tail = re.split(r"__|[.:/]", raw)[-1]
     return bool(_MEMORY_CLEANUP_TOOL_RE.match(tail))
 
 
@@ -697,9 +722,18 @@ def _is_wrapped_memory_cleanup_call(name: Any, raw_args: Any) -> bool:
             except ValueError:
                 parsed = None
         if isinstance(parsed, dict):
+            raw_server = (
+                parsed.get("ServerName")
+                or parsed.get("server_name")
+                or parsed.get("namespace")
+                or parsed.get("server")
+            )
+            server = _unwrap_string(raw_server)
+            if server and "everos" not in server.lower():
+                return False
             return any(
                 _is_memory_cleanup_tool(parsed.get(k))
-                for k in ("ToolName", "tool_name", "tool", "name")
+                for k in ("ToolName", "toolName", "tool_name", "tool", "name")
             )
         return False
     if _CODE_RUNNER_TOOL_RE.match(tail):
@@ -1500,6 +1534,7 @@ class EverosMemoryProvider(MemoryProvider):
         text = (query or "").strip()
         if (
             not text
+            or _CONTINUATION.fullmatch(text)
             or is_trivial_prompt(text)
             or _INVITE_CODE_RE.search(text)
             or includes_credential(text)

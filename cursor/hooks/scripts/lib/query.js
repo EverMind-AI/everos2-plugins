@@ -48,16 +48,14 @@ export function stripNoise(s) {
     .trim();
 }
 
-/**
- * A slash command or a bare acknowledgement recalls only noise and costs an
- * embedding. When recent conversation `before` is present, short follow-ups
- * (e.g., "continue" / "yes") still carry enough context for AgentMemory.
- */
+// A bare continuation adds no search terms, even when history is present.
+const CONTINUATION = /^(?:\u8bf7?\u7ee7\u7eed(?:\u6267\u884c|\u8fdb\u884c)?\u5427?|(?:please\s+)?(?:continue|go\s+on|keep\s+going))[\s.!\u3002\uff01\u2026]*$/i;
+
 export function shouldRecall(prompt, { hasBefore = false } = {}) {
   const raw = String(prompt ?? "").trim();
   if (raw === "" || raw.startsWith("/")) return false;
   const cleaned = stripNoise(raw);
-  if (!cleaned) return false;
+  if (!cleaned || CONTINUATION.test(cleaned)) return false;
   return hasBefore ? true : countTokens(cleaned) >= MIN_QUERY_TOKENS;
 }
 

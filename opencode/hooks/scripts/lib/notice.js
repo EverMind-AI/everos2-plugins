@@ -30,8 +30,9 @@ export function teamRules(project, sessionId, dataDir, { nativeOnly = false } = 
     ? `Use project_id="${id}" for this session's team tools that accept it, including reads and writes. A manual binding takes precedence over the directory.`
     : "Confirm the actual project ID before using team tools.";
   const guidance = [
-    `- Skip memory for self-contained questions, translation of supplied text or general knowledge. For personal history or preferences use ${search}(query=...) only, even in a repository.`,
-    `- For team decisions, rules, incidents or project documents, use the topic routing in <everos_project_overview> first. ${scope} If unavailable or ambiguous, do not switch teams.`,
+    "- Skip memory for self-contained questions, translation of supplied text or general knowledge. Use the current conversation and relevant Agent Memory for the user's own work, preferences and prior actions. Avoid redundant searches when the available evidence is sufficient.",
+    `- For missing personal history or preferences use ${search}(query=...) only, even in a repository. Consult team memory only when the task needs shared knowledge such as team decisions, rules, prior experiments, incidents, handoffs or project documents.`,
+    `- For general team evidence use the topic routing in <everos_project_overview> first. ${scope} If unavailable or ambiguous, do not switch teams. Start team searches with the user's original question, keeping full identifiers.`,
   ];
   if (nativeOnly) {
     return [
@@ -53,7 +54,7 @@ export function teamRules(project, sessionId, dataDir, { nativeOnly = false } = 
     `- Include project_id and session="${sid}" explicitly on EVERY task write (create, update, handoff, deliver). Never bypass a denied tool. For handoff or resume use the handoff skill when available. A preview is read-only.`,
     "- Stopping half-way: task_handoff with progress, dropped approaches and why, next action, checks run, files and branch. For a tool switch use release_session=true if available. For a named transfer use to. Include commit and push state, check the returned assignee and give the user a copyable task:<id> prompt. Done: task_deliver; a person closes the task.",
     ...guidance,
-    '- For team search use memory_search with track="work", top_k=5 and add types=["chunk"] when asked for original text or quotes. Otherwise omit types. Use read for wiki:<path>, entity:<name> or chunk:<id>, current(entity, attr) for settled values and board only for tasks, disputes or inbox work. Check task IDs against the intended board before changes. Verify claims in live code.',
+    '- For team search use memory_search with track="work", top_k=5 and omit types unless a specific source is requested. For original text or quotes use types=["chunk"]. Use read for wiki:<path>, entity:<name> or chunk:<id>, current(entity, attr) for settled values and board only for tasks, disputes or inbox work. Check task IDs against the intended board before changes. Verify claims in live code.',
     "</everos_team_rules>",
   ].join("\n");
 }
