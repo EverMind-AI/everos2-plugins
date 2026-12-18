@@ -52,7 +52,7 @@ export const NATIVE_TOOLS = [
     name: "everos_join",
     label: "EverOS Join",
     description:
-      "Use the original invitation or connection code. With no invitation, use connect to sign in. Show the private review link and matching code only to the user. Never select personal memory or submit on their behalf. To change, remove or review saved connections, use code connections. The person chooses privately. " +
+      "Use the original invitation or connection code. With no invitation, use connect to sign in. For a project invitation with an existing verified account, wait for the person to decide inside the assistant. Never answer for them or open a page for this choice. For browser requests, open the private review page once in the user's local browser unless already open. In Codex use its built-in browser. Show matching characters privately. If navigation is unavailable, let the user click the private link. Never put a pairing link into a command. Never select personal memory or submit on their behalf. To change, remove or review saved connections, use code connections. The person chooses privately. " +
       "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, relay the offer once including what the assistant model would see. Wait for consent before following the import-history skill for agent-preview. Never start an import on join." +
       setupHint(),
     parameters: {

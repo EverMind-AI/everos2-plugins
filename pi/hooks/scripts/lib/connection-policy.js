@@ -17,7 +17,7 @@ export function connectionAction({ saved, target, hasKey, pending, canChoose,
     if (credential !== "rejected") return "blocked";
   }
   if (browserPair) return "pair";
-  if (!hasKey && requiresReview) return "review";
+  if (requiresReview) return "review";
   return "redeem";
 }
 

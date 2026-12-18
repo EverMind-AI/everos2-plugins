@@ -14,33 +14,40 @@ misses, check chat once unless the user specified a track.
 
 ## Join by invitation
 
-1. Check `everos_status` silently. If a hook already accepted the input,
-   resume its confirmation or pending request. Do not call `everos_join` again.
-2. Let the person check their identity, the destination shown by the
-   service and the project, if any. Stop on a mismatch. Never infer
-   project membership from access to the parent workspace alone.
-3. For web-only access, let the person use the original link and stop.
-   If a plugin is missing, let the person confirm the invitation on the
-   web before offering to install or update the official plugin.
-4. For an unhandled invitation, give `everos_join` only the complete
-   original URL from the last line, once. Preserve its path and fragment.
-   For a legacy code-only invitation, use that code. Never use generic
-   sign-in for an invitation. Keep the invitation out of searches,
-   commands, logs, replies and memory.
-5. If the person already joined on the web, authorize this assistant in
-   that signed-in browser with the same identity. Resume with the original
-   link where supported. Use a private personal code only as a fallback.
-   Never apply twice. If approval is pending, check the existing request.
-6. Recheck `everos_status` and verify actual project access or the
-   membership result separately. Report pending or unverified access
-   honestly. Keep personal memory settings unchanged and skip history import.
+1. Check `everos_status` silently. A paste starts a review. When the plugin
+   asks an existing member to confirm a specific project, stay in this
+   conversation. Only the person can use the host's choice or reply
+   directly to the plugin. Never send a reply on their behalf, open a
+   browser or resubmit. Stop if the host cannot collect the decision.
+2. With no plugin, an older tool that might redeem immediately or a
+   web-only request, open the original invitation in the person's browser
+   yourself. Wait for their decision before offering installation.
+3. With this plugin, if a hook already handled the paste, reuse its
+   existing request. Otherwise give `everos_join` the complete original
+   URL from the last line once (or the original legacy code). Only open a
+   page if a private review link is returned. Never reapply.
+4. Use a visible, local browser action. Prefer the built-in browser and
+   use only the side panel in Codex. Keep the path and fragment intact.
+   In a local terminal without a browser tool, follow the official
+   [opener rules](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#open-the-page)
+   for an original invitation only. Never use search, HTTP fetch or pass
+   a pairing link, personal code or key to a command. If navigation is
+   unavailable, point to the existing link. Only say it opened if it did.
+5. Only show matching characters if the page requests assistant access.
+   Joining with an already authorized account needs no second code.
+   Let the person check their identity,
+   destination and project, submit or decline and choose memory settings.
+   Never check boxes, submit, authorize, change identity or import history
+   on their behalf. Stop on cancellation or a mismatch.
+6. Reuse an existing identity and check pending requests without resubmitting.
+   After approval, verify `everos_status` and project membership separately.
 
 ## Connect to EverOS
 
 - A request to connect means sign in or reuse access. It is never a request to resume uploads, run an "on" command, import history, or change profiles.
 - Call `everos_status` silently first. Keep a verified connection unless the user asks to change it. Describe the permitted scope, and any outstanding hook approval. Do not claim that a conversation was saved.
 - With no connection, follow the tool's next step. When browser sign-in is offered and no invitation was supplied, call `everos_join` with `code="connect"` yourself. For an invitation, follow the invitation steps above. Do not send it to search or repeat it in chat. For a selected service that needs a personal code, explain where to get one. Never ask for an API key.
-- Show the private link and matching characters to the user only. Let the user decide and authorize. Check `everos_status` again when they return. Do not restart sign-in while waiting, or claim that approval is complete without verification.
+- If given a private review page, open it once. Show the matching characters privately. If the page cannot open, give them the private review link. Let the user decide and authorize. Check `everos_status` again when they return. Do not restart sign-in while waiting, or claim that approval is complete without verification.
 - If the user wants to review, switch or remove saved connections, use `everos_join` with `code="connections"`. Only the person can choose in the private host form or one-time page. Never pass a target or consent in a tool call. A shared default affects assistants following it. Local removal leaves the credential valid on the service.
 - Project recording applies to new conversations started in the linked Git repository or folder of a project the user can edit, including projects joined later. Keep any previous connection limits until the person accepts the new rule in connection settings. A read-only or uncertain project pauses automatic recording. Personal memory applies only outside projects.
 - If the plugin is unavailable, offer to help the user enable the installed plugin in this assistant. Do not search the disk for credentials.

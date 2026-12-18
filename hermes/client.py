@@ -1535,6 +1535,7 @@ def _request_review(
     env: dict[str, str],
     *,
     switching: str | None = None,
+    member: dict[str, Any] | None = None,
     choose: bool = False,
 ) -> dict[str, Any]:
     """Send the invitation over a private pipe. It never enters process arguments."""
@@ -1557,6 +1558,7 @@ def _request_review(
                     invitation=_hash(secret),
                     target=target,
                     switching=switching,
+                    member=member,
                     choose=choose,
                     endpoints=_cloud_settings(env),
                     independent=cfg.independent,
@@ -1571,7 +1573,7 @@ def _request_review(
             response = json.loads(message)
             if isinstance(response, str):
                 return {"ok": True, "pending": True, "message": response}
-            if isinstance(response, dict) and response.get("ok") is False:
+            if isinstance(response, dict) and isinstance(response.get("ok"), bool):
                 return response
     except (ValueError, OSError):
         pass
@@ -1581,11 +1583,63 @@ def _request_review(
     }
 
 
+def _membership_preview(cfg: ClientConfig, code: str) -> dict[str, Any]:
+    """Read the authenticated invitation before deciding which UI to use."""
+    unavailable = {
+        "ok": False,
+        "message": "Could not preview the invitation. Nothing was submitted.",
+    }
+    if not cfg.url or not cfg.key:
+        return unavailable
+    try:
+        status, reply = _http_json(
+            "POST",
+            cfg.url + "/api/v3/collab/invites/preview",
+            headers={"authorization": f"Bearer {cfg.key}"},
+            body={"code": code},
+            identity_headers={},
+            timeout=8,
+        )
+    except (EverosError, OSError, ValueError):
+        return unavailable
+    if status in (404, 405):
+        return {"legacy": True}
+    data = reply.get("data") if isinstance(reply, dict) else None
+    if status != 200 or not isinstance(data, dict):
+        return unavailable
+    state = data.get("status", "available")
+    if state == "joined":
+        return {"ok": True, "message": "Already joined. Your connection is unchanged."}
+    if state == "pending_approval":
+        return {
+            "ok": True,
+            "pending": True,
+            "message": "Waiting for approval. No new request was submitted.",
+        }
+    if state != "available" or not isinstance(data.get("require_approval"), bool):
+        return unavailable
+    approval = data["require_approval"]
+    if data.get("project_name") is None and data.get("project_id") is None:
+        return {"project": None, "approval": approval}
+    project = summary.display_name(
+        {"name": data.get("project_name")},
+        lambda value: includes_credential(value) or cfg.key in value,
+    )
+    if (
+        not project
+        or not isinstance(data.get("project_id"), str)
+        or not data["project_id"]
+    ):
+        return unavailable
+    return {"project": project, "id": data["project_id"], "approval": approval}
+
+
 def redeem_invite(
     *,
     raw_code: str,
     review: bool = False,
     offer_switch: bool = False,
+    confirm_project: Callable[[str, str, str, bool], bool] | None = None,
     decision: dict[str, Any] | None = None,
     url: str | None = None,
     name: str | None = None,
@@ -1662,11 +1716,89 @@ def redeem_invite(
         return _begin_pair(request.code, cfg, e)
 
     target_url, code, access, invite, source = request
-    if review and access.accepts_form and not cfg.key and not force:
+    if review and access.project_claim:
+        if not invite:
+            return {"ok": False, "message": "Use the original project invitation link."}
+        return _begin_pair(invite, cfg, e)
+    if review and access.accepts_form and not force:
         secret = source.get("s") or code
         if not isinstance(secret, str):
             return {"ok": False, "message": "EverOS: invalid invitation."}
-        return _request_review(cfg, target_url, code, secret, e)
+        if not cfg.key:
+            return _request_review(cfg, target_url, code, secret, e)
+        if cfg.url != target_url:
+            return {
+                "ok": False,
+                "message": "Different service. No invitation was submitted.",
+            }
+        identity: dict[str, Any] = {}
+        if cfg.subject == "default":
+            if interactive:
+                return _offer_switch(cfg, target_url, code, e)
+            return {"ok": False, "message": _BOOTSTRAP_CHOICE}
+        status = credential_status(cfg, target_url, timeout, verified=identity)
+        if status != "verified":
+            return {
+                "ok": False,
+                "message": {
+                    "pending_approval": _PENDING_APPROVAL,
+                    "management": OWNER_HINT,
+                    "rejected": _REJECTED_KEY,
+                }.get(
+                    status, "Could not verify this identity. Nothing was submitted."
+                ),
+            }
+        if identity["subject"]["id"] == "default":
+            if interactive:
+                return _offer_switch(cfg, target_url, code, e)
+            return {"ok": False, "message": _BOOTSTRAP_CHOICE}
+        member = (
+            summary.display_name(
+                identity["subject"],
+                lambda value: includes_credential(value) or cfg.key in value,
+            )
+            or "Current account"
+        )
+        preview = _membership_preview(cfg, code)
+        if "ok" in preview:
+            return preview
+        if not preview.get("project"):
+            return _request_review(
+                cfg,
+                target_url,
+                code,
+                secret,
+                e,
+                member={"account": member, **preview},
+            )
+        if (
+            confirm_project is None
+            or not target_url.isprintable()
+            or includes_credential(target_url)
+            or cfg.key in target_url
+            or confirm_project(
+                target_url, member, preview["project"], preview["approval"]
+            )
+            is not True
+        ):
+            return {
+                "ok": False,
+                "message": "No confirmation in this Hermes session. Nothing was submitted.",
+            }
+        current_identity: dict[str, Any] = {}
+        if (
+            credential_status(cfg, target_url, timeout, verified=current_identity)
+            != "verified"
+            or current_identity["subject"]["id"] != identity["subject"]["id"]
+            or current_identity.get("space_id") != identity.get("space_id")
+            or _membership_preview(cfg, code) != preview
+        ):
+            return {
+                "ok": False,
+                "message": "Account or invitation changed. Nothing was submitted.",
+            }
+        # Ignore model-supplied form fields when using an existing identity.
+        decision = {}
 
     def redeem() -> dict[str, Any]:
         return _redeem_code(

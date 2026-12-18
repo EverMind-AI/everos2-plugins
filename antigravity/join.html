@@ -71,6 +71,7 @@ const statusText = {
   cancelled:"Cancelled. No application was submitted.",
   failed:"Your assistant couldn't finish connecting. " + checkConnection
 };
+const accepting = location.pathname === "/plugins/accept";
 const switching = location.pathname === "/plugins/switch";
 const choosing = location.pathname === "/plugins/connections";
 const zh = (switching || choosing) && /^zh/i.test(navigator.language || "");
@@ -187,6 +188,18 @@ function fail(reason) {
 }
 function outcome(state) {
   form.hidden=true;
+  if (accepting) {
+    const cn=/^zh/i.test(navigator.language || "");
+    const receipts={
+      joined:cn ? "已加入" : "Joined",
+      pending_approval:cn ? "申请已提交，等待管理员审批" : "Request submitted. Waiting for approval.",
+      cancelled:cn ? "已取消，未提交申请" : "Cancelled. No request submitted.",
+      failed:cn ? "未能确认结果，请在助手中检查状态" : "Check the result in your assistant.",
+    };
+    byId("heading").textContent=receipts[state] || receipts.failed;
+    result.textContent=cn ? "原连接和记忆设置保持不变。" : "Your connection and memory settings are unchanged.";
+    return;
+  }
   if (state==="joined") byId("heading").textContent=names[link[1]]+" is connected";
   if (state==="pending_approval") byId("heading").textContent="Request submitted";
   if (state==="cancelled") byId("heading").textContent="Request cancelled";
@@ -226,7 +239,7 @@ async function review() {
     retry.hidden=false;
     return;
   }
-  byId("number").textContent=(link[2].slice(0,4)+" "+link[2].slice(4,8)).toUpperCase();
+  if (!accepting) byId("number").textContent=(link[2].slice(0,4)+" "+link[2].slice(4,8)).toUpperCase();
   if (switching) return switchingPage(info,names[info.assistant]);
   if (choosing) return choosePage(info,names[info.assistant]);
   if (info.status!=="waiting") return outcome(info.status);
@@ -244,6 +257,23 @@ async function review() {
   else if (!info.legacy) target.push(cn ? "不含项目" : "No project");
   if (current || info.display_name) target.push((cn ? "身份：" : "Account: ") + (current || info.display_name));
   byId("target").textContent=target.join(" · ");
+  if (accepting) {
+    if (!signed) throw Error();
+    document.title=byId("heading").textContent=cn ? "确认加入" : "Review invitation";
+    byId("nameLabel").hidden=nameField.hidden=byId("option").hidden=true;
+    byId("details").hidden=true;
+    match.required=false;
+    if (info.legacy) byId("note").textContent=cn ? "此版本无法预览项目，请核对原邀请。" :
+      "This service cannot preview the project. Check the original invitation.";
+    byId("submit").textContent=info.approval ? (cn ? "提交申请" : "Request access") :
+      (cn ? "确认加入" : "Confirm and join");
+    byId("cancel").textContent=cn ? "取消" : "Cancel";
+    byId("submit").disabled=false;
+    form.hidden=false;
+    result.textContent="";
+    waiting=true;
+    return;
+  }
   if (info.requires_sign_in || (!info.legacy && !signed && savedAccount())) {
     result.textContent=cn ? "请用原设备为这个助手授权。不会创建新账号。" :
       "Use your original device to authorize this assistant. No new account was created.";
@@ -302,7 +332,7 @@ async function review() {
   result.textContent="";
   waiting=true;
 }
-function check() {byId("submit").disabled=!match.checked || (nameField.required && !nameField.value.trim()) ||
+function check() {byId("submit").disabled=(match.required && !match.checked) || (nameField.required && !nameField.value.trim()) ||
   (choosing && (selection.value==="" || (removeConfirmed.required && !removeConfirmed.checked)));}
 form.oninput=check;
 async function decide(accept) {

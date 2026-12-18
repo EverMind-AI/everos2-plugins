@@ -9,6 +9,9 @@ import { AGENT_NAME } from "./constants.js";
 import { isLoopback, loadConfig } from "./config.js";
 import { redeemInvite, decodeInviteEngine } from "./join.js";
 import { reviewMarker } from "./pairing.js";
+import { displayName, useChinese } from "./connection-summary.js";
+import { credentialStatus } from "./service.js";
+import { includesCredential } from "./credentials.js";
 
 const hash = value => createHash("sha256").update(value).digest("hex");
 const page = "/plugins/join";
@@ -23,8 +26,8 @@ const startErrors = {
 };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function requestReview(config, target, code, secret, env) {
-  return startReview({ code, invitation: hash(secret), target, independent: config.independent,
+export async function requestReview(config, target, code, secret, env, member) {
+  return startReview({ code, invitation: hash(secret), target, member, independent: config.independent,
     baseline: reviewMarker(config).baseline, zh: config.lang === "zh" }, env);
 }
 
@@ -48,19 +51,122 @@ export function startReview(request, env) {
   return response;
 }
 
-function present(base, challenge, legacyTarget, zh) {
+function present(base, challenge, legacyTarget, zh, path = page) {
   const match = challenge.slice(0, 8).toUpperCase();
-  const url = base + page + "#pair=" + AGENT_NAME + "." + challenge;
-  process.stdout.end(JSON.stringify({ ok: true, pending: true,
-    message: zh && !legacyTarget
-      ? "EverOS \u5df2\u8bc6\u522b\u9080\u8bf7\u3002\u6253\u5f00\u4e0b\u65b9\u94fe\u63a5\uff0c\u6838\u5bf9\u8eab\u4efd\u540e\u786e\u8ba4\u52a0\u5165\uff1a\n" + url +
-        "\n\u6838\u5bf9\u7801 " + match.slice(0, 4) + " " + match.slice(4) + "\u3002\u94fe\u63a5 10 \u5206\u949f\u5185\u6709\u6548\uff0c\u8bf7\u52ff\u8f6c\u53d1\u3002"
-      : "EverOS: open this private link to review your invitation:\n" + url +
-      "\nCheck that your browser shows " + match.slice(0, 4) + " " + match.slice(4) +
-      ". Only you can confirm. Do not forward this link. " +
-      (legacyTarget ? "This plugin opened a one-time confirmation page on a random local port. Your EverOS service is still " +
-        legacyTarget + ". Open this private link on the assistant's computer within 10 minutes. " + manual :
-        "Personal memory outside projects is optional and off by default. The link expires in 10 minutes.") }));
+  const url = base + path + "#pair=" + AGENT_NAME + "." + challenge;
+  const check = match.slice(0, 4) + " " + match.slice(4);
+  const fallback = legacyTarget ? " Your service is " + legacyTarget + ". " + manual : "";
+  if (path === "/plugins/accept") {
+    const message = (zh
+      ? "EverOS：请核对工作区、项目和身份，由你本人决定是否加入。页面未打开时，请点下方私密链接。"
+      : "EverOS: review the workspace, project and account. Only you can confirm. If the page did not open, use this private link.") + "\n" + url;
+    process.stdout.end(JSON.stringify({ ok: true, pending: true, reviewUrl: url, message }));
+    return;
+  }
+  const message = zh
+    ? "EverOS：请在浏览器中核对身份和项目，仅由你本人确认。核对码 " + check +
+      "。页面未打开时，请点下方私密链接（10 分钟内有效，请勿转发）。\n" + url +
+      (legacyTarget ? "\n目标服务：" + legacyTarget + "。远程设备无法打开时，请在该服务网页上加入。" : "")
+    : "EverOS: check " + check + " and your identity before joining. Only you can confirm. " +
+      "If the page did not open, use this private link within 10 minutes. Do not forward it.\n" + url +
+      (fallback ? "\n" + fallback : "");
+  process.stdout.end(JSON.stringify({ ok: true, pending: true, reviewUrl: url, message }));
+}
+
+// Only server-provided labels, never an invitation caption, can describe
+// the decision. A preview is read-only, including for repeated submissions.
+const unavailable = { ok: false, message: "EverOS: could not verify this invitation. Nothing was submitted." };
+const unsupported = { ok: false, message: "EverOS: this host cannot confirm project access. Paste the original invitation directly into a supported assistant. Nothing was submitted." };
+
+async function preview(config, target, code, fetchImpl, signal) {
+  const res = await fetchImpl(target + "/api/v3/collab/invites/preview", {
+    method: "POST", redirect: "error", signal,
+    headers: { authorization: "Bearer " + config.key, "content-type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  if (res.status === 404 || res.status === 405) return { legacy: true };
+  const data = (await res.json())?.data;
+  if (!res.ok || typeof data?.require_approval !== "boolean" ||
+      (data.project_name != null && typeof data.project_name !== "string")) throw Error();
+  return data;
+}
+
+function receipt(status) {
+  switch (status) {
+    case "available": return null;
+    case "joined": return { ok: true, message: "EverOS: you have already joined. Your connection is unchanged." };
+    case "pending_approval": return { ok: true, pending: true, message: "EverOS: waiting for administrator approval. No new request was sent." };
+    case "rejected": return { ok: false, message: "EverOS: your previous request was declined. Nothing was submitted." };
+    default: return unavailable;
+  }
+}
+
+// Recheck immediately before redemption. A switch, newly pending request,
+// renamed project or changed approval requirement invalidates this choice.
+async function joinProject(cfg, target, code, project, active, fetchImpl = fetch, env = process.env) {
+  const signal = AbortSignal.timeout(12000);
+  let me;
+  const auth = await credentialStatus(cfg, target, fetchImpl, signal, id => { me = id; });
+  if (auth !== "verified" || me.subject.id !== project.subject || !active()) return unavailable;
+  const data = await preview(cfg, target, code, fetchImpl, signal);
+  const previous = receipt(data.status);
+  if (previous) return previous;
+  if (!active() || project.name !== data.project_name || project.id !== data.project_id ||
+      project.approval !== data.require_approval) return unavailable;
+  return redeemInvite({ config: cfg, rawCode: code, url: target, decision: {}, fetchImpl, signal, env });
+}
+
+export async function reviewMembership({ config, target, code, member, env, fetchImpl,
+    switchPrompt, promptSession, signal }) {
+  try {
+    if (config.url !== target || !config.isCurrent()) return unavailable;
+    const data = await preview(config, target, code, fetchImpl, signal);
+    if (!data.legacy && data.status !== undefined) {
+      const previous = receipt(data.status);
+      if (previous) return previous;
+    }
+    // Older services without previews and workspace invitations retain
+    // their previous explicit review. They cannot claim a project choice.
+    if (data.project_name == null && !data.project_id) {
+      return requestReview(config, target, code, code, env, member);
+    }
+    const name = displayName({ name: data.project_name }, config.key);
+    const zh = useChinese(config, env);
+    const account = displayName({ name: member.name }, config.key) || (zh ? "当前账号" : "Current account");
+    if (!name || data.status !== "available" || includesCredential(target) || signal.aborted) return unavailable;
+    const question = zh ? "工作区：" + target + " · 项目：" + name + " · 身份：" + account :
+      "Workspace: " + target + " · Project: " + name + " · Account: " + account;
+    const label = data.require_approval ? (zh ? "提交申请" : "Request access") : (zh ? "确认加入" : "Confirm join");
+    const project = { subject: member.id, id: data.project_id, name, approval: data.require_approval };
+    if (promptSession) {
+      return startReview({ code, target, independent: config.independent, baseline: reviewMarker(config).baseline,
+        member: { id: member.id }, project, question, session: hash(promptSession), label, zh }, env);
+    }
+    if (!switchPrompt) return unsupported;
+    const expires = Date.now() + 90000;
+    const answer = await switchPrompt({ question, label, project: true });
+    if (answer === "browser") return unsupported;
+    if (answer !== "here") return { ok: false, message: zh ? "已取消，未提交。" : "Cancelled. Nothing was submitted." };
+    return await joinProject(config, target, code, project, () => Date.now() < expires && config.isCurrent(), fetchImpl, env);
+  } catch { return unavailable; }
+}
+
+async function memberPage(ctx, cfg, member) {
+  const path = "/plugins/accept";
+  const data = await preview(cfg, ctx.target, ctx.code, fetch, AbortSignal.timeout(8000));
+  if (data.project_name != null || data.project_id || !ctx.active()) throw Error();
+  if (!data.legacy && data.status !== undefined && data.status !== "available") {
+    process.stdout.end(JSON.stringify(receipt(data.status)));
+    return;
+  }
+  return localReview(ctx, {
+    page: path, present: origin => present(origin, ctx.challenge, false, ctx.zh, path),
+    info: { status: "waiting", assistant: AGENT_NAME, server: ctx.target,
+      account: displayName(member, cfg.key) || "Current account",
+      approval: data.require_approval === true, legacy: data.legacy === true },
+    valid: body => Object.keys(body).length === 2,
+    accept: async () => ({ status: await ctx.submit({}) }),
+  });
 }
 
 async function hosted(ctx) {
@@ -142,8 +248,8 @@ async function legacyPage(ctx) {
 
 // Serve only on the assistant's own machine. A browser must prove it opened
 // this exact page. A second submission cannot redeem the request again.
-async function localReview(ctx, { page, present, info, valid, accept, unchanged }) {
-  const html = readFileSync(new URL("../../../join.html", import.meta.url));
+async function localReview(ctx, { page, present, info, valid, accept, unchanged, agentOnly = false }) {
+  const html = !agentOnly && readFileSync(new URL("../../../join.html", import.meta.url));
   let origin, used = false;
   // Once an open page sees a different target, restoring the old config
   // cannot revive that consent. A malformed request alone does not cancel it.
@@ -163,10 +269,12 @@ async function localReview(ctx, { page, present, info, valid, accept, unchanged 
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("Referrer-Policy", "no-referrer");
       res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-      if (req.method === "GET" && req.url === page) {
+      if (agentOnly && (req.url !== page + "/confirm" || req.method !== "POST" ||
+          req.headers.origin || req.headers["sec-fetch-site"])) return refuse();
+      if (!agentOnly && req.method === "GET" && req.url === page) {
         return res.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(html);
       }
-      if (req.method !== "POST" || req.headers.origin !== origin || req.headers["sec-fetch-site"] !== "same-origin" ||
+      if (req.method !== "POST" || (!agentOnly && (req.headers.origin !== origin || req.headers["sec-fetch-site"] !== "same-origin")) ||
           req.headers["content-type"] !== "application/json" || ![page + "/review", page + "/confirm"].includes(req.url)) return refuse();
       let raw = "";
       req.setEncoding("utf8");
@@ -205,10 +313,13 @@ async function review() {
   let raw = "";
   process.stdin.setEncoding("utf8");
   for await (const part of process.stdin) raw += part;
-  const { target, code, invitation, independent, baseline, switching, profiles, zh } = JSON.parse(raw);
+  const { target, code, invitation, independent, baseline, switching, profiles, member, project, session, label, question, zh } = JSON.parse(raw);
   const cfg = loadConfig(process.env, { independent });
   const marker = reviewMarker(cfg);
-  if (marker.baseline !== baseline || cfg.profileError || (!profiles && (cfg.key || cfg.needsApproval))) throw Error();
+  if (marker.baseline !== baseline || cfg.profileError || (!profiles && cfg.needsApproval)) throw Error();
+  if (!profiles && Boolean(cfg.key) !== Boolean(member)) throw Error();
+  if (member && (switching || target !== cfg.url || !member.id || member.id === "default" ||
+      (cfg.subject && cfg.subject !== member.id))) throw Error();
   const verifier = randomBytes(32).toString("hex");
   const challenge = hash(verifier);
   marker.start(challenge, Date.now() + lifetime);
@@ -235,6 +346,23 @@ async function review() {
     if (profiles) {
       const { profilesPage } = await import("./profile-choice.js");
       await localReview(ctx, profilesPage(ctx, cfg, profiles));
+    } else if (member && project) {
+      // The invitation never leaves the worker. A host hook can answer the
+      // one-time request from the very next user message in this session.
+      await localReview(ctx, {
+        page: "/agent", agentOnly: true,
+        present(origin) {
+          if (!active()) return;
+          marker.start(challenge, Date.now() + 90000, { session, port: Number(new URL(origin).port), label });
+          const message = question + (zh ? "\n请直接回复「" + label + "」或「取消」。" :
+            "\nReply “" + label + "” or “Cancel”.");
+          process.stdout.end(JSON.stringify({ ok: true, pending: true, message }));
+        },
+        valid: body => Object.keys(body).length === 2,
+        accept: () => joinProject(cfg, target, code, project, active),
+      });
+    } else if (member) {
+      await memberPage(ctx, cfg, member);
     } else if (switching) {
       const { switchPage } = await import("./join-switch.js");
       await localReview(ctx, switchPage(ctx, cfg, switching));

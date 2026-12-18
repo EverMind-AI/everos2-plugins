@@ -156,7 +156,10 @@ export default function everosPiExtension(pi) {
         if (["profile", "confirm", "web"].includes(cmd?.name)) {
           notify((await runCommand(cmd, input, { config, debug })).stop);
         } else {
-          notify(await consumePrivateInput(input, config));
+          notify(await consumePrivateInput(input, config, async ({ question, label, project }) => {
+            if (!project || !ctx.hasUI || !ctx.ui?.confirm) return "browser";
+            return await ctx.ui.confirm(label, question) === true ? "here" : "cancel";
+          }));
         }
       }
     } catch {

@@ -53,10 +53,43 @@ export function reviewMarker(cfg) {
   };
   return {
     baseline: id,
-    start: (review, until) => save(file, { review, until, baseline: id, pid: process.pid }),
+    start: (review, until, reply) => save(file, { review, until, reply, baseline: id, pid: process.pid }),
     active: review => mine(review) && cfg.isCurrent(),
     clear: review => { if (mine(review, false)) fs.rmSync(file, { force: true }); },
   };
+}
+
+// Host input only. The marker identifies one waiting worker, not an
+// invitation. Never interpret text inside a quote, tool call or paste.
+export async function projectReply(config, session, text, allowed) {
+  if (!config.key || !config.clientConfig || !config.profile || !session) return null;
+  const state = readJsonObject(fileFor(config));
+  const reply = state.reply;
+  if (!reply || reply.session !== hash(session) || !Number.isInteger(reply.port) ||
+      reply.port < 1 || reply.port > 65535 || !/^[a-f0-9]{64}$/.test(state.review) ||
+      !["确认加入", "提交申请", "Confirm join", "Request access"].includes(reply.label)) return null;
+  const input = typeof text === "string" ? text.trim() : "";
+  const zh = reply.label === "确认加入" || reply.label === "提交申请";
+  const approve = input === reply.label;
+  const cancel = input === (zh ? "取消" : "Cancel");
+  const accepted = approve && allowed && state.until > Date.now() && state.baseline === baseline(config);
+  const cancelled = zh ? "已取消，未提交。" : "Cancelled. Nothing was submitted.";
+  try {
+    // A different next message cancels silently, then follows its own
+    // normal path. No user text is sent to the local worker.
+    const res = await fetch("http://127.0.0.1:" + reply.port + "/agent/confirm", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(accepted ? 13000 : 1000),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ challenge: state.review, accept: accepted }),
+    });
+    if (res.ok && accepted) {
+      const result = (await res.json())?.data;
+      if (typeof result?.message === "string" && result.message) return result.message;
+    }
+  } catch { /* A lost reply must never retry the application. */ }
+  if (accepted) return zh ? "申请结果未核实，请查看项目状态，不要重复提交。" :
+    "Could not verify the result. Check project access before retrying.";
+  return cancel || approve ? cancelled : null;
 }
 
 // Never expose the verifier, challenge, raw server errors or an invitation.
@@ -77,6 +110,7 @@ export function pairingStatus(config, env = process.env) {
 function statusFor(config) {
   const state = readJsonObject(fileFor(config));
   if (state.baseline !== baseline(config) || !(state.until > Date.now())) return null;
+  if (state.reply && state.review && running(state.pid)) return { connection: "pending", next: "Confirm or cancel the project invitation in the original conversation." };
   if (state.review && running(state.pid)) return { connection: "pending", next: "Finish the pending request in your browser. Only you can confirm it." };
   if (state.verifier) return { connection: "pending", next: "Finish the existing browser request or wait for approval. Do not start a second request." };
   if (state.failure === "select") return { connection: "needs_confirmation", next: "Verified a different identity. Open saved connections to choose it or keep the current target." };
@@ -121,6 +155,7 @@ export async function startPairing(code, config, env, fetchImpl, signal) {
   if (auth === "unverified") return failure("Cannot verify this service. Check your network or VPN and try again.");
   if (auth === "pending_approval") return failure("Your request is still waiting for approval.");
   if (auth === "management") return failure("Use a personal connection from Agent tools.");
+  // A team lookup can only confirm an existing membership. It cannot join or issue a key.
   if (auth === "verified" && code.length === 26) {
     try {
       const { data, error } = await post(gateway, { team_code: code }, config.key, signal, fetchImpl);
@@ -148,7 +183,7 @@ export async function startPairing(code, config, env, fetchImpl, signal) {
   const target = code === "cloud" ? "assistant" : code;
   const suffix = auth === "verified" && !fixed(env) ? ".connected" : "";
   const url = new URL("/join/" + target, web).href + "#pair=" + AGENT_NAME + "." + challenge + suffix;
-  return { ok: true, pending: true, message: "EverOS: open this private link to review and authorize your assistant:\n" + url +
+  return { ok: true, pending: true, reviewUrl: url, message: "EverOS: review and authorize your assistant in your browser. If the page did not open, use this private link:\n" + url +
     "\nCheck that your browser shows " + match.slice(0,4) + " " + match.slice(4) +
     ". Review the memory options yourself. Never forward this link. Connection finishes after any required approval." };
 }

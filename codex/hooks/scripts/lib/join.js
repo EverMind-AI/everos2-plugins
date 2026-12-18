@@ -226,6 +226,7 @@ export async function redeemInvite({
   force = false,
   review = false,
   switchPrompt,
+  promptSession,
   decision,
   config,
   cwd = process.cwd(),
@@ -242,6 +243,9 @@ export async function redeemInvite({
   const access = resolveAccess(rawCode, config, url, env, { decodeInvitePayload, decodeInviteEngine, extractInviteCode });
   if (access.ok === false) return access;
   if (config.envKey) return { ok: false, message: envHint };
+  if (review && access.service?.browserLogin && !access.device && !access.invitation) {
+    return { ok: false, message: "EverOS: use the original invitation link to review this request." };
+  }
   // An explicit host interaction is required before using an invitation for
   // a different service. Never carry the old credentials to the new one.
   const interactive = review && switchPrompt && !config.independent && !force &&
@@ -250,7 +254,8 @@ export async function redeemInvite({
   const facts = {
     saved: force ? null : config.url, target: next, hasKey: Boolean(config.key),
     pending: config.needsApproval, canChoose: Boolean(interactive),
-    invitation: !access.reuseSelected, browserPair: Boolean(access.pair),
+    invitation: !access.reuseSelected,
+    browserPair: Boolean(access.pair || (review && access.invitation)),
     requiresReview: review && access.service?.acceptsForm && !access.device && !force,
   };
   let action = connectionAction(facts), me, credential;
@@ -276,13 +281,23 @@ export async function redeemInvite({
   if (action === "pair") {
     const entry = connectionEntry(config, env);
     if (!entry.canPair) return { ok: false, message: entry.hint };
-    return startPairing(access.pair, config, env, fetchImpl, signal);
+    return startPairing(access.pair || access.invitation, config, env, fetchImpl, signal);
   }
   const { service, targetUrl, device, source, code, route, invitation } = access;
-  // The user-facing tools require a browser review for first-time applicants.
-  // Personal codes and authenticated additions keep their existing protocol.
+  // An invitation starts a review even when the assistant already has a
+  // working key. A personal code is a separate, user-issued device grant.
   if (action === "review") {
-    const { requestReview } = await import("./join-review.js");
+    const { requestReview, reviewMembership } = await import("./join-review.js");
+    if (config.key) {
+      if (config.subject === "default") return interactive ? choose() : { ok: false, message: bootstrapChoice };
+      const status = await credentialStatus(config, next, fetchImpl, signal, identity => { me = identity; });
+      if (status !== "verified") return { ok: false, message: {
+        rejected: rejectedKey, management: ownerHint, pending_approval: pendingApproval,
+      }[status] || "EverOS: unable to verify the saved identity. Nothing was redeemed." };
+      if (me.subject.id === "default") return interactive ? choose() : { ok: false, message: bootstrapChoice };
+      return reviewMembership({ config, target: targetUrl, code, member: me.subject, env, fetchImpl,
+        switchPrompt, promptSession, signal });
+    }
     return requestReview(config, targetUrl, code, source?.s ?? code, env);
   }
   const redeem = () => redeemCode({ targetUrl, activation, decision, service, device, code, route, invitation, config, env, force, name, email, cwd, fetchImpl, signal });
@@ -585,6 +600,10 @@ async function runCli(argv) {
     return;
   }
   const res = await redeemInvite({ rawCode, url, name, email, config, review: true, switchPrompt: () => "browser" });
+  if (res.reviewUrl) {
+    const { openReview } = await import("./web-login.js");
+    await openReview(res);
+  }
   (res.ok ? process.stdout : process.stderr).write(`${res.message}\n`);
   process.exitCode = res.ok ? 0 : 1;
 }

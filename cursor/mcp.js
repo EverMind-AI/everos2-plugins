@@ -57,7 +57,7 @@ resumePairing();
 const JOIN_TOOL = {
   name: "everos_join",
   description:
-    "To connect to EverOS, first check everos_status. Use the original invitation or personal connection code, or use connect when sign-in is offered. Show the private review link and matching code only to the user. Never select personal memory or submit on their behalf. To change, remove or review saved connections, use code connections. The person chooses privately. " +
+    "To connect to EverOS, first check everos_status. Use the original invitation or personal connection code, or use connect when sign-in is offered. For a project invitation with an existing verified account, wait for the person to decide inside the assistant. Never answer for them or open a page for this choice. For browser requests, open the private review page once in the user's local browser unless already open. In Codex use its built-in browser. Show matching characters privately. If navigation is unavailable, let the user click the private link. Never put a pairing link into a command. Never select personal memory or submit on their behalf. To change, remove or review saved connections, use code connections. The person chooses privately. " +
     "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, relay the offer once including what the assistant model would see. Wait for consent before following the import-history skill for agent-preview. Never start an import on join.",
   inputSchema: {
     type: "object",
@@ -360,7 +360,7 @@ const prompts = switchPrompts(request => process.stdout.write(JSON.stringify(req
 async function handleJoinTool(args, meta, id) {
   const config = loadConfig();
   // The model has no choice or force argument. Only the host can approve.
-  return redeemInvite({
+  const result = await redeemInvite({
     switchPrompt: prompt => prompts.ask(id, prompt),
     activation: AGENT_NAME === "codex" ? codexActivation() : undefined,
     rawCode: args?.code ?? "",
@@ -371,6 +371,16 @@ async function handleJoinTool(args, meta, id) {
     config,
     cwd: resolveJoinCwd(args, meta),
   });
+  if (AGENT_NAME === "codex" && result.reviewUrl) {
+    result.message += "\n" + codexActivation();
+  }
+  if (AGENT_NAME === "claude-code" && result.reviewUrl) {
+    const { openReview } = await import("./hooks/scripts/lib/web-login.js");
+    if (await openReview(result)) {
+      result.message = "Browser open requested. Do not open another tab. " + result.message;
+    }
+  }
+  return result;
 }
 
 async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null, config = loadConfig()) {

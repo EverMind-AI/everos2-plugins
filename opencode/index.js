@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
 import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
-import { consumePrivateInput, privateInput } from "./hooks/scripts/lib/private-input.js";
+import { consumePrivateInput, consumeProjectReply, privateInput } from "./hooks/scripts/lib/private-input.js";
 import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
 import {
   compactionMessage,
@@ -228,6 +228,8 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         const text = extractText(output?.parts ?? output?.message?.parts ?? input?.parts ?? input?.content ?? "");
         if (!text) return;
         const mem = getCtx(sessionId);
+        const reply = await consumeProjectReply({ session_id: sessionId, prompt: text }, config);
+        if (reply) return await finishControl(reply);
         const cmd = parseCommand(text);
         if (privateInput(text) && !["profile", "confirm", "web"].includes(cmd?.name)) {
           return await finishControl(await consumePrivateInput({ session_id: sessionId, cwd: baseCwd, prompt: text }, config));

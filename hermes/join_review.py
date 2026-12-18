@@ -22,8 +22,13 @@ class Review:
     def __init__(self, request: dict[str, Any]) -> None:
         self.cfg = client.load_client_config(independent=request["independent"])
         self.baseline = client._baseline(self.cfg)
+        self.member: dict[str, Any] | None = request.get("member")
         if (
-            self.cfg.key
+            bool(self.cfg.key) != bool(self.member)
+            or (
+                self.member
+                and (request.get("switching") or request["target"] != self.cfg.url)
+            )
             or self.cfg.needs_approval
             or self.cfg.profile_error
             or self.baseline != request["baseline"]
@@ -92,6 +97,16 @@ class Review:
                     "Never forward this link. If the remote page is unreachable, join on the intended service in your browser. "
                     "After approval, connect Hermes separately with your personal connection code."
                 )
+            print(json.dumps(message), flush=True)
+            return
+        if self.member:
+            note = (
+                "请核对工作区、项目和身份，由你本人决定是否加入。页面未打开时，请点下方私密链接。"
+                if use_chinese(self.cfg.lang)
+                else "Review the workspace, project and account. Only you can confirm. "
+                "If the page did not open, use this private link."
+            )
+            message = f"{note}\n{origin}/plugins/accept#pair=hermes.{self.challenge}"
             print(json.dumps(message), flush=True)
             return
         note = (
@@ -180,6 +195,10 @@ class Review:
                 time.sleep(1.5 * (attempt + 1))
 
     def run(self) -> None:
+        if self.member:
+            if self.active():
+                local_page(self)
+            return
         parsed = urlsplit(self.target)
         if self.current or (
             parsed.scheme != "https"
@@ -265,7 +284,13 @@ def local_page(review: Review | ProfileReview) -> None:
     page = (
         "/plugins/connections"
         if isinstance(review, ProfileReview)
-        else ("/plugins/switch" if review.current else "/plugins/join")
+        else (
+            "/plugins/switch"
+            if review.current
+            else "/plugins/accept"
+            if review.member
+            else "/plugins/join"
+        )
     )
     used = False
 
@@ -335,6 +360,26 @@ def local_page(review: Review | ProfileReview) -> None:
                         self.send_error(403)
                         return
                     used = True
+                else:
+                    self.send_error(403)
+                    return
+            elif review.member:
+                if self.path == page + "/review" and set(body) == {"challenge"}:
+                    data = dict(
+                        status="waiting",
+                        assistant="hermes",
+                        server=review.target,
+                        **review.member,
+                    )
+                elif (
+                    self.path == page + "/confirm"
+                    and set(body) == {"challenge", "accept"}
+                    and isinstance(body["accept"], bool)
+                ):
+                    used = True
+                    data = {
+                        "status": review.submit({}) if body["accept"] else "cancelled"
+                    }
                 else:
                     self.send_error(403)
                     return

@@ -12,8 +12,11 @@ the web without installing a plugin. A workspace or Memory Space invitation
 without a project does not grant project access.
 
 **For agents.** Follow the [invitation procedure](CONNECT.md#start-here-for-an-invitation).
-If the plugin is missing, let the user confirm the invitation in their
-browser first. Offer the latest official plugin for assistant access.
+When the plugin asks an existing member to confirm a project, keep that
+decision in the assistant. Otherwise open the requested review page once.
+Only the person
+can join or authorize an assistant. If the plugin is missing, offer to
+install it after they confirm.
 Reuse the original identity and any pending request. Verify the requested
 membership separately from sign-in. Never import history during setup.
 

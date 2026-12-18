@@ -1,4 +1,4 @@
-import { consumePrivateInput, privateInput } from "./private-input.js";
+import { consumePrivateInput, consumeProjectReply, privateInput } from "./private-input.js";
 import { buildAgentQuery, engineHostName } from "./agent-query.js";
 import { isAgentMemoryItem } from "./agent-memory.js";
 import { parseCommand, runCommand } from "./commands.js";
@@ -307,6 +307,13 @@ export async function recall(input, { config, debug }) {
 
   const initialDetail = readStateDetail(config.dataDir, sessionId);
   const command = parseCommand(prompt);
+  if (["codex", "claude-code", "cursor", "antigravity"].includes(AGENT_NAME)) {
+    const reply = await consumeProjectReply(input, config, initialDetail);
+    if (reply) {
+      recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
+      return { stop: reply };
+    }
+  }
   if (privateInput(prompt)) {
     recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
     // Typed profile additions, confirmations and web logins are local

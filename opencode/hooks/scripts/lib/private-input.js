@@ -3,6 +3,7 @@ import { literalInput } from "./command-input.js";
 import { includesCredential } from "./credentials.js";
 import { isLoopback, normalizeUrl } from "./config.js";
 import { readStateDetail } from "./state.js";
+import { projectReply } from "./pairing.js";
 
 const CODE = /^evr-inv-[a-z2-7]{16,}$/i;
 const TEAM_CODE = /^(?:[A-Z2-7]{26}|(?=[a-z]*[2-7])[a-z2-7]{26})$/;
@@ -152,9 +153,23 @@ export function privateInput(prompt) {
   return includesCredential(prompt) || /evr-inv-[a-z2-7]+/i.test(prompt);
 }
 
+function promptSession(input) {
+  const id = input.session_id;
+  return typeof id === "string" && id.trim() && id !== "unknown" && id !== "default" &&
+    !input.agent_id && !input.subagent_id ? id : undefined;
+}
+
+export function consumeProjectReply(input, config, detail) {
+  const session = promptSession(input);
+  if (!session || !config.key) return null;
+  const current = detail ?? readStateDetail(config.dataDir, session);
+  return projectReply(config, session, input.prompt, current.ok && current.state.upload &&
+    current.state.destination !== "personal" && !config.needsApproval && !config.profileError);
+}
+
 // Pass a single validated intent to the same service adapter and personal
 // confirmation flow as everos_join. The raw prompt never reaches that adapter.
-export async function consumePrivateInput(input, config) {
+export async function consumePrivateInput(input, config, projectPrompt) {
   try {
     const raw = String(input.prompt ?? "").trim();
     if (raw.length > 32768) return HELP;
@@ -185,7 +200,15 @@ export async function consumePrivateInput(input, config) {
       const target = decodeInviteEngine(code);
       if (!target || (request.expected && normalizeUrl(request.expected) !== target)) return help;
     }
-    const result = await redeemInvite({ rawCode: code, review: true, config: zh ? { ...config, lang: "zh" } : config, cwd: input.cwd, switchPrompt: async () => "browser" });
+    const result = await redeemInvite({
+      rawCode: code, review: true, config: zh ? { ...config, lang: "zh" } : config, cwd: input.cwd,
+      promptSession: projectPrompt ? undefined : promptSession(input),
+      switchPrompt: projectPrompt ?? (() => "browser"),
+    });
+    if (result.reviewUrl) {
+      const { openReview } = await import("./web-login.js");
+      await openReview(result);
+    }
     return result.message || help;
   } catch {
     // Hook hosts normally fail open on exceptions. Do not log the input,

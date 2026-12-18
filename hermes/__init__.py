@@ -1009,7 +1009,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "description": (
             "Use the original invitation or connection code. With no invitation, follow everos_status. "
             "For switching, choosing a default or removing a saved connection, pass code='connections' and let the user choose in their browser. "
-            "Show the private review link and matching code only to the user. Never select personal memory "
+            "For project invitations with a verified account in this workspace, Hermes asks the user directly. Never confirm for them or open a browser for that step. "
+            "Only when the result gives a private review link, open it once in the user's local browser unless already open. Show matching characters privately if returned. If navigation is unavailable, let the user click the private link. Never put a pairing link into a command. Never select personal memory "
             "or submit on their behalf. The secret key is never returned. "
             "Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, relay the offer once including the model provider and excerpt scope. Wait for consent before following the import-history skill for agent-preview. Never start an import on join."
         ),
@@ -1919,6 +1920,7 @@ class EverosMemoryProvider(MemoryProvider):
 
     def __init__(self, *, ctx_session_cwd: Any = None) -> None:
         self._lock = threading.Lock()
+        self._project_prompt = threading.Lock()
         self._ctx_session_cwd = ctx_session_cwd if callable(ctx_session_cwd) else None
         self._session_id: str = ""
         self._resumed_session: str = ""
@@ -3527,6 +3529,54 @@ class EverosMemoryProvider(MemoryProvider):
             for tool in TOOL_SCHEMAS
         ]
 
+    def _confirm_project(
+        self,
+        sid: str,
+        privacy_gen: int,
+        workspace: str,
+        account: str,
+        project: str,
+        approval: bool,
+    ) -> bool:
+        """Ask the user once, through the host, never via tool arguments."""
+        if not self._project_prompt.acquire(blocking=False):
+            return False
+        try:
+            from gateway.session_context import get_session_env
+            from tools.approval_prompt import request_elicitation_consent
+
+            def current() -> bool:
+                if not sid or sid != get_session_env("HERMES_SESSION_ID"):
+                    return False
+                with self._lock:
+                    if not self._primary or self._session_id != sid:
+                        return False
+                state = self._controls(sid).read()
+                return (
+                    state["upload"]
+                    and state["destination"] != "personal"
+                    and state["privacy_gen"] == privacy_gen
+                )
+
+            if not current():
+                return False
+            if use_chinese(self._cfg.lang):
+                action = "提交申请" if approval else "确认加入"
+                details = f"工作区：{workspace}\n项目：{project}\n身份：{account}"
+            else:
+                action = "Request to join" if approval else "Join project"
+                details = f"Workspace: {workspace}\nProject: {project}\nAccount: {account}"
+            deadline = time.monotonic() + 120
+            choice = request_elicitation_consent(
+                details, action, title=f"EverOS · {action}", timeout_seconds=120
+            )
+            return choice == "accept" and time.monotonic() < deadline and current()
+        except Exception:
+            # Older hosts and unattended sessions cannot attest user consent.
+            return False
+        finally:
+            self._project_prompt.release()
+
     def handle_tool_call(
         self, tool_name: str, args: dict[str, Any], **kwargs: Any
     ) -> str:
@@ -3594,6 +3644,9 @@ class EverosMemoryProvider(MemoryProvider):
             res = redeem_invite(
                 review=True,
                 offer_switch=True,
+                confirm_project=lambda *details: self._confirm_project(
+                    sid, state["privacy_gen"], *details
+                ),
                 raw_code=str(args.get("code") or ""),
                 name=args.get("name"),
                 email=args.get("email"),
