@@ -47,7 +47,7 @@ will return to the unreachable page.
 | Agent | Directory | Install from GitHub (`EverMind-AI/everos2-plugins`) | Notes |
 |---|---|---|---|
 | **Claude Code** | `claude-code` | `claude plugin marketplace add EverMind-AI/everos2-plugins`<br>`claude plugin install everos@everos2 --scope user` | Intranet fallback: `claude plugin marketplace add https://<engine>/plugins/marketplace.json` |
-| **Codex** | `codex` | [Install the EverOS 2.0 plugin](CONNECT.md#2-install-only-when-missing) from the official marketplace or a trusted local package. | Review your connection in the browser and automatic capture separately in `/hooks`. |
+| **Codex** | `codex` | [Install the EverOS 2.0 plugin](CONNECT.md#2-install-only-when-missing) from the official marketplace or a trusted local package. | Review automatic memory separately in [Codex desktop or CLI](CONNECT.md#codex-automatic-memory). |
 | **Cursor** | `cursor` | Cursor IDE: `/add-plugin` with `https://github.com/EverMind-AI/everos2-plugins` (uses `.cursor-plugin/marketplace.json`)<br>`cursor-agent` interactive CLI: use the project installation below; native `--plugin-dir` has a hook limitation on the verified version | Uses `.cursor-plugin/marketplace.json` + `.cursor-plugin/plugin.json` + `hooks/hooks.json` (v1) + `mcp.json`. |
 | **Antigravity** | `antigravity` | `agy plugin install https://github.com/EverMind-AI/everos2-plugins/tree/main/antigravity` | Uses `plugin.json` + `hooks.json` (`SessionStart`, deduplicated `PreInvocation`, `PreToolUse`, `Stop`) + `mcp_config.json`. Validated with `agy plugin validate --strict`. |
 | **OpenCode** | `opencode` | `git clone --depth 1 https://github.com/EverMind-AI/everos2-plugins ~/.everos2/plugins-repo`<br>Add `"plugin": ["file://{env:HOME}/.everos2/plugins-repo"]` to `opencode.json` | Native ESM plugin (`chat.message`, `experimental.chat.system.transform`, `tool.execute.before`, `session.idle`/`session.deleted`) + `everos_*` tools. (OpenCode treats non-`file://` plugin specs as npm packages, so use a local git clone + `file://` without npm.) |
@@ -392,8 +392,8 @@ It never grants Codex hook trust or signs anyone in. After setup, follow
 | `missing` | Confirm the user wants to install the plugin. |
 | `disabled` | Let the user decide whether to enable it. |
 | `source_conflict` | Review the registered source with the user. Keep it unchanged. |
-| `review_hooks` | Manual tools are available. The user can review automatic memory in Codex with `/hooks`. |
-| `hooks_unknown` | Codex could not verify hook readiness. Check `/hooks` before relying on capture. |
+| `review_hooks` | For automatic memory, review **EverOS 2.0 Memory** in desktop **Settings → Hooks** or use `/hooks` in the CLI. |
+| `hooks_unknown` | Hook readiness is unknown. [Check the relevant interface](CONNECT.md#codex-automatic-memory) before relying on capture. |
 | `enabled` | Check identity and memory access with `everos_status`. |
 | `cli_missing` or `check_failed` | Resolve the host issue before attempting installation. |
 
@@ -522,11 +522,11 @@ codex plugin remove everos@everos2
 codex plugin marketplace remove everos2       # a second run exits 1, "not configured"
 ```
 
-**Hook trust.** Codex installs plugin hooks untrusted and does not run them; the
-plugin then looks installed and remembers nothing. Since 0.167 the trust is
-pinned to each hook's hash and the plugin's content hash, so every update makes
-them `modified` until trusted again. `install.mjs` (and `codex-trust-hooks.mjs`,
-the same step on its own) does what `/hooks` does, through `codex app-server`
+**Hook trust.** New or changed hooks may need [review](CONNECT.md#codex-automatic-memory).
+A working connection does not prove automatic memory is running. Guided setup
+leaves this decision to the user. The separate maintenance commands
+`install.mjs install`, `install.mjs update` and `codex-trust-hooks.mjs`
+can request trust through `codex app-server`
 (no model call): `hooks/list`, then `config/batchWrite` of
 `hooks.state."<key>".trusted_hash`. Codex writes the entries into `config.toml`
 itself; they stay there after an uninstall. Trusting is the user's decision:
@@ -534,7 +534,9 @@ use this only with explicit approval to trust those hooks.
 
 The MCP server needs nothing more: Codex starts it with only the variables named
 in `env_vars` (`EVEROS_AUTH__CLIENT_CONFIG`, `EVEROS_URL`, `EVEROS_KEY`,
-`EVEROS_PROFILE`, `EVEROS_PLUGIN_CONFIG`, `EVEROS_PLUGIN_TIER`, `EVEROS_PLUGIN_TRACK`, `EVEROS_CLOUD_URL`, `EVEROS_CLOUD_WEB_URL`, `CODEX_HOME`) plus its defaults.
+`EVEROS_PROFILE`, `EVEROS_PLUGIN_CONFIG`, `EVEROS_PLUGIN_TIER`, `EVEROS_PLUGIN_TRACK`, `EVEROS_CLOUD_URL`, `EVEROS_CLOUD_WEB_URL`, `CODEX_HOME`, `CODEX_INTERNAL_ORIGINATOR_OVERRIDE`) plus its defaults.
+An explicit desktop or CLI hint selects the instructions to show. Ambiguous
+or missing hints show both paths. The hint never authorizes a hook.
 
 ## Verification
 

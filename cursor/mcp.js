@@ -26,7 +26,7 @@
  */
 import { PERSONAL_SEARCH_GUIDANCE, SEARCH_SCHEMA, searchInput } from "./hooks/scripts/lib/search.js";
 import fs from "node:fs";
-import os from "node:os";
+import { useChinese } from "./hooks/scripts/lib/connection-summary.js";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -303,55 +303,18 @@ function answerLocally(message, reason = null, baseline = configSignature()) {
   return null;
 }
 
-function codexHooksStatus() {
-  if (AGENT_NAME !== "codex") return "ok";
-  const home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
-  let text;
+// Generic MCP client names do not distinguish desktop from the terminal.
+let clientInfo;
+async function hookReview(config, meta) {
+  if (AGENT_NAME !== "codex") return {};
   try {
-    text = fs.readFileSync(path.join(home, "config.toml"), "utf8");
+    const { codexSurface, readHookStatus, hookGuidance } = await import("./hook-status.js");
+    const surface = codexSurface(clientInfo, process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE);
+    const hooks = await readHookStatus(codexMetaWorkspace(meta));
+    return { hooks, hookSurface: surface, hookGuide: hookGuidance(hooks, surface, useChinese(config)) };
   } catch {
-    return "untrusted";
-  }
-  let section = "";
-  let inEverosState = false;
-  let hooksDisabled = false;
-  const trustedSections = new Set();
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    if (line.startsWith("[")) {
-      const m = /^\[+([^\]]+)\]+/.exec(line);
-      section = m ? m[1].trim() : "";
-      inEverosState = /^hooks\.state\..*everos/i.test(section);
-      continue;
-    }
-    if (/^features$/i.test(section) && /^(?:hooks|codex_hooks)\s*=\s*false\b/i.test(line)) {
-      hooksDisabled = true;
-    }
-    if (inEverosState && /^trusted_hash\s*=\s*(?:"[^"]+"|'[^']+')/.test(line)) {
-      trustedSections.add(section);
-      continue;
-    }
-    if (
-      /^hooks\.state$/i.test(section) &&
-      /everos/i.test(line) &&
-      /trusted_hash\s*=\s*(?:"[^"]+"|'[^']+')/.test(line)
-    ) {
-      trustedSections.add(line.split("=", 1)[0].trim());
-    }
-  }
-  if (hooksDisabled) return "disabled";
-  return trustedSections.size >= 6 ? "maybe_trusted" : "untrusted";
-}
-
-function codexActivation() {
-  switch (codexHooksStatus()) {
-    case "disabled":
-      return "Codex hooks are disabled. Enable hooks in Codex to use automatic memory where your settings allow it.";
-    case "untrusted":
-      return "To let Codex recall and save your work, run /hooks, trust EverOS, then start a new conversation.";
-    default:
-      return "Start a new Codex session to use EverOS where your memory settings allow it.";
+    // A missing component during an update must not turn a completed join into a failure.
+    return { hooks: "not_verified", hookSurface: "unknown" };
   }
 }
 
@@ -362,7 +325,6 @@ async function handleJoinTool(args, meta, id) {
   // The model has no choice or force argument. Only the host can approve.
   const result = await redeemInvite({
     switchPrompt: prompt => prompts.ask(id, prompt),
-    activation: AGENT_NAME === "codex" ? codexActivation() : undefined,
     rawCode: args?.code ?? "",
     review: true,
     name: args?.name ?? null,
@@ -371,8 +333,9 @@ async function handleJoinTool(args, meta, id) {
     config,
     cwd: resolveJoinCwd(args, meta),
   });
-  if (AGENT_NAME === "codex" && result.reviewUrl) {
-    result.message += "\n" + codexActivation();
+  if (AGENT_NAME === "codex" && result.ok && result.data?.status === "joined") {
+    const { hookGuide } = await hookReview(config, meta);
+    if (hookGuide) result.message += "\n" + hookGuide;
   }
   if (AGENT_NAME === "claude-code" && result.reviewUrl) {
     const { openReview } = await import("./hooks/scripts/lib/web-login.js");
@@ -471,6 +434,7 @@ input.on("line", async (line) => {
   if (!line.trim()) return;
   const message = messageOf(line);
   if (prompts.receive(message)) return;
+  if (message?.method === "initialize" && !initialized) clientInfo = message.params?.clientInfo;
   if (message?.method === "notifications/initialized") {
     initialized = true;
   }
@@ -529,7 +493,7 @@ input.on("line", async (line) => {
     const args = message.params.arguments ?? {};
     const result = await runWorkspaceTool(message.params.name, args, {
       config: cfg, cwd: resolveJoinCwd(args, message.params._meta),
-      hooks: AGENT_NAME === "codex" ? codexHooksStatus() : undefined,
+      readHooks: () => hookReview(cfg, message.params._meta),
     });
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id,
       result: { content: [{ type: "text", text: result.text }], isError: !result.ok } }) + "\n");

@@ -17,7 +17,7 @@ export function displayName(row, key) {
 }
 
 export function connectionSummary(me, scope, {
-  key, zh = false, reused = false, joinedProject, sessionProject, hooks,
+  key, zh = false, reused = false, joinedProject, sessionProject, hookGuide,
 } = {}) {
   const say = (en, cn) => zh ? cn : en;
   if (!sameIdentity({}, me)) return say("EverOS: identity unverified. Check your connection.", "暂时无法核实身份，请检查 EverOS 连接。");
@@ -34,9 +34,6 @@ export function connectionSummary(me, scope, {
     parts.push(joined
       ? say(`You have access to ${projectName(joined) || "the invited project"}.`, `你已能访问${projectName(joined) || "受邀项目"}。`)
       : say("Project access has not been verified yet.", "尚未核实受邀项目的访问权限。"));
-  }
-  if (hooks === "disabled" || hooks === "untrusted") {
-    parts.push(say("Automatic memory is off in Codex. Review EverOS in /hooks.", "Codex 的自动记忆尚未启用。请在 /hooks 查看 EverOS。"));
   }
   if (!scope || !Array.isArray(me.projects)) {
     parts.push(say("Automatic memory is paused until the settings can be checked.", "暂时无法核实设置，自动记忆已暂停。"));
@@ -66,6 +63,7 @@ export function connectionSummary(me, scope, {
       ? say("Personal memory outside projects is allowed.", "已允许项目外个人记忆。")
       : say("Personal memory outside projects is off.", "项目外的对话不会自动记录。"));
   }
+  if (hookGuide) parts.push(hookGuide);
   return parts.join(zh ? "" : " ");
 }
 

@@ -250,9 +250,34 @@ pending, say who needs to act. If the user has connected but automatic
 memory is off, say what still needs their attention. Never infer that a
 new conversation was saved just because sign-in succeeded.
 
-In Codex, let the user review EverOS hooks in `/hooks`. An enabled hook can
-send prompts, completed turns and tool activity within the approved scope.
-Use a harmless new turn to check capture. Never import history during setup.
+### Codex automatic memory
+
+Report verified access first. Omit API details unless troubleshooting.
+Automatic memory is optional. Hooks can send prompts, completed turns and
+tool activity within the approved scope. Let the person decide whether to
+trust them. Never grant trust or edit settings for them.
+
+- For pending or changed hooks, show the appropriate review path below.
+  After approval, start a new conversation in the linked project folder.
+- For disabled hooks, point to the enablement setting. Review alone
+  cannot enable disabled hooks.
+- If the check is unavailable, say readiness could not be verified. Offer
+  the same paths for inspection without claiming a review is required.
+- For trusted hooks, skip review instructions. Trust alone cannot prove
+  that this conversation was saved.
+
+Use the person's stated interface or an explicit client hint from
+`everos_status`. A generic Codex name, shell access or an installed CLI
+cannot distinguish the interfaces. If uncertain, show both options in
+this order. The user only needs the one they use.
+
+- **Codex desktop** — Open **Settings → Hooks → EverOS 2.0 Memory**.
+  The composer may also offer **Review hooks**. Do not suggest a slash command.
+- **Codex CLI** — Enter `/hooks` and select **EverOS**.
+
+Follow [Codex hook review](https://developers.openai.com/codex/hooks/#plugin-bundled-hooks)
+after updates as well. Use a harmless new turn to check capture only if
+requested. Never import history during setup.
 Never include credentials, pairing links or invitation messages in memory,
 reports, shared logs, source files or search queries.
 
