@@ -48,11 +48,16 @@ runHook("Stop", async (input, ctx) => {
     return undefined;
   }
   if (sessionId && transcriptPath) updateState(config.dataDir, sessionId, { transcriptPath });
-  if (!isConnected(config)) return undefined;
   if (sessionId && !initDetail.state.upload) {
+    const turn = input.prompt_id ?? input.turn_id;
+    if (initDetail.state.requestedRead) {
+      mutateState(config.dataDir, sessionId, cur => !turn || turn === cur.requestedRead
+        ? { ...cur, requestedRead: undefined } : null);
+    }
     debug("upload is off for this session; the turn is not sent");
     return undefined;
   }
+  if (!isConnected(config)) return undefined;
   if (!sessionId || !transcriptPath) {
     debug(`missing stdin fields: session_id=${sessionId} transcript_path=${transcriptPath}`);
     return undefined;

@@ -195,6 +195,13 @@ function atomicWrite(file, state) {
   }
 }
 
+// A live MCP bridge may have listed only personal tools before approval.
+// Signal it to ask the engine again. This file never grants access.
+export const toolRefreshFile = (dataDir) => path.join(dataDir, ".tools-changed");
+export function requestToolRefresh(dataDir) {
+  atomicWrite(toolRefreshFile(dataDir), Date.now());
+}
+
 /**
  * Locked read-modify-write for a session state file. Never writes locklessly on
  * timeout, and refuses to clobber an unreadable/corrupt file unless the caller
@@ -252,19 +259,29 @@ export function ensureConnectionScope(dataDir, hostSessionId, config) {
 }
 
 /** Record which privacy generation and connection authorized (or denied) `turnId` at UserPromptSubmit. */
-export function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
+export function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false, protect = false, allowRead = false }) {
   // Some hosts omit the turn id. A denied turn still creates a gap in
   // the transcript, but never invent an id that a later turn could reuse.
-  if (!turnId) {
-    if (!denied) return { ok: true, written: false };
-    return mutateState(dataDir, hostSessionId, s => s.hadOffGap ? null : { ...s, hadOffGap: true });
-  }
+  if (!turnId && !denied) return { ok: true, written: false };
   return mutateState(dataDir, hostSessionId, (cur) => {
-    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen ||
+        cur.turnAuth?.[turnId]?.denied || (connKey && cur.connKey && cur.connKey !== connKey))) return null;
+    const gap = denied ? {
+      hadOffGap: true,
+      requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : undefined,
+      ...(protect ? { protectHistory: true, privacyFloor: undefined } : {}),
+    } : {};
+    // Some hosts send Stop without an id. Never reuse the previous
+    // prompt as fallback text after a private setup or denied turn.
+    if (denied && protect && cur.prompts?._lastPrompt) {
+      gap.prompts = { ...cur.prompts };
+      for (const key of ["_lastPrompt", "_lastRecalledSig", "_lastGenerationId", "_lastTurnTs"]) delete gap.prompts[key];
+    }
+    if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...(cur.turnAuth ?? {}),
       [turnId]: {
-        privacyGen,
+        privacyGen: privacyGen ?? cur.privacyGen ?? 0,
         ...(connKey ? { connKey } : {}),
         ...(denied ? { denied: true } : {}),
       },
@@ -273,7 +290,7 @@ export function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, con
     for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS))) delete auth[stale];
     // A summary made after access returns can include a denied turn.
     // Use the same redaction as an explicit off/on gap.
-    return { ...cur, turnAuth: auth, ...(denied ? { hadOffGap: true } : {}) };
+    return { ...cur, turnAuth: auth, ...gap };
   });
 }
 
@@ -305,6 +322,7 @@ export function claimWarning(dataDir, hostSessionId) {
 export function rememberPrompt(dataDir, hostSessionId, turnId, prompt) {
   if (!turnId || typeof prompt !== "string" || prompt.trim() === "") return;
   mutateState(dataDir, hostSessionId, (cur) => {
+    if (!cur.upload) return null;
     const prompts = { ...cur.prompts, [turnId]: prompt.slice(0, PROMPT_KEY_MAX_CHARS) };
     const keys = Object.keys(prompts);
     for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS))) delete prompts[stale];

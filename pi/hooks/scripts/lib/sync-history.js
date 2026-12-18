@@ -52,7 +52,7 @@ export function forCurrentConnection(rows, state, key) {
   if (state.connKey && state.connKey !== key) return [];
   const mixed = Object.keys(state.savedConnections ?? {}).length ||
     Object.values(auth).some(turn => turn.connKey && turn.connKey !== key);
-  if (!mixed) return rows;
+  if (!mixed && !state.protectHistory) return rows;
   let start = rows.length;
   while (start > 0) {
     const row = rows[start - 1];
@@ -226,7 +226,7 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
         }
         const next = { ...cur };
         if (!selected) {
-          delete next.hadOffGap;
+          if (!next.protectHistory) delete next.hadOffGap;
           delete next.pendingCompactions;
         }
         // Only clear syncIntent once every planned compaction still present

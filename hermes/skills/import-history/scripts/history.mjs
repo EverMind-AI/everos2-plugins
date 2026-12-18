@@ -587,6 +587,8 @@ var CONNECTION_SCOPED_KEYS = [
   "boundProject",
   "initialProject",
   "personalCheck",
+  "awaitingProject",
+  "recordingAnchors",
   "autoConfirmed",
   "autoPaused",
   "destination",
@@ -701,6 +703,8 @@ function parseConnectionFields(raw) {
     ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
     ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
     ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
+    ...destination2 === "auto" && raw?.awaitingProject === true ? { awaitingProject: true } : {},
+    ...destination2 === "auto" && raw?.recordingAnchors ? { recordingAnchors: raw.recordingAnchors } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -743,6 +747,8 @@ function parseSavedConnections(raw) {
 function validInitialProject(state) {
   if (!isPlainObject(state)) return false;
   if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("recordingAnchors" in state && !(Array.isArray(state.recordingAnchors) && state.recordingAnchors.length >= 1 && state.recordingAnchors.length <= 2 && state.recordingAnchors.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)))) return false;
+  if ("awaitingProject" in state && (state.awaitingProject !== true || state.initialProject !== null || !state.recordingAnchors)) return false;
   if ("personalCheck" in state) {
     const check = state.personalCheck;
     return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
@@ -753,6 +759,9 @@ function isValidDiskState(raw) {
   if (!validInitialProject(raw)) return false;
   if (isPlainObject(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
+  if ("paused" in raw && (raw.paused !== true || raw.upload !== false)) return false;
+  if ("requestedRead" in raw && (!raw.paused || typeof raw.requestedRead !== "string" || !raw.requestedRead)) return false;
+  if ("protectHistory" in raw && typeof raw.protectHistory !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
   if ("compactionGen" in raw && (!Number.isInteger(raw.compactionGen) || raw.compactionGen < 0)) return false;
@@ -771,6 +780,8 @@ function parseState(raw) {
     recalls: connFields.recalls,
     prompts: isPlainObject(raw?.prompts) ? raw.prompts : {},
     upload: raw?.upload !== false,
+    ...raw?.upload === false && raw.paused === true ? { paused: true, ...raw.requestedRead ? { requestedRead: raw.requestedRead } : {} } : {},
+    ...raw?.protectHistory === true ? { protectHistory: true } : {},
     ...typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
     ...Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {},
     ...raw?.hadOffGap === true ? { hadOffGap: true } : {},
@@ -804,6 +815,8 @@ function applyConnectionScope(cur, nextKey) {
     warned: cur.warned,
     prompts: cur.prompts,
     upload: cur.upload,
+    ...cur.paused ? { paused: true } : {},
+    ...cur.protectHistory ? { protectHistory: true } : {},
     ...cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {},
     ...cur.privacyGen ? { privacyGen: cur.privacyGen } : {},
     ...cur.hadOffGap ? { hadOffGap: true } : {},
@@ -1084,6 +1097,10 @@ function atomicWrite(file, state) {
     return false;
   }
 }
+var toolRefreshFile = (dataDir) => path.join(dataDir, ".tools-changed");
+function requestToolRefresh(dataDir) {
+  atomicWrite(toolRefreshFile(dataDir), Date.now());
+}
 function mutateState(dataDir, hostSessionId, mutator, options = {}) {
   const timeoutMs = options.timeoutMs ?? STATE_LOCK_TIMEOUT_MS;
   const allowCorruptReset = options.allowCorruptReset === true;
@@ -1116,24 +1133,27 @@ function mutateState(dataDir, hostSessionId, mutator, options = {}) {
     releaseLock(lockPath);
   }
 }
-function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
-  if (!turnId) {
-    if (!denied) return { ok: true, written: false };
-    return mutateState(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
-  }
+function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false, protect = false, allowRead = false }) {
+  if (!turnId && !denied) return { ok: true, written: false };
   return mutateState(dataDir, hostSessionId, (cur) => {
-    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen || cur.turnAuth?.[turnId]?.denied || connKey && cur.connKey && cur.connKey !== connKey)) return null;
+    const gap = denied ? {
+      hadOffGap: true,
+      requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
+      ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
+    } : {};
+    if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
       [turnId]: {
-        privacyGen,
+        privacyGen: privacyGen ?? cur.privacyGen ?? 0,
         ...connKey ? { connKey } : {},
         ...denied ? { denied: true } : {}
       }
     };
     const keys = Object.keys(auth);
     for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS))) delete auth[stale];
-    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+    return { ...cur, turnAuth: auth, ...gap };
   });
 }
 
@@ -1154,6 +1174,22 @@ function stripInjectedMemory(text) {
 }
 
 // clients/plugins/claude-code/hooks/scripts/lib/command-input.js
+var SESSION_CONTROLS = AGENT_NAME === "codex" || AGENT_NAME === "claude-code";
+function recordingCommand(raw) {
+  if (!SESSION_CONTROLS || raw.length > 160 || /[\r\n]/.test(raw)) return null;
+  const text = raw.replace(/[.!\u3002\uff01]+$/, "").trim().toLowerCase();
+  const command = /^(?:[/$]everos:|\/?everos +)(pause|resume)$/.exec(text);
+  if (command) return command[1];
+  const en = /^(?:please +)?(pause|stop|disable|don't|do not|resume|restart|enable) +(?:everos +)?(?:recording|record|saving|save|memory)(?: +(?:for +)?this +(chat|conversation|session))?$/.exec(text);
+  if (en) return /^(resume|restart|enable)$/.test(en[1]) ? "resume" : "pause";
+  const zh = text.replace(/ +/g, "").replace(/^(?:\u8bf7)?(?:\u5e2e\u6211)?/, "");
+  const direct = /^(?:everos)?(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u7684)?(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?)?(\u4e0d\u8981|\u522b|\u4e0d|\u6682\u505c|\u505c\u6b62|\u5173\u95ed|\u5173\u6389|\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?\u7684?)?(?:everos)?(?:\u81ea\u52a8)?(?:\u8bb0\u5f55|\u4fdd\u5b58\u8bb0\u5fc6|\u8bb0\u5fc6|\u4e0a\u4f20)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929))?$/.exec(zh);
+  if (direct) return /^(\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)$/.test(direct[1]) ? "resume" : "pause";
+  return null;
+}
+function setupRequest(prompt) {
+  return SESSION_CONTROLS && typeof prompt === "string" && (/\b(?:install|connect|join|set up|configure|sign in to)\b.{0,64}\beveros\b/i.test(prompt) || /(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u8fde\u4e0a|\u52a0\u5165|\u914d\u7f6e|\u767b\u5f55).{0,30}everos|everos.{0,30}(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u9080\u8bf7|\u767b\u5f55)/i.test(prompt));
+}
 var COMMAND = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 var IDE_TAG = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
@@ -1181,6 +1217,8 @@ function literalInput(prompt) {
 }
 function parseCommand(prompt) {
   const raw = literalInput(prompt);
+  const recording = recordingCommand(raw);
+  if (recording) return { name: recording };
   const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
   if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
@@ -1624,11 +1662,11 @@ function toEverosMessagesIndexed(entries, entryIndices, { userId, agentId, known
       anonTurnStart = row.entryIndex;
       onUserStart?.(row.entryIndex);
     }
-    if (hasMemoryCleanupCall(message)) {
+    if (hasMemoryCleanupCall(message) || isSetupMessage(message) || message.role === "user" && setupRequest(message.content)) {
       onCleanupCall?.(anonTurnStart, row.entryIndex);
       bucketDirty = true;
+      continue;
     }
-    if (isSetupMessage(message)) continue;
     if (message.role === "assistant") for (const call of message.tool_calls ?? []) known.add(call.id);
     if (message.role === "tool" && !known.has(message.tool_call_id)) continue;
     const outRow = {
@@ -2101,6 +2139,8 @@ var CONNECTION_SCOPED_KEYS2 = [
   "boundProject",
   "initialProject",
   "personalCheck",
+  "awaitingProject",
+  "recordingAnchors",
   "autoConfirmed",
   "autoPaused",
   "destination",
@@ -2215,6 +2255,8 @@ function parseConnectionFields2(raw) {
     ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
     ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
     ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
+    ...destination2 === "auto" && raw?.awaitingProject === true ? { awaitingProject: true } : {},
+    ...destination2 === "auto" && raw?.recordingAnchors ? { recordingAnchors: raw.recordingAnchors } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -2257,6 +2299,8 @@ function parseSavedConnections2(raw) {
 function validInitialProject2(state) {
   if (!isPlainObject2(state)) return false;
   if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("recordingAnchors" in state && !(Array.isArray(state.recordingAnchors) && state.recordingAnchors.length >= 1 && state.recordingAnchors.length <= 2 && state.recordingAnchors.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)))) return false;
+  if ("awaitingProject" in state && (state.awaitingProject !== true || state.initialProject !== null || !state.recordingAnchors)) return false;
   if ("personalCheck" in state) {
     const check = state.personalCheck;
     return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
@@ -2267,6 +2311,9 @@ function isValidDiskState2(raw) {
   if (!validInitialProject2(raw)) return false;
   if (isPlainObject2(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject2)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
+  if ("paused" in raw && (raw.paused !== true || raw.upload !== false)) return false;
+  if ("requestedRead" in raw && (!raw.paused || typeof raw.requestedRead !== "string" || !raw.requestedRead)) return false;
+  if ("protectHistory" in raw && typeof raw.protectHistory !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
   if ("compactionGen" in raw && (!Number.isInteger(raw.compactionGen) || raw.compactionGen < 0)) return false;
@@ -2285,6 +2332,8 @@ function parseState2(raw) {
     recalls: connFields.recalls,
     prompts: isPlainObject2(raw?.prompts) ? raw.prompts : {},
     upload: raw?.upload !== false,
+    ...raw?.upload === false && raw.paused === true ? { paused: true, ...raw.requestedRead ? { requestedRead: raw.requestedRead } : {} } : {},
+    ...raw?.protectHistory === true ? { protectHistory: true } : {},
     ...typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
     ...Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {},
     ...raw?.hadOffGap === true ? { hadOffGap: true } : {},
@@ -2318,6 +2367,8 @@ function applyConnectionScope2(cur, nextKey) {
     warned: cur.warned,
     prompts: cur.prompts,
     upload: cur.upload,
+    ...cur.paused ? { paused: true } : {},
+    ...cur.protectHistory ? { protectHistory: true } : {},
     ...cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {},
     ...cur.privacyGen ? { privacyGen: cur.privacyGen } : {},
     ...cur.hadOffGap ? { hadOffGap: true } : {},
@@ -2585,6 +2636,10 @@ function atomicWrite2(file, state) {
     return false;
   }
 }
+var toolRefreshFile2 = (dataDir) => path2.join(dataDir, ".tools-changed");
+function requestToolRefresh2(dataDir) {
+  atomicWrite2(toolRefreshFile2(dataDir), Date.now());
+}
 function mutateState2(dataDir, hostSessionId, mutator, options = {}) {
   const timeoutMs = options.timeoutMs ?? STATE_LOCK_TIMEOUT_MS2;
   const allowCorruptReset = options.allowCorruptReset === true;
@@ -2617,24 +2672,27 @@ function mutateState2(dataDir, hostSessionId, mutator, options = {}) {
     releaseLock2(lockPath);
   }
 }
-function recordTurnAuth2(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
-  if (!turnId) {
-    if (!denied) return { ok: true, written: false };
-    return mutateState2(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
-  }
+function recordTurnAuth2(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false, protect = false, allowRead = false }) {
+  if (!turnId && !denied) return { ok: true, written: false };
   return mutateState2(dataDir, hostSessionId, (cur) => {
-    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen || cur.turnAuth?.[turnId]?.denied || connKey && cur.connKey && cur.connKey !== connKey)) return null;
+    const gap = denied ? {
+      hadOffGap: true,
+      requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
+      ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
+    } : {};
+    if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
       [turnId]: {
-        privacyGen,
+        privacyGen: privacyGen ?? cur.privacyGen ?? 0,
         ...connKey ? { connKey } : {},
         ...denied ? { denied: true } : {}
       }
     };
     const keys = Object.keys(auth);
     for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS2))) delete auth[stale];
-    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+    return { ...cur, turnAuth: auth, ...gap };
   });
 }
 
@@ -2655,6 +2713,22 @@ function stripInjectedMemory2(text) {
 }
 
 // clients/plugins/codex/hooks/scripts/lib/command-input.js
+var SESSION_CONTROLS2 = AGENT_NAME2 === "codex" || AGENT_NAME2 === "claude-code";
+function recordingCommand2(raw) {
+  if (!SESSION_CONTROLS2 || raw.length > 160 || /[\r\n]/.test(raw)) return null;
+  const text = raw.replace(/[.!\u3002\uff01]+$/, "").trim().toLowerCase();
+  const command = /^(?:[/$]everos:|\/?everos +)(pause|resume)$/.exec(text);
+  if (command) return command[1];
+  const en = /^(?:please +)?(pause|stop|disable|don't|do not|resume|restart|enable) +(?:everos +)?(?:recording|record|saving|save|memory)(?: +(?:for +)?this +(chat|conversation|session))?$/.exec(text);
+  if (en) return /^(resume|restart|enable)$/.test(en[1]) ? "resume" : "pause";
+  const zh = text.replace(/ +/g, "").replace(/^(?:\u8bf7)?(?:\u5e2e\u6211)?/, "");
+  const direct = /^(?:everos)?(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u7684)?(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?)?(\u4e0d\u8981|\u522b|\u4e0d|\u6682\u505c|\u505c\u6b62|\u5173\u95ed|\u5173\u6389|\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?\u7684?)?(?:everos)?(?:\u81ea\u52a8)?(?:\u8bb0\u5f55|\u4fdd\u5b58\u8bb0\u5fc6|\u8bb0\u5fc6|\u4e0a\u4f20)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929))?$/.exec(zh);
+  if (direct) return /^(\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)$/.test(direct[1]) ? "resume" : "pause";
+  return null;
+}
+function setupRequest2(prompt) {
+  return SESSION_CONTROLS2 && typeof prompt === "string" && (/\b(?:install|connect|join|set up|configure|sign in to)\b.{0,64}\beveros\b/i.test(prompt) || /(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u8fde\u4e0a|\u52a0\u5165|\u914d\u7f6e|\u767b\u5f55).{0,30}everos|everos.{0,30}(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u9080\u8bf7|\u767b\u5f55)/i.test(prompt));
+}
 var COMMAND2 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK2 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 var IDE_TAG2 = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
@@ -2682,6 +2756,8 @@ function literalInput2(prompt) {
 }
 function parseCommand2(prompt) {
   const raw = literalInput2(prompt);
+  const recording = recordingCommand2(raw);
+  if (recording) return { name: recording };
   const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
   if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
@@ -3180,11 +3256,11 @@ function toEverosMessagesIndexed2(entries, entryIndices, { userId, agentId, user
       anonTurnStart = row.entryIndex;
       onUserStart?.(row.entryIndex);
     }
-    if (hasMemoryCleanupCall2(message)) {
+    if (hasMemoryCleanupCall2(message) || isSetupMessage2(message) || message.role === "user" && setupRequest2(message.content)) {
       onCleanupCall?.(anonTurnStart, row.entryIndex);
       bucketDirty = true;
+      continue;
     }
-    if (isSetupMessage2(message)) continue;
     if (message.role === "assistant") for (const call of message.tool_calls ?? []) known.add(call.id);
     if (message.role === "tool" && !known.has(message.tool_call_id)) continue;
     const outRow = {
@@ -3502,7 +3578,40 @@ __export(transcript_exports3, {
   turnToTaggedMessages: () => turnToTaggedMessages4
 });
 
+// clients/plugins/antigravity/hooks/scripts/lib/constants.js
+var AGENT_NAME3 = "antigravity";
+var COMMAND_PREFIX3 = "/everos-";
+var AGENT_MEMORY_TYPES3 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
+var AGENT_LEAF_TYPES3 = ["state", "experience", "constraint"];
+var CONSOLIDATE_IDLE_MS3 = 4 * 60 * 60 * 1e3;
+var CONSOLIDATE_CHECK_INTERVAL_MS3 = 5 * 60 * 1e3;
+var CONSOLIDATE_FAIL_COOLDOWN_MS3 = 15 * 60 * 1e3;
+var ADD_MAX_MESSAGES3 = 500;
+var TOOL_RESULT_MAX_CHARS3 = 2e4;
+var MESSAGE_ID_MAX_LEN3 = 128;
+var ARTIFACT_MAX_BYTES3 = 10 * 1024 * 1024;
+var STATE_LOCK_TIMEOUT_MS3 = 150;
+var STATE_COMMAND_LOCK_TIMEOUT_MS3 = 500;
+var STATE_MAX_PROMPTS3 = 20;
+var STATE_MAX_COMMITTED_IDS3 = 8;
+var STATE_MAX_ALLOWED_TURNS3 = 200;
+var STATE_MAX_COMPACTIONS3 = 100;
+var STATE_MAX_LEDGER_IDS3 = 500;
+
 // clients/plugins/antigravity/hooks/scripts/lib/command-input.js
+var SESSION_CONTROLS3 = AGENT_NAME3 === "codex" || AGENT_NAME3 === "claude-code";
+function recordingCommand3(raw) {
+  if (!SESSION_CONTROLS3 || raw.length > 160 || /[\r\n]/.test(raw)) return null;
+  const text = raw.replace(/[.!\u3002\uff01]+$/, "").trim().toLowerCase();
+  const command = /^(?:[/$]everos:|\/?everos +)(pause|resume)$/.exec(text);
+  if (command) return command[1];
+  const en = /^(?:please +)?(pause|stop|disable|don't|do not|resume|restart|enable) +(?:everos +)?(?:recording|record|saving|save|memory)(?: +(?:for +)?this +(chat|conversation|session))?$/.exec(text);
+  if (en) return /^(resume|restart|enable)$/.test(en[1]) ? "resume" : "pause";
+  const zh = text.replace(/ +/g, "").replace(/^(?:\u8bf7)?(?:\u5e2e\u6211)?/, "");
+  const direct = /^(?:everos)?(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u7684)?(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?)?(\u4e0d\u8981|\u522b|\u4e0d|\u6682\u505c|\u505c\u6b62|\u5173\u95ed|\u5173\u6389|\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?\u7684?)?(?:everos)?(?:\u81ea\u52a8)?(?:\u8bb0\u5f55|\u4fdd\u5b58\u8bb0\u5fc6|\u8bb0\u5fc6|\u4e0a\u4f20)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929))?$/.exec(zh);
+  if (direct) return /^(\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)$/.test(direct[1]) ? "resume" : "pause";
+  return null;
+}
 var COMMAND3 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK3 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 var IDE_TAG3 = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
@@ -3530,6 +3639,8 @@ function literalInput3(prompt) {
 }
 function parseCommand3(prompt) {
   const raw = literalInput3(prompt);
+  const recording = recordingCommand3(raw);
+  if (recording) return { name: recording };
   const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
   if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
@@ -3671,28 +3782,6 @@ function omitMemoryCleanupTurns(items, getMessage = (item) => item) {
 
 // clients/plugins/antigravity/hooks/scripts/lib/generic-turn.js
 import crypto from "node:crypto";
-
-// clients/plugins/antigravity/hooks/scripts/lib/constants.js
-var AGENT_NAME3 = "antigravity";
-var COMMAND_PREFIX3 = "/everos-";
-var AGENT_MEMORY_TYPES3 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
-var AGENT_LEAF_TYPES3 = ["state", "experience", "constraint"];
-var CONSOLIDATE_IDLE_MS3 = 4 * 60 * 60 * 1e3;
-var CONSOLIDATE_CHECK_INTERVAL_MS3 = 5 * 60 * 1e3;
-var CONSOLIDATE_FAIL_COOLDOWN_MS3 = 15 * 60 * 1e3;
-var ADD_MAX_MESSAGES3 = 500;
-var TOOL_RESULT_MAX_CHARS3 = 2e4;
-var MESSAGE_ID_MAX_LEN3 = 128;
-var ARTIFACT_MAX_BYTES3 = 10 * 1024 * 1024;
-var STATE_LOCK_TIMEOUT_MS3 = 150;
-var STATE_COMMAND_LOCK_TIMEOUT_MS3 = 500;
-var STATE_MAX_PROMPTS3 = 20;
-var STATE_MAX_COMMITTED_IDS3 = 8;
-var STATE_MAX_ALLOWED_TURNS3 = 200;
-var STATE_MAX_COMPACTIONS3 = 100;
-var STATE_MAX_LEDGER_IDS3 = 500;
-
-// clients/plugins/antigravity/hooks/scripts/lib/generic-turn.js
 var INJECTED_EVEROS_CONTEXT = /<everos_context\b[^>]*>[\s\S]*?<\/everos_context>/gi;
 var INJECTED_EVEROS_BLOCK = /(?:<everos_(?:memory|team_rules|live_work|project_overview)\b[^>]*>[\s\S]*?<\/everos_(?:memory|team_rules|live_work|project_overview)>|\[EverOS command result — tell the user verbatim[^\]]*\][\s\S]*?(?=\n\n|$))/gi;
 var INVITE_CODE_RE = /evr-inv-[a-z2-7]+/gi;
@@ -3935,6 +4024,8 @@ var CONNECTION_SCOPED_KEYS3 = [
   "boundProject",
   "initialProject",
   "personalCheck",
+  "awaitingProject",
+  "recordingAnchors",
   "autoConfirmed",
   "autoPaused",
   "destination",
@@ -4049,6 +4140,8 @@ function parseConnectionFields3(raw) {
     ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
     ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
     ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
+    ...destination2 === "auto" && raw?.awaitingProject === true ? { awaitingProject: true } : {},
+    ...destination2 === "auto" && raw?.recordingAnchors ? { recordingAnchors: raw.recordingAnchors } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -4091,6 +4184,8 @@ function parseSavedConnections3(raw) {
 function validInitialProject3(state) {
   if (!isPlainObject3(state)) return false;
   if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("recordingAnchors" in state && !(Array.isArray(state.recordingAnchors) && state.recordingAnchors.length >= 1 && state.recordingAnchors.length <= 2 && state.recordingAnchors.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)))) return false;
+  if ("awaitingProject" in state && (state.awaitingProject !== true || state.initialProject !== null || !state.recordingAnchors)) return false;
   if ("personalCheck" in state) {
     const check = state.personalCheck;
     return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
@@ -4101,6 +4196,9 @@ function isValidDiskState3(raw) {
   if (!validInitialProject3(raw)) return false;
   if (isPlainObject3(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject3)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
+  if ("paused" in raw && (raw.paused !== true || raw.upload !== false)) return false;
+  if ("requestedRead" in raw && (!raw.paused || typeof raw.requestedRead !== "string" || !raw.requestedRead)) return false;
+  if ("protectHistory" in raw && typeof raw.protectHistory !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
   if ("compactionGen" in raw && (!Number.isInteger(raw.compactionGen) || raw.compactionGen < 0)) return false;
@@ -4119,6 +4217,8 @@ function parseState3(raw) {
     recalls: connFields.recalls,
     prompts: isPlainObject3(raw?.prompts) ? raw.prompts : {},
     upload: raw?.upload !== false,
+    ...raw?.upload === false && raw.paused === true ? { paused: true, ...raw.requestedRead ? { requestedRead: raw.requestedRead } : {} } : {},
+    ...raw?.protectHistory === true ? { protectHistory: true } : {},
     ...typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
     ...Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {},
     ...raw?.hadOffGap === true ? { hadOffGap: true } : {},
@@ -4152,6 +4252,8 @@ function applyConnectionScope3(cur, nextKey) {
     warned: cur.warned,
     prompts: cur.prompts,
     upload: cur.upload,
+    ...cur.paused ? { paused: true } : {},
+    ...cur.protectHistory ? { protectHistory: true } : {},
     ...cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {},
     ...cur.privacyGen ? { privacyGen: cur.privacyGen } : {},
     ...cur.hadOffGap ? { hadOffGap: true } : {},
@@ -4312,6 +4414,10 @@ function atomicWrite3(file, state) {
     return false;
   }
 }
+var toolRefreshFile3 = (dataDir) => path3.join(dataDir, ".tools-changed");
+function requestToolRefresh3(dataDir) {
+  atomicWrite3(toolRefreshFile3(dataDir), Date.now());
+}
 function mutateState3(dataDir, hostSessionId, mutator, options = {}) {
   const timeoutMs = options.timeoutMs ?? STATE_LOCK_TIMEOUT_MS3;
   const allowCorruptReset = options.allowCorruptReset === true;
@@ -4344,24 +4450,27 @@ function mutateState3(dataDir, hostSessionId, mutator, options = {}) {
     releaseLock3(lockPath);
   }
 }
-function recordTurnAuth3(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
-  if (!turnId) {
-    if (!denied) return { ok: true, written: false };
-    return mutateState3(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
-  }
+function recordTurnAuth3(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false, protect = false, allowRead = false }) {
+  if (!turnId && !denied) return { ok: true, written: false };
   return mutateState3(dataDir, hostSessionId, (cur) => {
-    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen || cur.turnAuth?.[turnId]?.denied || connKey && cur.connKey && cur.connKey !== connKey)) return null;
+    const gap = denied ? {
+      hadOffGap: true,
+      requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
+      ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
+    } : {};
+    if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
       [turnId]: {
-        privacyGen,
+        privacyGen: privacyGen ?? cur.privacyGen ?? 0,
         ...connKey ? { connKey } : {},
         ...denied ? { denied: true } : {}
       }
     };
     const keys = Object.keys(auth);
     for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS3))) delete auth[stale];
-    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+    return { ...cur, turnAuth: auth, ...gap };
   });
 }
 
@@ -5121,7 +5230,40 @@ __export(transcript_exports4, {
 });
 import crypto3 from "node:crypto";
 
+// clients/plugins/pi/hooks/scripts/lib/constants.js
+var AGENT_NAME4 = "pi";
+var COMMAND_PREFIX4 = "/everos ";
+var AGENT_MEMORY_TYPES4 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
+var AGENT_LEAF_TYPES4 = ["state", "experience", "constraint"];
+var CONSOLIDATE_IDLE_MS4 = 4 * 60 * 60 * 1e3;
+var CONSOLIDATE_CHECK_INTERVAL_MS4 = 5 * 60 * 1e3;
+var CONSOLIDATE_FAIL_COOLDOWN_MS4 = 15 * 60 * 1e3;
+var ADD_MAX_MESSAGES4 = 500;
+var TOOL_RESULT_MAX_CHARS4 = 2e4;
+var MESSAGE_ID_MAX_LEN4 = 128;
+var ARTIFACT_MAX_BYTES4 = 10 * 1024 * 1024;
+var STATE_LOCK_TIMEOUT_MS4 = 150;
+var STATE_COMMAND_LOCK_TIMEOUT_MS4 = 500;
+var STATE_MAX_PROMPTS4 = 20;
+var STATE_MAX_COMMITTED_IDS4 = 8;
+var STATE_MAX_ALLOWED_TURNS4 = 200;
+var STATE_MAX_COMPACTIONS4 = 100;
+var STATE_MAX_LEDGER_IDS4 = 500;
+
 // clients/plugins/pi/hooks/scripts/lib/command-input.js
+var SESSION_CONTROLS4 = AGENT_NAME4 === "codex" || AGENT_NAME4 === "claude-code";
+function recordingCommand4(raw) {
+  if (!SESSION_CONTROLS4 || raw.length > 160 || /[\r\n]/.test(raw)) return null;
+  const text = raw.replace(/[.!\u3002\uff01]+$/, "").trim().toLowerCase();
+  const command = /^(?:[/$]everos:|\/?everos +)(pause|resume)$/.exec(text);
+  if (command) return command[1];
+  const en = /^(?:please +)?(pause|stop|disable|don't|do not|resume|restart|enable) +(?:everos +)?(?:recording|record|saving|save|memory)(?: +(?:for +)?this +(chat|conversation|session))?$/.exec(text);
+  if (en) return /^(resume|restart|enable)$/.test(en[1]) ? "resume" : "pause";
+  const zh = text.replace(/ +/g, "").replace(/^(?:\u8bf7)?(?:\u5e2e\u6211)?/, "");
+  const direct = /^(?:everos)?(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u7684)?(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?)?(\u4e0d\u8981|\u522b|\u4e0d|\u6682\u505c|\u505c\u6b62|\u5173\u95ed|\u5173\u6389|\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?\u7684?)?(?:everos)?(?:\u81ea\u52a8)?(?:\u8bb0\u5f55|\u4fdd\u5b58\u8bb0\u5fc6|\u8bb0\u5fc6|\u4e0a\u4f20)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929))?$/.exec(zh);
+  if (direct) return /^(\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)$/.test(direct[1]) ? "resume" : "pause";
+  return null;
+}
 var COMMAND4 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK4 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 var IDE_TAG4 = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
@@ -5149,6 +5291,8 @@ function literalInput4(prompt) {
 }
 function parseCommand4(prompt) {
   const raw = literalInput4(prompt);
+  const recording = recordingCommand4(raw);
+  if (recording) return { name: recording };
   const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
   if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
@@ -5176,26 +5320,6 @@ function parseCommand4(prompt) {
   const m = COMMAND4.exec(text);
   return m ? { name: (m[1] ?? m[2]).toLowerCase() } : null;
 }
-
-// clients/plugins/pi/hooks/scripts/lib/constants.js
-var AGENT_NAME4 = "pi";
-var COMMAND_PREFIX4 = "/everos ";
-var AGENT_MEMORY_TYPES4 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
-var AGENT_LEAF_TYPES4 = ["state", "experience", "constraint"];
-var CONSOLIDATE_IDLE_MS4 = 4 * 60 * 60 * 1e3;
-var CONSOLIDATE_CHECK_INTERVAL_MS4 = 5 * 60 * 1e3;
-var CONSOLIDATE_FAIL_COOLDOWN_MS4 = 15 * 60 * 1e3;
-var ADD_MAX_MESSAGES4 = 500;
-var TOOL_RESULT_MAX_CHARS4 = 2e4;
-var MESSAGE_ID_MAX_LEN4 = 128;
-var ARTIFACT_MAX_BYTES4 = 10 * 1024 * 1024;
-var STATE_LOCK_TIMEOUT_MS4 = 150;
-var STATE_COMMAND_LOCK_TIMEOUT_MS4 = 500;
-var STATE_MAX_PROMPTS4 = 20;
-var STATE_MAX_COMMITTED_IDS4 = 8;
-var STATE_MAX_ALLOWED_TURNS4 = 200;
-var STATE_MAX_COMPACTIONS4 = 100;
-var STATE_MAX_LEDGER_IDS4 = 500;
 
 // clients/plugins/pi/hooks/scripts/lib/state.js
 import fs8 from "node:fs";
@@ -5233,6 +5357,8 @@ var CONNECTION_SCOPED_KEYS4 = [
   "boundProject",
   "initialProject",
   "personalCheck",
+  "awaitingProject",
+  "recordingAnchors",
   "autoConfirmed",
   "autoPaused",
   "destination",
@@ -5347,6 +5473,8 @@ function parseConnectionFields4(raw) {
     ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
     ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
     ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
+    ...destination2 === "auto" && raw?.awaitingProject === true ? { awaitingProject: true } : {},
+    ...destination2 === "auto" && raw?.recordingAnchors ? { recordingAnchors: raw.recordingAnchors } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -5389,6 +5517,8 @@ function parseSavedConnections4(raw) {
 function validInitialProject4(state) {
   if (!isPlainObject4(state)) return false;
   if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("recordingAnchors" in state && !(Array.isArray(state.recordingAnchors) && state.recordingAnchors.length >= 1 && state.recordingAnchors.length <= 2 && state.recordingAnchors.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)))) return false;
+  if ("awaitingProject" in state && (state.awaitingProject !== true || state.initialProject !== null || !state.recordingAnchors)) return false;
   if ("personalCheck" in state) {
     const check = state.personalCheck;
     return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
@@ -5399,6 +5529,9 @@ function isValidDiskState4(raw) {
   if (!validInitialProject4(raw)) return false;
   if (isPlainObject4(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject4)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
+  if ("paused" in raw && (raw.paused !== true || raw.upload !== false)) return false;
+  if ("requestedRead" in raw && (!raw.paused || typeof raw.requestedRead !== "string" || !raw.requestedRead)) return false;
+  if ("protectHistory" in raw && typeof raw.protectHistory !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
   if ("compactionGen" in raw && (!Number.isInteger(raw.compactionGen) || raw.compactionGen < 0)) return false;
@@ -5417,6 +5550,8 @@ function parseState4(raw) {
     recalls: connFields.recalls,
     prompts: isPlainObject4(raw?.prompts) ? raw.prompts : {},
     upload: raw?.upload !== false,
+    ...raw?.upload === false && raw.paused === true ? { paused: true, ...raw.requestedRead ? { requestedRead: raw.requestedRead } : {} } : {},
+    ...raw?.protectHistory === true ? { protectHistory: true } : {},
     ...typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
     ...Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {},
     ...raw?.hadOffGap === true ? { hadOffGap: true } : {},
@@ -5450,6 +5585,8 @@ function applyConnectionScope4(cur, nextKey) {
     warned: cur.warned,
     prompts: cur.prompts,
     upload: cur.upload,
+    ...cur.paused ? { paused: true } : {},
+    ...cur.protectHistory ? { protectHistory: true } : {},
     ...cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {},
     ...cur.privacyGen ? { privacyGen: cur.privacyGen } : {},
     ...cur.hadOffGap ? { hadOffGap: true } : {},
@@ -5610,6 +5747,10 @@ function atomicWrite4(file, state) {
     return false;
   }
 }
+var toolRefreshFile4 = (dataDir) => path5.join(dataDir, ".tools-changed");
+function requestToolRefresh4(dataDir) {
+  atomicWrite4(toolRefreshFile4(dataDir), Date.now());
+}
 function mutateState4(dataDir, hostSessionId, mutator, options = {}) {
   const timeoutMs = options.timeoutMs ?? STATE_LOCK_TIMEOUT_MS4;
   const allowCorruptReset = options.allowCorruptReset === true;
@@ -5642,24 +5783,27 @@ function mutateState4(dataDir, hostSessionId, mutator, options = {}) {
     releaseLock4(lockPath);
   }
 }
-function recordTurnAuth4(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
-  if (!turnId) {
-    if (!denied) return { ok: true, written: false };
-    return mutateState4(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
-  }
+function recordTurnAuth4(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false, protect = false, allowRead = false }) {
+  if (!turnId && !denied) return { ok: true, written: false };
   return mutateState4(dataDir, hostSessionId, (cur) => {
-    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen || cur.turnAuth?.[turnId]?.denied || connKey && cur.connKey && cur.connKey !== connKey)) return null;
+    const gap = denied ? {
+      hadOffGap: true,
+      requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
+      ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
+    } : {};
+    if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
       [turnId]: {
-        privacyGen,
+        privacyGen: privacyGen ?? cur.privacyGen ?? 0,
         ...connKey ? { connKey } : {},
         ...denied ? { denied: true } : {}
       }
     };
     const keys = Object.keys(auth);
     for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS4))) delete auth[stale];
-    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+    return { ...cur, turnAuth: auth, ...gap };
   });
 }
 
@@ -6615,7 +6759,40 @@ __export(transcript_exports5, {
   turnToTaggedMessages: () => turnToTaggedMessages8
 });
 
+// clients/plugins/opencode/hooks/scripts/lib/constants.js
+var AGENT_NAME5 = "opencode";
+var COMMAND_PREFIX5 = "/everos:";
+var AGENT_MEMORY_TYPES5 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
+var AGENT_LEAF_TYPES5 = ["state", "experience", "constraint"];
+var CONSOLIDATE_IDLE_MS5 = 4 * 60 * 60 * 1e3;
+var CONSOLIDATE_CHECK_INTERVAL_MS5 = 5 * 60 * 1e3;
+var CONSOLIDATE_FAIL_COOLDOWN_MS5 = 15 * 60 * 1e3;
+var ADD_MAX_MESSAGES5 = 500;
+var TOOL_RESULT_MAX_CHARS5 = 2e4;
+var MESSAGE_ID_MAX_LEN5 = 128;
+var ARTIFACT_MAX_BYTES5 = 10 * 1024 * 1024;
+var STATE_LOCK_TIMEOUT_MS5 = 150;
+var STATE_COMMAND_LOCK_TIMEOUT_MS5 = 500;
+var STATE_MAX_PROMPTS5 = 20;
+var STATE_MAX_COMMITTED_IDS5 = 8;
+var STATE_MAX_ALLOWED_TURNS5 = 200;
+var STATE_MAX_COMPACTIONS5 = 100;
+var STATE_MAX_LEDGER_IDS5 = 500;
+
 // clients/plugins/opencode/hooks/scripts/lib/command-input.js
+var SESSION_CONTROLS5 = AGENT_NAME5 === "codex" || AGENT_NAME5 === "claude-code";
+function recordingCommand5(raw) {
+  if (!SESSION_CONTROLS5 || raw.length > 160 || /[\r\n]/.test(raw)) return null;
+  const text = raw.replace(/[.!\u3002\uff01]+$/, "").trim().toLowerCase();
+  const command = /^(?:[/$]everos:|\/?everos +)(pause|resume)$/.exec(text);
+  if (command) return command[1];
+  const en = /^(?:please +)?(pause|stop|disable|don't|do not|resume|restart|enable) +(?:everos +)?(?:recording|record|saving|save|memory)(?: +(?:for +)?this +(chat|conversation|session))?$/.exec(text);
+  if (en) return /^(resume|restart|enable)$/.test(en[1]) ? "resume" : "pause";
+  const zh = text.replace(/ +/g, "").replace(/^(?:\u8bf7)?(?:\u5e2e\u6211)?/, "");
+  const direct = /^(?:everos)?(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u7684)?(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?)?(\u4e0d\u8981|\u522b|\u4e0d|\u6682\u505c|\u505c\u6b62|\u5173\u95ed|\u5173\u6389|\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?\u7684?)?(?:everos)?(?:\u81ea\u52a8)?(?:\u8bb0\u5f55|\u4fdd\u5b58\u8bb0\u5fc6|\u8bb0\u5fc6|\u4e0a\u4f20)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929))?$/.exec(zh);
+  if (direct) return /^(\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)$/.test(direct[1]) ? "resume" : "pause";
+  return null;
+}
 var COMMAND5 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK5 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 var IDE_TAG5 = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
@@ -6643,6 +6820,8 @@ function literalInput5(prompt) {
 }
 function parseCommand5(prompt) {
   const raw = literalInput5(prompt);
+  const recording = recordingCommand5(raw);
+  if (recording) return { name: recording };
   const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
   if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
@@ -6670,26 +6849,6 @@ function parseCommand5(prompt) {
   const m = COMMAND5.exec(text);
   return m ? { name: (m[1] ?? m[2]).toLowerCase() } : null;
 }
-
-// clients/plugins/opencode/hooks/scripts/lib/constants.js
-var AGENT_NAME5 = "opencode";
-var COMMAND_PREFIX5 = "/everos:";
-var AGENT_MEMORY_TYPES5 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
-var AGENT_LEAF_TYPES5 = ["state", "experience", "constraint"];
-var CONSOLIDATE_IDLE_MS5 = 4 * 60 * 60 * 1e3;
-var CONSOLIDATE_CHECK_INTERVAL_MS5 = 5 * 60 * 1e3;
-var CONSOLIDATE_FAIL_COOLDOWN_MS5 = 15 * 60 * 1e3;
-var ADD_MAX_MESSAGES5 = 500;
-var TOOL_RESULT_MAX_CHARS5 = 2e4;
-var MESSAGE_ID_MAX_LEN5 = 128;
-var ARTIFACT_MAX_BYTES5 = 10 * 1024 * 1024;
-var STATE_LOCK_TIMEOUT_MS5 = 150;
-var STATE_COMMAND_LOCK_TIMEOUT_MS5 = 500;
-var STATE_MAX_PROMPTS5 = 20;
-var STATE_MAX_COMMITTED_IDS5 = 8;
-var STATE_MAX_ALLOWED_TURNS5 = 200;
-var STATE_MAX_COMPACTIONS5 = 100;
-var STATE_MAX_LEDGER_IDS5 = 500;
 
 // clients/plugins/opencode/hooks/scripts/lib/state.js
 import fs9 from "node:fs";
@@ -6727,6 +6886,8 @@ var CONNECTION_SCOPED_KEYS5 = [
   "boundProject",
   "initialProject",
   "personalCheck",
+  "awaitingProject",
+  "recordingAnchors",
   "autoConfirmed",
   "autoPaused",
   "destination",
@@ -6841,6 +7002,8 @@ function parseConnectionFields5(raw) {
     ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
     ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
     ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
+    ...destination2 === "auto" && raw?.awaitingProject === true ? { awaitingProject: true } : {},
+    ...destination2 === "auto" && raw?.recordingAnchors ? { recordingAnchors: raw.recordingAnchors } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -6883,6 +7046,8 @@ function parseSavedConnections5(raw) {
 function validInitialProject5(state) {
   if (!isPlainObject5(state)) return false;
   if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("recordingAnchors" in state && !(Array.isArray(state.recordingAnchors) && state.recordingAnchors.length >= 1 && state.recordingAnchors.length <= 2 && state.recordingAnchors.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)))) return false;
+  if ("awaitingProject" in state && (state.awaitingProject !== true || state.initialProject !== null || !state.recordingAnchors)) return false;
   if ("personalCheck" in state) {
     const check = state.personalCheck;
     return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
@@ -6893,6 +7058,9 @@ function isValidDiskState5(raw) {
   if (!validInitialProject5(raw)) return false;
   if (isPlainObject5(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject5)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
+  if ("paused" in raw && (raw.paused !== true || raw.upload !== false)) return false;
+  if ("requestedRead" in raw && (!raw.paused || typeof raw.requestedRead !== "string" || !raw.requestedRead)) return false;
+  if ("protectHistory" in raw && typeof raw.protectHistory !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
   if ("compactionGen" in raw && (!Number.isInteger(raw.compactionGen) || raw.compactionGen < 0)) return false;
@@ -6911,6 +7079,8 @@ function parseState5(raw) {
     recalls: connFields.recalls,
     prompts: isPlainObject5(raw?.prompts) ? raw.prompts : {},
     upload: raw?.upload !== false,
+    ...raw?.upload === false && raw.paused === true ? { paused: true, ...raw.requestedRead ? { requestedRead: raw.requestedRead } : {} } : {},
+    ...raw?.protectHistory === true ? { protectHistory: true } : {},
     ...typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
     ...Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {},
     ...raw?.hadOffGap === true ? { hadOffGap: true } : {},
@@ -6944,6 +7114,8 @@ function applyConnectionScope5(cur, nextKey) {
     warned: cur.warned,
     prompts: cur.prompts,
     upload: cur.upload,
+    ...cur.paused ? { paused: true } : {},
+    ...cur.protectHistory ? { protectHistory: true } : {},
     ...cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {},
     ...cur.privacyGen ? { privacyGen: cur.privacyGen } : {},
     ...cur.hadOffGap ? { hadOffGap: true } : {},
@@ -7104,6 +7276,10 @@ function atomicWrite5(file, state) {
     return false;
   }
 }
+var toolRefreshFile5 = (dataDir) => path6.join(dataDir, ".tools-changed");
+function requestToolRefresh5(dataDir) {
+  atomicWrite5(toolRefreshFile5(dataDir), Date.now());
+}
 function mutateState5(dataDir, hostSessionId, mutator, options = {}) {
   const timeoutMs = options.timeoutMs ?? STATE_LOCK_TIMEOUT_MS5;
   const allowCorruptReset = options.allowCorruptReset === true;
@@ -7136,24 +7312,27 @@ function mutateState5(dataDir, hostSessionId, mutator, options = {}) {
     releaseLock5(lockPath);
   }
 }
-function recordTurnAuth5(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
-  if (!turnId) {
-    if (!denied) return { ok: true, written: false };
-    return mutateState5(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
-  }
+function recordTurnAuth5(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false, protect = false, allowRead = false }) {
+  if (!turnId && !denied) return { ok: true, written: false };
   return mutateState5(dataDir, hostSessionId, (cur) => {
-    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen || cur.turnAuth?.[turnId]?.denied || connKey && cur.connKey && cur.connKey !== connKey)) return null;
+    const gap = denied ? {
+      hadOffGap: true,
+      requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
+      ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
+    } : {};
+    if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
       [turnId]: {
-        privacyGen,
+        privacyGen: privacyGen ?? cur.privacyGen ?? 0,
         ...connKey ? { connKey } : {},
         ...denied ? { denied: true } : {}
       }
     };
     const keys = Object.keys(auth);
     for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS5))) delete auth[stale];
-    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+    return { ...cur, turnAuth: auth, ...gap };
   });
 }
 
@@ -8066,7 +8245,40 @@ __export(transcript_exports6, {
   turnToTaggedMessages: () => turnToTaggedMessages10
 });
 
+// clients/plugins/dsh/hooks/scripts/lib/constants.js
+var AGENT_NAME6 = "dsh";
+var COMMAND_PREFIX6 = "/everos-";
+var AGENT_MEMORY_TYPES6 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
+var AGENT_LEAF_TYPES6 = ["state", "experience", "constraint"];
+var CONSOLIDATE_IDLE_MS6 = 4 * 60 * 60 * 1e3;
+var CONSOLIDATE_CHECK_INTERVAL_MS6 = 5 * 60 * 1e3;
+var CONSOLIDATE_FAIL_COOLDOWN_MS6 = 15 * 60 * 1e3;
+var ADD_MAX_MESSAGES6 = 500;
+var TOOL_RESULT_MAX_CHARS6 = 2e4;
+var MESSAGE_ID_MAX_LEN6 = 128;
+var ARTIFACT_MAX_BYTES6 = 10 * 1024 * 1024;
+var STATE_LOCK_TIMEOUT_MS6 = 150;
+var STATE_COMMAND_LOCK_TIMEOUT_MS6 = 500;
+var STATE_MAX_PROMPTS6 = 20;
+var STATE_MAX_COMMITTED_IDS6 = 8;
+var STATE_MAX_ALLOWED_TURNS6 = 200;
+var STATE_MAX_COMPACTIONS6 = 100;
+var STATE_MAX_LEDGER_IDS6 = 500;
+
 // clients/plugins/dsh/hooks/scripts/lib/command-input.js
+var SESSION_CONTROLS6 = AGENT_NAME6 === "codex" || AGENT_NAME6 === "claude-code";
+function recordingCommand6(raw) {
+  if (!SESSION_CONTROLS6 || raw.length > 160 || /[\r\n]/.test(raw)) return null;
+  const text = raw.replace(/[.!\u3002\uff01]+$/, "").trim().toLowerCase();
+  const command = /^(?:[/$]everos:|\/?everos +)(pause|resume)$/.exec(text);
+  if (command) return command[1];
+  const en = /^(?:please +)?(pause|stop|disable|don't|do not|resume|restart|enable) +(?:everos +)?(?:recording|record|saving|save|memory)(?: +(?:for +)?this +(chat|conversation|session))?$/.exec(text);
+  if (en) return /^(resume|restart|enable)$/.test(en[1]) ? "resume" : "pause";
+  const zh = text.replace(/ +/g, "").replace(/^(?:\u8bf7)?(?:\u5e2e\u6211)?/, "");
+  const direct = /^(?:everos)?(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u7684)?(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?)?(\u4e0d\u8981|\u522b|\u4e0d|\u6682\u505c|\u505c\u6b62|\u5173\u95ed|\u5173\u6389|\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?\u7684?)?(?:everos)?(?:\u81ea\u52a8)?(?:\u8bb0\u5f55|\u4fdd\u5b58\u8bb0\u5fc6|\u8bb0\u5fc6|\u4e0a\u4f20)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929))?$/.exec(zh);
+  if (direct) return /^(\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)$/.test(direct[1]) ? "resume" : "pause";
+  return null;
+}
 var COMMAND6 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK6 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 var IDE_TAG6 = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
@@ -8094,6 +8306,8 @@ function literalInput6(prompt) {
 }
 function parseCommand6(prompt) {
   const raw = literalInput6(prompt);
+  const recording = recordingCommand6(raw);
+  if (recording) return { name: recording };
   const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
   if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
@@ -8121,26 +8335,6 @@ function parseCommand6(prompt) {
   const m = COMMAND6.exec(text);
   return m ? { name: (m[1] ?? m[2]).toLowerCase() } : null;
 }
-
-// clients/plugins/dsh/hooks/scripts/lib/constants.js
-var AGENT_NAME6 = "dsh";
-var COMMAND_PREFIX6 = "/everos-";
-var AGENT_MEMORY_TYPES6 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
-var AGENT_LEAF_TYPES6 = ["state", "experience", "constraint"];
-var CONSOLIDATE_IDLE_MS6 = 4 * 60 * 60 * 1e3;
-var CONSOLIDATE_CHECK_INTERVAL_MS6 = 5 * 60 * 1e3;
-var CONSOLIDATE_FAIL_COOLDOWN_MS6 = 15 * 60 * 1e3;
-var ADD_MAX_MESSAGES6 = 500;
-var TOOL_RESULT_MAX_CHARS6 = 2e4;
-var MESSAGE_ID_MAX_LEN6 = 128;
-var ARTIFACT_MAX_BYTES6 = 10 * 1024 * 1024;
-var STATE_LOCK_TIMEOUT_MS6 = 150;
-var STATE_COMMAND_LOCK_TIMEOUT_MS6 = 500;
-var STATE_MAX_PROMPTS6 = 20;
-var STATE_MAX_COMMITTED_IDS6 = 8;
-var STATE_MAX_ALLOWED_TURNS6 = 200;
-var STATE_MAX_COMPACTIONS6 = 100;
-var STATE_MAX_LEDGER_IDS6 = 500;
 
 // clients/plugins/dsh/hooks/scripts/lib/state.js
 import fs10 from "node:fs";
@@ -8178,6 +8372,8 @@ var CONNECTION_SCOPED_KEYS6 = [
   "boundProject",
   "initialProject",
   "personalCheck",
+  "awaitingProject",
+  "recordingAnchors",
   "autoConfirmed",
   "autoPaused",
   "destination",
@@ -8292,6 +8488,8 @@ function parseConnectionFields6(raw) {
     ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
     ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
     ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
+    ...destination2 === "auto" && raw?.awaitingProject === true ? { awaitingProject: true } : {},
+    ...destination2 === "auto" && raw?.recordingAnchors ? { recordingAnchors: raw.recordingAnchors } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -8334,6 +8532,8 @@ function parseSavedConnections6(raw) {
 function validInitialProject6(state) {
   if (!isPlainObject6(state)) return false;
   if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("recordingAnchors" in state && !(Array.isArray(state.recordingAnchors) && state.recordingAnchors.length >= 1 && state.recordingAnchors.length <= 2 && state.recordingAnchors.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)))) return false;
+  if ("awaitingProject" in state && (state.awaitingProject !== true || state.initialProject !== null || !state.recordingAnchors)) return false;
   if ("personalCheck" in state) {
     const check = state.personalCheck;
     return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
@@ -8344,6 +8544,9 @@ function isValidDiskState6(raw) {
   if (!validInitialProject6(raw)) return false;
   if (isPlainObject6(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject6)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
+  if ("paused" in raw && (raw.paused !== true || raw.upload !== false)) return false;
+  if ("requestedRead" in raw && (!raw.paused || typeof raw.requestedRead !== "string" || !raw.requestedRead)) return false;
+  if ("protectHistory" in raw && typeof raw.protectHistory !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
   if ("compactionGen" in raw && (!Number.isInteger(raw.compactionGen) || raw.compactionGen < 0)) return false;
@@ -8362,6 +8565,8 @@ function parseState6(raw) {
     recalls: connFields.recalls,
     prompts: isPlainObject6(raw?.prompts) ? raw.prompts : {},
     upload: raw?.upload !== false,
+    ...raw?.upload === false && raw.paused === true ? { paused: true, ...raw.requestedRead ? { requestedRead: raw.requestedRead } : {} } : {},
+    ...raw?.protectHistory === true ? { protectHistory: true } : {},
     ...typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
     ...Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {},
     ...raw?.hadOffGap === true ? { hadOffGap: true } : {},
@@ -8395,6 +8600,8 @@ function applyConnectionScope6(cur, nextKey) {
     warned: cur.warned,
     prompts: cur.prompts,
     upload: cur.upload,
+    ...cur.paused ? { paused: true } : {},
+    ...cur.protectHistory ? { protectHistory: true } : {},
     ...cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {},
     ...cur.privacyGen ? { privacyGen: cur.privacyGen } : {},
     ...cur.hadOffGap ? { hadOffGap: true } : {},
@@ -8555,6 +8762,10 @@ function atomicWrite6(file, state) {
     return false;
   }
 }
+var toolRefreshFile6 = (dataDir) => path7.join(dataDir, ".tools-changed");
+function requestToolRefresh6(dataDir) {
+  atomicWrite6(toolRefreshFile6(dataDir), Date.now());
+}
 function mutateState6(dataDir, hostSessionId, mutator, options = {}) {
   const timeoutMs = options.timeoutMs ?? STATE_LOCK_TIMEOUT_MS6;
   const allowCorruptReset = options.allowCorruptReset === true;
@@ -8587,24 +8798,27 @@ function mutateState6(dataDir, hostSessionId, mutator, options = {}) {
     releaseLock6(lockPath);
   }
 }
-function recordTurnAuth6(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
-  if (!turnId) {
-    if (!denied) return { ok: true, written: false };
-    return mutateState6(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
-  }
+function recordTurnAuth6(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false, protect = false, allowRead = false }) {
+  if (!turnId && !denied) return { ok: true, written: false };
   return mutateState6(dataDir, hostSessionId, (cur) => {
-    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen || cur.turnAuth?.[turnId]?.denied || connKey && cur.connKey && cur.connKey !== connKey)) return null;
+    const gap = denied ? {
+      hadOffGap: true,
+      requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
+      ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
+    } : {};
+    if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
       [turnId]: {
-        privacyGen,
+        privacyGen: privacyGen ?? cur.privacyGen ?? 0,
         ...connKey ? { connKey } : {},
         ...denied ? { denied: true } : {}
       }
     };
     const keys = Object.keys(auth);
     for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS6))) delete auth[stale];
-    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+    return { ...cur, turnAuth: auth, ...gap };
   });
 }
 
@@ -9551,7 +9765,40 @@ __export(transcript_exports7, {
   turnToTaggedMessages: () => turnToTaggedMessages12
 });
 
+// clients/plugins/cursor/hooks/scripts/lib/constants.js
+var AGENT_NAME7 = "cursor";
+var COMMAND_PREFIX7 = "/everos:";
+var AGENT_MEMORY_TYPES7 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
+var AGENT_LEAF_TYPES7 = ["state", "experience", "constraint"];
+var CONSOLIDATE_IDLE_MS7 = 4 * 60 * 60 * 1e3;
+var CONSOLIDATE_CHECK_INTERVAL_MS7 = 5 * 60 * 1e3;
+var CONSOLIDATE_FAIL_COOLDOWN_MS7 = 15 * 60 * 1e3;
+var ADD_MAX_MESSAGES7 = 500;
+var TOOL_RESULT_MAX_CHARS7 = 2e4;
+var MESSAGE_ID_MAX_LEN7 = 128;
+var ARTIFACT_MAX_BYTES7 = 10 * 1024 * 1024;
+var STATE_LOCK_TIMEOUT_MS7 = 150;
+var STATE_COMMAND_LOCK_TIMEOUT_MS7 = 500;
+var STATE_MAX_PROMPTS7 = 20;
+var STATE_MAX_COMMITTED_IDS7 = 8;
+var STATE_MAX_ALLOWED_TURNS7 = 200;
+var STATE_MAX_COMPACTIONS7 = 100;
+var STATE_MAX_LEDGER_IDS7 = 500;
+
 // clients/plugins/cursor/hooks/scripts/lib/command-input.js
+var SESSION_CONTROLS7 = AGENT_NAME7 === "codex" || AGENT_NAME7 === "claude-code";
+function recordingCommand7(raw) {
+  if (!SESSION_CONTROLS7 || raw.length > 160 || /[\r\n]/.test(raw)) return null;
+  const text = raw.replace(/[.!\u3002\uff01]+$/, "").trim().toLowerCase();
+  const command = /^(?:[/$]everos:|\/?everos +)(pause|resume)$/.exec(text);
+  if (command) return command[1];
+  const en = /^(?:please +)?(pause|stop|disable|don't|do not|resume|restart|enable) +(?:everos +)?(?:recording|record|saving|save|memory)(?: +(?:for +)?this +(chat|conversation|session))?$/.exec(text);
+  if (en) return /^(resume|restart|enable)$/.test(en[1]) ? "resume" : "pause";
+  const zh = text.replace(/ +/g, "").replace(/^(?:\u8bf7)?(?:\u5e2e\u6211)?/, "");
+  const direct = /^(?:everos)?(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u7684)?(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?)?(\u4e0d\u8981|\u522b|\u4e0d|\u6682\u505c|\u505c\u6b62|\u5173\u95ed|\u5173\u6389|\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929)?\u7684?)?(?:everos)?(?:\u81ea\u52a8)?(?:\u8bb0\u5f55|\u4fdd\u5b58\u8bb0\u5fc6|\u8bb0\u5fc6|\u4e0a\u4f20)(?:(?:\u8fd9\u6b21|\u672c\u6b21|\u672c|\u5f53\u524d|\u8fd9\u4e2a|\u8fd9\u6bb5)(?:\u4f1a\u8bdd|\u5bf9\u8bdd|\u804a\u5929))?$/.exec(zh);
+  if (direct) return /^(\u6062\u590d|\u7ee7\u7eed|\u91cd\u65b0\u5f00\u542f)$/.test(direct[1]) ? "resume" : "pause";
+  return null;
+}
 var COMMAND7 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK7 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 var IDE_TAG7 = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
@@ -9579,6 +9826,8 @@ function literalInput7(prompt) {
 }
 function parseCommand7(prompt) {
   const raw = literalInput7(prompt);
+  const recording = recordingCommand7(raw);
+  if (recording) return { name: recording };
   const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
   if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
@@ -9720,28 +9969,6 @@ function omitMemoryCleanupTurns5(items, getMessage = (item) => item) {
 
 // clients/plugins/cursor/hooks/scripts/lib/generic-turn.js
 import crypto6 from "node:crypto";
-
-// clients/plugins/cursor/hooks/scripts/lib/constants.js
-var AGENT_NAME7 = "cursor";
-var COMMAND_PREFIX7 = "/everos:";
-var AGENT_MEMORY_TYPES7 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
-var AGENT_LEAF_TYPES7 = ["state", "experience", "constraint"];
-var CONSOLIDATE_IDLE_MS7 = 4 * 60 * 60 * 1e3;
-var CONSOLIDATE_CHECK_INTERVAL_MS7 = 5 * 60 * 1e3;
-var CONSOLIDATE_FAIL_COOLDOWN_MS7 = 15 * 60 * 1e3;
-var ADD_MAX_MESSAGES7 = 500;
-var TOOL_RESULT_MAX_CHARS7 = 2e4;
-var MESSAGE_ID_MAX_LEN7 = 128;
-var ARTIFACT_MAX_BYTES7 = 10 * 1024 * 1024;
-var STATE_LOCK_TIMEOUT_MS7 = 150;
-var STATE_COMMAND_LOCK_TIMEOUT_MS7 = 500;
-var STATE_MAX_PROMPTS7 = 20;
-var STATE_MAX_COMMITTED_IDS7 = 8;
-var STATE_MAX_ALLOWED_TURNS7 = 200;
-var STATE_MAX_COMPACTIONS7 = 100;
-var STATE_MAX_LEDGER_IDS7 = 500;
-
-// clients/plugins/cursor/hooks/scripts/lib/generic-turn.js
 var INJECTED_EVEROS_CONTEXT5 = /<everos_context\b[^>]*>[\s\S]*?<\/everos_context>/gi;
 var INJECTED_EVEROS_BLOCK5 = /(?:<everos_(?:memory|team_rules|live_work|project_overview)\b[^>]*>[\s\S]*?<\/everos_(?:memory|team_rules|live_work|project_overview)>|\[EverOS command result — tell the user verbatim[^\]]*\][\s\S]*?(?=\n\n|$))/gi;
 var INVITE_CODE_RE5 = /evr-inv-[a-z2-7]+/gi;
@@ -9983,6 +10210,8 @@ var CONNECTION_SCOPED_KEYS7 = [
   "boundProject",
   "initialProject",
   "personalCheck",
+  "awaitingProject",
+  "recordingAnchors",
   "autoConfirmed",
   "autoPaused",
   "destination",
@@ -10097,6 +10326,8 @@ function parseConnectionFields7(raw) {
     ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
     ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
     ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
+    ...destination2 === "auto" && raw?.awaitingProject === true ? { awaitingProject: true } : {},
+    ...destination2 === "auto" && raw?.recordingAnchors ? { recordingAnchors: raw.recordingAnchors } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -10139,6 +10370,8 @@ function parseSavedConnections7(raw) {
 function validInitialProject7(state) {
   if (!isPlainObject7(state)) return false;
   if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("recordingAnchors" in state && !(Array.isArray(state.recordingAnchors) && state.recordingAnchors.length >= 1 && state.recordingAnchors.length <= 2 && state.recordingAnchors.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)))) return false;
+  if ("awaitingProject" in state && (state.awaitingProject !== true || state.initialProject !== null || !state.recordingAnchors)) return false;
   if ("personalCheck" in state) {
     const check = state.personalCheck;
     return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
@@ -10149,6 +10382,9 @@ function isValidDiskState7(raw) {
   if (!validInitialProject7(raw)) return false;
   if (isPlainObject7(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject7)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
+  if ("paused" in raw && (raw.paused !== true || raw.upload !== false)) return false;
+  if ("requestedRead" in raw && (!raw.paused || typeof raw.requestedRead !== "string" || !raw.requestedRead)) return false;
+  if ("protectHistory" in raw && typeof raw.protectHistory !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
   if ("compactionGen" in raw && (!Number.isInteger(raw.compactionGen) || raw.compactionGen < 0)) return false;
@@ -10167,6 +10403,8 @@ function parseState7(raw) {
     recalls: connFields.recalls,
     prompts: isPlainObject7(raw?.prompts) ? raw.prompts : {},
     upload: raw?.upload !== false,
+    ...raw?.upload === false && raw.paused === true ? { paused: true, ...raw.requestedRead ? { requestedRead: raw.requestedRead } : {} } : {},
+    ...raw?.protectHistory === true ? { protectHistory: true } : {},
     ...typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
     ...Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {},
     ...raw?.hadOffGap === true ? { hadOffGap: true } : {},
@@ -10200,6 +10438,8 @@ function applyConnectionScope7(cur, nextKey) {
     warned: cur.warned,
     prompts: cur.prompts,
     upload: cur.upload,
+    ...cur.paused ? { paused: true } : {},
+    ...cur.protectHistory ? { protectHistory: true } : {},
     ...cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {},
     ...cur.privacyGen ? { privacyGen: cur.privacyGen } : {},
     ...cur.hadOffGap ? { hadOffGap: true } : {},
@@ -10360,6 +10600,10 @@ function atomicWrite7(file, state) {
     return false;
   }
 }
+var toolRefreshFile7 = (dataDir) => path8.join(dataDir, ".tools-changed");
+function requestToolRefresh7(dataDir) {
+  atomicWrite7(toolRefreshFile7(dataDir), Date.now());
+}
 function mutateState7(dataDir, hostSessionId, mutator, options = {}) {
   const timeoutMs = options.timeoutMs ?? STATE_LOCK_TIMEOUT_MS7;
   const allowCorruptReset = options.allowCorruptReset === true;
@@ -10392,24 +10636,27 @@ function mutateState7(dataDir, hostSessionId, mutator, options = {}) {
     releaseLock7(lockPath);
   }
 }
-function recordTurnAuth7(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
-  if (!turnId) {
-    if (!denied) return { ok: true, written: false };
-    return mutateState7(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
-  }
+function recordTurnAuth7(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false, protect = false, allowRead = false }) {
+  if (!turnId && !denied) return { ok: true, written: false };
   return mutateState7(dataDir, hostSessionId, (cur) => {
-    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen || cur.turnAuth?.[turnId]?.denied || connKey && cur.connKey && cur.connKey !== connKey)) return null;
+    const gap = denied ? {
+      hadOffGap: true,
+      requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
+      ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
+    } : {};
+    if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
       [turnId]: {
-        privacyGen,
+        privacyGen: privacyGen ?? cur.privacyGen ?? 0,
         ...connKey ? { connKey } : {},
         ...denied ? { denied: true } : {}
       }
     };
     const keys = Object.keys(auth);
     for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS7))) delete auth[stale];
-    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+    return { ...cur, turnAuth: auth, ...gap };
   });
 }
 
@@ -11430,10 +11677,10 @@ function createClient(config) {
     },
     async recordingCheck(hashes, signal) {
       const result = await call("POST", "/me/recording-check", { anchor_hashes: hashes }, signal);
-      if (typeof result?.pause !== "boolean") {
+      if (typeof result?.pause !== "boolean" || result.pending_approval !== void 0 && typeof result.pending_approval !== "boolean" || result.pending_approval && !result.pause) {
         throw new EverosError(0, "INVALID_CHECK", "Could not verify the recording destination.");
       }
-      return result.pause;
+      return result;
     },
     async me(signal) {
       const me = await call("GET", "/me", void 0, signal, true);
@@ -11670,7 +11917,7 @@ async function openSession(client, { hostSessionId, dataDir, cwd, memory, signal
 async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal });
   if (!allowed) {
-    if (!replayingHistory) recordTurnAuth(dataDir, hostSessionId, null, { denied: true });
+    if (!replayingHistory) recordTurnAuth(dataDir, hostSessionId, null, { denied: true, protect: true });
     throw new EverosError(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
   }
   let project;
@@ -11730,6 +11977,7 @@ async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  let missing = false;
   try {
     const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
@@ -11738,11 +11986,13 @@ async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+    missing = error.status === 404;
   }
   if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
     return { project: void 0, writeMode };
   }
-  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const retry = initialProject === null && missing && state.recordingAnchors && (state.awaitingProject || state.protectHistory) && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote;
+  if (initialProject !== void 0 && !retry) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors(cwd);
   const mine = me?.projects;
   if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
@@ -11756,17 +12006,22 @@ async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal
     return { project: void 0, writeMode };
   }
   const hitsFor = (attempt) => new Set(attempt.map((a) => spelled(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+  const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash12("sha256").update(anchor).digest("hex"));
+  if (retry && state.recordingAnchors.join() !== personalCheck.join()) return { project: void 0, writeMode };
   const hits = (attempt) => {
     const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled(a.kind, a.value))));
   };
   const all = hits(anchors);
   if (!all.length) {
-    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash12("sha256").update(anchor).digest("hex"));
     return { project: null, writeMode, personalCheck };
   }
   const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
-  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
+  return {
+    project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0,
+    writeMode,
+    ...retry ? { retryAnchors: personalCheck } : {}
+  };
 }
 async function automaticDestination(client, options) {
   return (await automaticDecision(client, options)).destination;
@@ -11783,32 +12038,58 @@ async function automaticDecision(client, options) {
   const where = await sessionLocation(client, { ...options, me });
   if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
+  const reason = recordingBlock(scope, me.projects, id);
+  if (where.retryAnchors && reason) return paused(reason);
   const saved = mutateState(dataDir, hostSessionId, (state) => {
-    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.connKey !== start2.state.connKey || !state.upload || state.privacyGen !== start2.state.privacyGen) return null;
+    if (where.retryAnchors && state.destination === "auto" && state.initialProject === null && state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+      return {
+        ...state,
+        initialProject: id,
+        project: where.project,
+        personalCheck: void 0,
+        recordingAnchors: void 0,
+        awaitingProject: void 0,
+        hadOffGap: true,
+        protectHistory: true
+      };
+    }
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id, personalCheck: where.personalCheck };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck, recordingAnchors: where.personalCheck };
   });
   if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
-  const check = saved.state.personalCheck;
-  if (check === "blocked") return paused("former_project");
-  const reason = recordingBlock(scope, me.projects, id);
-  if (reason) return paused(reason);
+  if (saved.state.personalCheck === "blocked") return paused("former_project");
+  const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
+  if (reason && reason !== "outside") return paused(reason);
   if (Array.isArray(check)) {
-    let stop;
+    let result;
     try {
-      stop = await client.recordingCheck(check, signal);
+      result = await client.recordingCheck(check, signal);
     } catch (error) {
-      return paused(error.status === 404 ? "check_unavailable" : "scope");
+      return paused(reason ?? (error.status === 404 ? "check_unavailable" : "scope"));
     }
-    if (typeof stop !== "boolean") return paused("scope");
+    if (typeof result?.pause !== "boolean") return paused("scope");
+    if (saved.state.awaitingProject) return paused(result.pending_approval ? "pending_approval" : "unresolved");
     const verified = mutateState(dataDir, hostSessionId, (state) => {
-      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
-      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" || (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
+      if (result.pending_approval) return {
+        ...state,
+        awaitingProject: true,
+        recordingAnchors: check,
+        personalCheck: check,
+        hadOffGap: true,
+        protectHistory: true,
+        privacyFloor: void 0
+      };
+      return { ...state, recordingAnchors: check, personalCheck: result.pause ? "blocked" : "verified" };
     });
     if (!verified.written) return paused("changed");
-    if (stop) return paused("former_project");
+    if (result.pending_approval) return paused("pending_approval");
+    if (result.pause) return paused("former_project");
   }
-  const { personalCheck: _private, ...destination2 } = where;
+  if (reason) return paused(reason);
+  if (saved.written && id && saved.state.protectHistory) requestToolRefresh(dataDir);
+  const { personalCheck: _private, retryAnchors: _retry, ...destination2 } = where;
   return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
@@ -11968,7 +12249,7 @@ function forCurrentConnection(rows2, state, key) {
   const auth = state.turnAuth ?? {};
   if (state.connKey && state.connKey !== key) return [];
   const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
-  if (!mixed) return rows2;
+  if (!mixed && !state.protectHistory) return rows2;
   let start2 = rows2.length;
   while (start2 > 0) {
     const row = rows2[start2 - 1];
@@ -12120,7 +12401,7 @@ async function syncHistory(client, hostSessionId, input, { config, debug, snapsh
         }
         const next = { ...cur };
         if (!selected) {
-          delete next.hadOffGap;
+          if (!next.protectHistory) delete next.hadOffGap;
           delete next.pendingCompactions;
         }
         const scanCompIds = new Set(scan.compactions.map((c) => c.id));
@@ -12626,7 +12907,7 @@ async function openSession2(client, { hostSessionId, dataDir, cwd, memory, signa
 async function ensureSessionDetail2(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination2(client, { hostSessionId, dataDir, cwd, signal });
   if (!allowed) {
-    if (!replayingHistory) recordTurnAuth2(dataDir, hostSessionId, null, { denied: true });
+    if (!replayingHistory) recordTurnAuth2(dataDir, hostSessionId, null, { denied: true, protect: true });
     throw new EverosError2(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
   }
   let project;
@@ -12686,6 +12967,7 @@ async function sessionLocation2(client, { hostSessionId, dataDir, cwd, me, signa
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  let missing = false;
   try {
     const existing = await client.getSession(engineSessionIdFor2(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
@@ -12694,11 +12976,13 @@ async function sessionLocation2(client, { hostSessionId, dataDir, cwd, me, signa
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+    missing = error.status === 404;
   }
   if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
     return { project: void 0, writeMode };
   }
-  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const retry = initialProject === null && missing && state.recordingAnchors && (state.awaitingProject || state.protectHistory) && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote;
+  if (initialProject !== void 0 && !retry) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors2(cwd);
   const mine = me?.projects;
   if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
@@ -12712,17 +12996,22 @@ async function sessionLocation2(client, { hostSessionId, dataDir, cwd, me, signa
     return { project: void 0, writeMode };
   }
   const hitsFor = (attempt) => new Set(attempt.map((a) => spelled2(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+  const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash14("sha256").update(anchor).digest("hex"));
+  if (retry && state.recordingAnchors.join() !== personalCheck.join()) return { project: void 0, writeMode };
   const hits = (attempt) => {
     const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled2(a.kind, a.value))));
   };
   const all = hits(anchors);
   if (!all.length) {
-    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash14("sha256").update(anchor).digest("hex"));
     return { project: null, writeMode, personalCheck };
   }
   const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
-  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
+  return {
+    project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0,
+    writeMode,
+    ...retry ? { retryAnchors: personalCheck } : {}
+  };
 }
 async function automaticDestination2(client, options) {
   return (await automaticDecision2(client, options)).destination;
@@ -12739,32 +13028,58 @@ async function automaticDecision2(client, options) {
   const where = await sessionLocation2(client, { ...options, me });
   if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
+  const reason = recordingBlock2(scope, me.projects, id);
+  if (where.retryAnchors && reason) return paused(reason);
   const saved = mutateState2(dataDir, hostSessionId, (state) => {
-    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.connKey !== start2.state.connKey || !state.upload || state.privacyGen !== start2.state.privacyGen) return null;
+    if (where.retryAnchors && state.destination === "auto" && state.initialProject === null && state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+      return {
+        ...state,
+        initialProject: id,
+        project: where.project,
+        personalCheck: void 0,
+        recordingAnchors: void 0,
+        awaitingProject: void 0,
+        hadOffGap: true,
+        protectHistory: true
+      };
+    }
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id, personalCheck: where.personalCheck };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck, recordingAnchors: where.personalCheck };
   });
   if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
-  const check = saved.state.personalCheck;
-  if (check === "blocked") return paused("former_project");
-  const reason = recordingBlock2(scope, me.projects, id);
-  if (reason) return paused(reason);
+  if (saved.state.personalCheck === "blocked") return paused("former_project");
+  const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
+  if (reason && reason !== "outside") return paused(reason);
   if (Array.isArray(check)) {
-    let stop;
+    let result;
     try {
-      stop = await client.recordingCheck(check, signal);
+      result = await client.recordingCheck(check, signal);
     } catch (error) {
-      return paused(error.status === 404 ? "check_unavailable" : "scope");
+      return paused(reason ?? (error.status === 404 ? "check_unavailable" : "scope"));
     }
-    if (typeof stop !== "boolean") return paused("scope");
+    if (typeof result?.pause !== "boolean") return paused("scope");
+    if (saved.state.awaitingProject) return paused(result.pending_approval ? "pending_approval" : "unresolved");
     const verified = mutateState2(dataDir, hostSessionId, (state) => {
-      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
-      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" || (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
+      if (result.pending_approval) return {
+        ...state,
+        awaitingProject: true,
+        recordingAnchors: check,
+        personalCheck: check,
+        hadOffGap: true,
+        protectHistory: true,
+        privacyFloor: void 0
+      };
+      return { ...state, recordingAnchors: check, personalCheck: result.pause ? "blocked" : "verified" };
     });
     if (!verified.written) return paused("changed");
-    if (stop) return paused("former_project");
+    if (result.pending_approval) return paused("pending_approval");
+    if (result.pause) return paused("former_project");
   }
-  const { personalCheck: _private, ...destination2 } = where;
+  if (reason) return paused(reason);
+  if (saved.written && id && saved.state.protectHistory) requestToolRefresh2(dataDir);
+  const { personalCheck: _private, retryAnchors: _retry, ...destination2 } = where;
   return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid2(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
@@ -12924,7 +13239,7 @@ function forCurrentConnection2(rows2, state, key) {
   const auth = state.turnAuth ?? {};
   if (state.connKey && state.connKey !== key) return [];
   const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
-  if (!mixed) return rows2;
+  if (!mixed && !state.protectHistory) return rows2;
   let start2 = rows2.length;
   while (start2 > 0) {
     const row = rows2[start2 - 1];
@@ -13076,7 +13391,7 @@ async function syncHistory2(client, hostSessionId, input, { config, debug, snaps
         }
         const next = { ...cur };
         if (!selected) {
-          delete next.hadOffGap;
+          if (!next.protectHistory) delete next.hadOffGap;
           delete next.pendingCompactions;
         }
         const scanCompIds = new Set(scan.compactions.map((c) => c.id));
@@ -13489,7 +13804,7 @@ async function openSession3(client, { hostSessionId, dataDir, cwd, memory, signa
 async function ensureSessionDetail3(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination3(client, { hostSessionId, dataDir, cwd, signal });
   if (!allowed) {
-    if (!replayingHistory) recordTurnAuth3(dataDir, hostSessionId, null, { denied: true });
+    if (!replayingHistory) recordTurnAuth3(dataDir, hostSessionId, null, { denied: true, protect: true });
     throw new EverosError3(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
   }
   let project;
@@ -13549,6 +13864,7 @@ async function sessionLocation3(client, { hostSessionId, dataDir, cwd, me, signa
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  let missing = false;
   try {
     const existing = await client.getSession(engineSessionIdFor3(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
@@ -13557,11 +13873,13 @@ async function sessionLocation3(client, { hostSessionId, dataDir, cwd, me, signa
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+    missing = error.status === 404;
   }
   if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
     return { project: void 0, writeMode };
   }
-  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const retry = initialProject === null && missing && state.recordingAnchors && (state.awaitingProject || state.protectHistory) && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote;
+  if (initialProject !== void 0 && !retry) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors3(cwd);
   const mine = me?.projects;
   if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
@@ -13575,17 +13893,22 @@ async function sessionLocation3(client, { hostSessionId, dataDir, cwd, me, signa
     return { project: void 0, writeMode };
   }
   const hitsFor = (attempt) => new Set(attempt.map((a) => spelled3(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+  const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash16("sha256").update(anchor).digest("hex"));
+  if (retry && state.recordingAnchors.join() !== personalCheck.join()) return { project: void 0, writeMode };
   const hits = (attempt) => {
     const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled3(a.kind, a.value))));
   };
   const all = hits(anchors);
   if (!all.length) {
-    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash16("sha256").update(anchor).digest("hex"));
     return { project: null, writeMode, personalCheck };
   }
   const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
-  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
+  return {
+    project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0,
+    writeMode,
+    ...retry ? { retryAnchors: personalCheck } : {}
+  };
 }
 async function automaticDestination3(client, options) {
   return (await automaticDecision3(client, options)).destination;
@@ -13602,32 +13925,58 @@ async function automaticDecision3(client, options) {
   const where = await sessionLocation3(client, { ...options, me });
   if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
+  const reason = recordingBlock3(scope, me.projects, id);
+  if (where.retryAnchors && reason) return paused(reason);
   const saved = mutateState3(dataDir, hostSessionId, (state) => {
-    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.connKey !== start2.state.connKey || !state.upload || state.privacyGen !== start2.state.privacyGen) return null;
+    if (where.retryAnchors && state.destination === "auto" && state.initialProject === null && state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+      return {
+        ...state,
+        initialProject: id,
+        project: where.project,
+        personalCheck: void 0,
+        recordingAnchors: void 0,
+        awaitingProject: void 0,
+        hadOffGap: true,
+        protectHistory: true
+      };
+    }
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id, personalCheck: where.personalCheck };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck, recordingAnchors: where.personalCheck };
   });
   if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
-  const check = saved.state.personalCheck;
-  if (check === "blocked") return paused("former_project");
-  const reason = recordingBlock3(scope, me.projects, id);
-  if (reason) return paused(reason);
+  if (saved.state.personalCheck === "blocked") return paused("former_project");
+  const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
+  if (reason && reason !== "outside") return paused(reason);
   if (Array.isArray(check)) {
-    let stop;
+    let result;
     try {
-      stop = await client.recordingCheck(check, signal);
+      result = await client.recordingCheck(check, signal);
     } catch (error) {
-      return paused(error.status === 404 ? "check_unavailable" : "scope");
+      return paused(reason ?? (error.status === 404 ? "check_unavailable" : "scope"));
     }
-    if (typeof stop !== "boolean") return paused("scope");
+    if (typeof result?.pause !== "boolean") return paused("scope");
+    if (saved.state.awaitingProject) return paused(result.pending_approval ? "pending_approval" : "unresolved");
     const verified = mutateState3(dataDir, hostSessionId, (state) => {
-      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
-      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" || (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
+      if (result.pending_approval) return {
+        ...state,
+        awaitingProject: true,
+        recordingAnchors: check,
+        personalCheck: check,
+        hadOffGap: true,
+        protectHistory: true,
+        privacyFloor: void 0
+      };
+      return { ...state, recordingAnchors: check, personalCheck: result.pause ? "blocked" : "verified" };
     });
     if (!verified.written) return paused("changed");
-    if (stop) return paused("former_project");
+    if (result.pending_approval) return paused("pending_approval");
+    if (result.pause) return paused("former_project");
   }
-  const { personalCheck: _private, ...destination2 } = where;
+  if (reason) return paused(reason);
+  if (saved.written && id && saved.state.protectHistory) requestToolRefresh3(dataDir);
+  const { personalCheck: _private, retryAnchors: _retry, ...destination2 } = where;
   return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid3(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
@@ -13787,7 +14136,7 @@ function forCurrentConnection3(rows2, state, key) {
   const auth = state.turnAuth ?? {};
   if (state.connKey && state.connKey !== key) return [];
   const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
-  if (!mixed) return rows2;
+  if (!mixed && !state.protectHistory) return rows2;
   let start2 = rows2.length;
   while (start2 > 0) {
     const row = rows2[start2 - 1];
@@ -13939,7 +14288,7 @@ async function syncHistory3(client, hostSessionId, input, { config, debug, snaps
         }
         const next = { ...cur };
         if (!selected) {
-          delete next.hadOffGap;
+          if (!next.protectHistory) delete next.hadOffGap;
           delete next.pendingCompactions;
         }
         const scanCompIds = new Set(scan.compactions.map((c) => c.id));
@@ -14352,7 +14701,7 @@ async function openSession4(client, { hostSessionId, dataDir, cwd, memory, signa
 async function ensureSessionDetail4(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination4(client, { hostSessionId, dataDir, cwd, signal });
   if (!allowed) {
-    if (!replayingHistory) recordTurnAuth4(dataDir, hostSessionId, null, { denied: true });
+    if (!replayingHistory) recordTurnAuth4(dataDir, hostSessionId, null, { denied: true, protect: true });
     throw new EverosError4(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
   }
   let project;
@@ -14412,6 +14761,7 @@ async function sessionLocation4(client, { hostSessionId, dataDir, cwd, me, signa
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  let missing = false;
   try {
     const existing = await client.getSession(engineSessionIdFor4(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
@@ -14420,11 +14770,13 @@ async function sessionLocation4(client, { hostSessionId, dataDir, cwd, me, signa
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+    missing = error.status === 404;
   }
   if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
     return { project: void 0, writeMode };
   }
-  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const retry = initialProject === null && missing && state.recordingAnchors && (state.awaitingProject || state.protectHistory) && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote;
+  if (initialProject !== void 0 && !retry) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors4(cwd);
   const mine = me?.projects;
   if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
@@ -14438,17 +14790,22 @@ async function sessionLocation4(client, { hostSessionId, dataDir, cwd, me, signa
     return { project: void 0, writeMode };
   }
   const hitsFor = (attempt) => new Set(attempt.map((a) => spelled4(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+  const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash18("sha256").update(anchor).digest("hex"));
+  if (retry && state.recordingAnchors.join() !== personalCheck.join()) return { project: void 0, writeMode };
   const hits = (attempt) => {
     const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled4(a.kind, a.value))));
   };
   const all = hits(anchors);
   if (!all.length) {
-    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash18("sha256").update(anchor).digest("hex"));
     return { project: null, writeMode, personalCheck };
   }
   const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
-  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
+  return {
+    project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0,
+    writeMode,
+    ...retry ? { retryAnchors: personalCheck } : {}
+  };
 }
 async function automaticDestination4(client, options) {
   return (await automaticDecision4(client, options)).destination;
@@ -14465,32 +14822,58 @@ async function automaticDecision4(client, options) {
   const where = await sessionLocation4(client, { ...options, me });
   if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
+  const reason = recordingBlock4(scope, me.projects, id);
+  if (where.retryAnchors && reason) return paused(reason);
   const saved = mutateState4(dataDir, hostSessionId, (state) => {
-    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.connKey !== start2.state.connKey || !state.upload || state.privacyGen !== start2.state.privacyGen) return null;
+    if (where.retryAnchors && state.destination === "auto" && state.initialProject === null && state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+      return {
+        ...state,
+        initialProject: id,
+        project: where.project,
+        personalCheck: void 0,
+        recordingAnchors: void 0,
+        awaitingProject: void 0,
+        hadOffGap: true,
+        protectHistory: true
+      };
+    }
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id, personalCheck: where.personalCheck };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck, recordingAnchors: where.personalCheck };
   });
   if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
-  const check = saved.state.personalCheck;
-  if (check === "blocked") return paused("former_project");
-  const reason = recordingBlock4(scope, me.projects, id);
-  if (reason) return paused(reason);
+  if (saved.state.personalCheck === "blocked") return paused("former_project");
+  const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
+  if (reason && reason !== "outside") return paused(reason);
   if (Array.isArray(check)) {
-    let stop;
+    let result;
     try {
-      stop = await client.recordingCheck(check, signal);
+      result = await client.recordingCheck(check, signal);
     } catch (error) {
-      return paused(error.status === 404 ? "check_unavailable" : "scope");
+      return paused(reason ?? (error.status === 404 ? "check_unavailable" : "scope"));
     }
-    if (typeof stop !== "boolean") return paused("scope");
+    if (typeof result?.pause !== "boolean") return paused("scope");
+    if (saved.state.awaitingProject) return paused(result.pending_approval ? "pending_approval" : "unresolved");
     const verified = mutateState4(dataDir, hostSessionId, (state) => {
-      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
-      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" || (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
+      if (result.pending_approval) return {
+        ...state,
+        awaitingProject: true,
+        recordingAnchors: check,
+        personalCheck: check,
+        hadOffGap: true,
+        protectHistory: true,
+        privacyFloor: void 0
+      };
+      return { ...state, recordingAnchors: check, personalCheck: result.pause ? "blocked" : "verified" };
     });
     if (!verified.written) return paused("changed");
-    if (stop) return paused("former_project");
+    if (result.pending_approval) return paused("pending_approval");
+    if (result.pause) return paused("former_project");
   }
-  const { personalCheck: _private, ...destination2 } = where;
+  if (reason) return paused(reason);
+  if (saved.written && id && saved.state.protectHistory) requestToolRefresh4(dataDir);
+  const { personalCheck: _private, retryAnchors: _retry, ...destination2 } = where;
   return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid4(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
@@ -14650,7 +15033,7 @@ function forCurrentConnection4(rows2, state, key) {
   const auth = state.turnAuth ?? {};
   if (state.connKey && state.connKey !== key) return [];
   const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
-  if (!mixed) return rows2;
+  if (!mixed && !state.protectHistory) return rows2;
   let start2 = rows2.length;
   while (start2 > 0) {
     const row = rows2[start2 - 1];
@@ -14802,7 +15185,7 @@ async function syncHistory4(client, hostSessionId, input, { config, debug, snaps
         }
         const next = { ...cur };
         if (!selected) {
-          delete next.hadOffGap;
+          if (!next.protectHistory) delete next.hadOffGap;
           delete next.pendingCompactions;
         }
         const scanCompIds = new Set(scan.compactions.map((c) => c.id));
@@ -15215,7 +15598,7 @@ async function openSession5(client, { hostSessionId, dataDir, cwd, memory, signa
 async function ensureSessionDetail5(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination5(client, { hostSessionId, dataDir, cwd, signal });
   if (!allowed) {
-    if (!replayingHistory) recordTurnAuth5(dataDir, hostSessionId, null, { denied: true });
+    if (!replayingHistory) recordTurnAuth5(dataDir, hostSessionId, null, { denied: true, protect: true });
     throw new EverosError5(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
   }
   let project;
@@ -15275,6 +15658,7 @@ async function sessionLocation5(client, { hostSessionId, dataDir, cwd, me, signa
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  let missing = false;
   try {
     const existing = await client.getSession(engineSessionIdFor5(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
@@ -15283,11 +15667,13 @@ async function sessionLocation5(client, { hostSessionId, dataDir, cwd, me, signa
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+    missing = error.status === 404;
   }
   if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
     return { project: void 0, writeMode };
   }
-  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const retry = initialProject === null && missing && state.recordingAnchors && (state.awaitingProject || state.protectHistory) && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote;
+  if (initialProject !== void 0 && !retry) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors5(cwd);
   const mine = me?.projects;
   if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
@@ -15301,17 +15687,22 @@ async function sessionLocation5(client, { hostSessionId, dataDir, cwd, me, signa
     return { project: void 0, writeMode };
   }
   const hitsFor = (attempt) => new Set(attempt.map((a) => spelled5(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+  const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash20("sha256").update(anchor).digest("hex"));
+  if (retry && state.recordingAnchors.join() !== personalCheck.join()) return { project: void 0, writeMode };
   const hits = (attempt) => {
     const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled5(a.kind, a.value))));
   };
   const all = hits(anchors);
   if (!all.length) {
-    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash20("sha256").update(anchor).digest("hex"));
     return { project: null, writeMode, personalCheck };
   }
   const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
-  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
+  return {
+    project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0,
+    writeMode,
+    ...retry ? { retryAnchors: personalCheck } : {}
+  };
 }
 async function automaticDestination5(client, options) {
   return (await automaticDecision5(client, options)).destination;
@@ -15328,32 +15719,58 @@ async function automaticDecision5(client, options) {
   const where = await sessionLocation5(client, { ...options, me });
   if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
+  const reason = recordingBlock5(scope, me.projects, id);
+  if (where.retryAnchors && reason) return paused(reason);
   const saved = mutateState5(dataDir, hostSessionId, (state) => {
-    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.connKey !== start2.state.connKey || !state.upload || state.privacyGen !== start2.state.privacyGen) return null;
+    if (where.retryAnchors && state.destination === "auto" && state.initialProject === null && state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+      return {
+        ...state,
+        initialProject: id,
+        project: where.project,
+        personalCheck: void 0,
+        recordingAnchors: void 0,
+        awaitingProject: void 0,
+        hadOffGap: true,
+        protectHistory: true
+      };
+    }
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id, personalCheck: where.personalCheck };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck, recordingAnchors: where.personalCheck };
   });
   if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
-  const check = saved.state.personalCheck;
-  if (check === "blocked") return paused("former_project");
-  const reason = recordingBlock5(scope, me.projects, id);
-  if (reason) return paused(reason);
+  if (saved.state.personalCheck === "blocked") return paused("former_project");
+  const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
+  if (reason && reason !== "outside") return paused(reason);
   if (Array.isArray(check)) {
-    let stop;
+    let result;
     try {
-      stop = await client.recordingCheck(check, signal);
+      result = await client.recordingCheck(check, signal);
     } catch (error) {
-      return paused(error.status === 404 ? "check_unavailable" : "scope");
+      return paused(reason ?? (error.status === 404 ? "check_unavailable" : "scope"));
     }
-    if (typeof stop !== "boolean") return paused("scope");
+    if (typeof result?.pause !== "boolean") return paused("scope");
+    if (saved.state.awaitingProject) return paused(result.pending_approval ? "pending_approval" : "unresolved");
     const verified = mutateState5(dataDir, hostSessionId, (state) => {
-      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
-      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" || (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
+      if (result.pending_approval) return {
+        ...state,
+        awaitingProject: true,
+        recordingAnchors: check,
+        personalCheck: check,
+        hadOffGap: true,
+        protectHistory: true,
+        privacyFloor: void 0
+      };
+      return { ...state, recordingAnchors: check, personalCheck: result.pause ? "blocked" : "verified" };
     });
     if (!verified.written) return paused("changed");
-    if (stop) return paused("former_project");
+    if (result.pending_approval) return paused("pending_approval");
+    if (result.pause) return paused("former_project");
   }
-  const { personalCheck: _private, ...destination2 } = where;
+  if (reason) return paused(reason);
+  if (saved.written && id && saved.state.protectHistory) requestToolRefresh5(dataDir);
+  const { personalCheck: _private, retryAnchors: _retry, ...destination2 } = where;
   return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid5(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
@@ -15513,7 +15930,7 @@ function forCurrentConnection5(rows2, state, key) {
   const auth = state.turnAuth ?? {};
   if (state.connKey && state.connKey !== key) return [];
   const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
-  if (!mixed) return rows2;
+  if (!mixed && !state.protectHistory) return rows2;
   let start2 = rows2.length;
   while (start2 > 0) {
     const row = rows2[start2 - 1];
@@ -15665,7 +16082,7 @@ async function syncHistory5(client, hostSessionId, input, { config, debug, snaps
         }
         const next = { ...cur };
         if (!selected) {
-          delete next.hadOffGap;
+          if (!next.protectHistory) delete next.hadOffGap;
           delete next.pendingCompactions;
         }
         const scanCompIds = new Set(scan.compactions.map((c) => c.id));
@@ -16078,7 +16495,7 @@ async function openSession6(client, { hostSessionId, dataDir, cwd, memory, signa
 async function ensureSessionDetail6(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination6(client, { hostSessionId, dataDir, cwd, signal });
   if (!allowed) {
-    if (!replayingHistory) recordTurnAuth6(dataDir, hostSessionId, null, { denied: true });
+    if (!replayingHistory) recordTurnAuth6(dataDir, hostSessionId, null, { denied: true, protect: true });
     throw new EverosError6(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
   }
   let project;
@@ -16138,6 +16555,7 @@ async function sessionLocation6(client, { hostSessionId, dataDir, cwd, me, signa
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  let missing = false;
   try {
     const existing = await client.getSession(engineSessionIdFor6(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
@@ -16146,11 +16564,13 @@ async function sessionLocation6(client, { hostSessionId, dataDir, cwd, me, signa
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+    missing = error.status === 404;
   }
   if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
     return { project: void 0, writeMode };
   }
-  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const retry = initialProject === null && missing && state.recordingAnchors && (state.awaitingProject || state.protectHistory) && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote;
+  if (initialProject !== void 0 && !retry) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors6(cwd);
   const mine = me?.projects;
   if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
@@ -16164,17 +16584,22 @@ async function sessionLocation6(client, { hostSessionId, dataDir, cwd, me, signa
     return { project: void 0, writeMode };
   }
   const hitsFor = (attempt) => new Set(attempt.map((a) => spelled6(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+  const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash22("sha256").update(anchor).digest("hex"));
+  if (retry && state.recordingAnchors.join() !== personalCheck.join()) return { project: void 0, writeMode };
   const hits = (attempt) => {
     const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled6(a.kind, a.value))));
   };
   const all = hits(anchors);
   if (!all.length) {
-    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash22("sha256").update(anchor).digest("hex"));
     return { project: null, writeMode, personalCheck };
   }
   const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
-  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
+  return {
+    project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0,
+    writeMode,
+    ...retry ? { retryAnchors: personalCheck } : {}
+  };
 }
 async function automaticDestination6(client, options) {
   return (await automaticDecision6(client, options)).destination;
@@ -16191,32 +16616,58 @@ async function automaticDecision6(client, options) {
   const where = await sessionLocation6(client, { ...options, me });
   if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
+  const reason = recordingBlock6(scope, me.projects, id);
+  if (where.retryAnchors && reason) return paused(reason);
   const saved = mutateState6(dataDir, hostSessionId, (state) => {
-    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.connKey !== start2.state.connKey || !state.upload || state.privacyGen !== start2.state.privacyGen) return null;
+    if (where.retryAnchors && state.destination === "auto" && state.initialProject === null && state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+      return {
+        ...state,
+        initialProject: id,
+        project: where.project,
+        personalCheck: void 0,
+        recordingAnchors: void 0,
+        awaitingProject: void 0,
+        hadOffGap: true,
+        protectHistory: true
+      };
+    }
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id, personalCheck: where.personalCheck };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck, recordingAnchors: where.personalCheck };
   });
   if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
-  const check = saved.state.personalCheck;
-  if (check === "blocked") return paused("former_project");
-  const reason = recordingBlock6(scope, me.projects, id);
-  if (reason) return paused(reason);
+  if (saved.state.personalCheck === "blocked") return paused("former_project");
+  const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
+  if (reason && reason !== "outside") return paused(reason);
   if (Array.isArray(check)) {
-    let stop;
+    let result;
     try {
-      stop = await client.recordingCheck(check, signal);
+      result = await client.recordingCheck(check, signal);
     } catch (error) {
-      return paused(error.status === 404 ? "check_unavailable" : "scope");
+      return paused(reason ?? (error.status === 404 ? "check_unavailable" : "scope"));
     }
-    if (typeof stop !== "boolean") return paused("scope");
+    if (typeof result?.pause !== "boolean") return paused("scope");
+    if (saved.state.awaitingProject) return paused(result.pending_approval ? "pending_approval" : "unresolved");
     const verified = mutateState6(dataDir, hostSessionId, (state) => {
-      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
-      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" || (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
+      if (result.pending_approval) return {
+        ...state,
+        awaitingProject: true,
+        recordingAnchors: check,
+        personalCheck: check,
+        hadOffGap: true,
+        protectHistory: true,
+        privacyFloor: void 0
+      };
+      return { ...state, recordingAnchors: check, personalCheck: result.pause ? "blocked" : "verified" };
     });
     if (!verified.written) return paused("changed");
-    if (stop) return paused("former_project");
+    if (result.pending_approval) return paused("pending_approval");
+    if (result.pause) return paused("former_project");
   }
-  const { personalCheck: _private, ...destination2 } = where;
+  if (reason) return paused(reason);
+  if (saved.written && id && saved.state.protectHistory) requestToolRefresh6(dataDir);
+  const { personalCheck: _private, retryAnchors: _retry, ...destination2 } = where;
   return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid6(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
@@ -16376,7 +16827,7 @@ function forCurrentConnection6(rows2, state, key) {
   const auth = state.turnAuth ?? {};
   if (state.connKey && state.connKey !== key) return [];
   const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
-  if (!mixed) return rows2;
+  if (!mixed && !state.protectHistory) return rows2;
   let start2 = rows2.length;
   while (start2 > 0) {
     const row = rows2[start2 - 1];
@@ -16528,7 +16979,7 @@ async function syncHistory6(client, hostSessionId, input, { config, debug, snaps
         }
         const next = { ...cur };
         if (!selected) {
-          delete next.hadOffGap;
+          if (!next.protectHistory) delete next.hadOffGap;
           delete next.pendingCompactions;
         }
         const scanCompIds = new Set(scan.compactions.map((c) => c.id));
@@ -16941,7 +17392,7 @@ async function openSession7(client, { hostSessionId, dataDir, cwd, memory, signa
 async function ensureSessionDetail7(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination7(client, { hostSessionId, dataDir, cwd, signal });
   if (!allowed) {
-    if (!replayingHistory) recordTurnAuth7(dataDir, hostSessionId, null, { denied: true });
+    if (!replayingHistory) recordTurnAuth7(dataDir, hostSessionId, null, { denied: true, protect: true });
     throw new EverosError7(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
   }
   let project;
@@ -17001,6 +17452,7 @@ async function sessionLocation7(client, { hostSessionId, dataDir, cwd, me, signa
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  let missing = false;
   try {
     const existing = await client.getSession(engineSessionIdFor7(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
@@ -17009,11 +17461,13 @@ async function sessionLocation7(client, { hostSessionId, dataDir, cwd, me, signa
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
+    missing = error.status === 404;
   }
   if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
     return { project: void 0, writeMode };
   }
-  if (initialProject !== void 0) return { project: named(initialProject), writeMode };
+  const retry = initialProject === null && missing && state.recordingAnchors && (state.awaitingProject || state.protectHistory) && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote;
+  if (initialProject !== void 0 && !retry) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors7(cwd);
   const mine = me?.projects;
   if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
@@ -17027,17 +17481,22 @@ async function sessionLocation7(client, { hostSessionId, dataDir, cwd, me, signa
     return { project: void 0, writeMode };
   }
   const hitsFor = (attempt) => new Set(attempt.map((a) => spelled7(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+  const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash24("sha256").update(anchor).digest("hex"));
+  if (retry && state.recordingAnchors.join() !== personalCheck.join()) return { project: void 0, writeMode };
   const hits = (attempt) => {
     const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled7(a.kind, a.value))));
   };
   const all = hits(anchors);
   if (!all.length) {
-    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash24("sha256").update(anchor).digest("hex"));
     return { project: null, writeMode, personalCheck };
   }
   const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
-  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
+  return {
+    project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0,
+    writeMode,
+    ...retry ? { retryAnchors: personalCheck } : {}
+  };
 }
 async function automaticDestination7(client, options) {
   return (await automaticDecision7(client, options)).destination;
@@ -17054,32 +17513,58 @@ async function automaticDecision7(client, options) {
   const where = await sessionLocation7(client, { ...options, me });
   if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
+  const reason = recordingBlock7(scope, me.projects, id);
+  if (where.retryAnchors && reason) return paused(reason);
   const saved = mutateState7(dataDir, hostSessionId, (state) => {
-    if (state.connKey !== start2.state.connKey || !state.upload) return null;
+    if (state.connKey !== start2.state.connKey || !state.upload || state.privacyGen !== start2.state.privacyGen) return null;
+    if (where.retryAnchors && state.destination === "auto" && state.initialProject === null && state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+      return {
+        ...state,
+        initialProject: id,
+        project: where.project,
+        personalCheck: void 0,
+        recordingAnchors: void 0,
+        awaitingProject: void 0,
+        hadOffGap: true,
+        protectHistory: true
+      };
+    }
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id, personalCheck: where.personalCheck };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck, recordingAnchors: where.personalCheck };
   });
   if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
-  const check = saved.state.personalCheck;
-  if (check === "blocked") return paused("former_project");
-  const reason = recordingBlock7(scope, me.projects, id);
-  if (reason) return paused(reason);
+  if (saved.state.personalCheck === "blocked") return paused("former_project");
+  const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
+  if (reason && reason !== "outside") return paused(reason);
   if (Array.isArray(check)) {
-    let stop;
+    let result;
     try {
-      stop = await client.recordingCheck(check, signal);
+      result = await client.recordingCheck(check, signal);
     } catch (error) {
-      return paused(error.status === 404 ? "check_unavailable" : "scope");
+      return paused(reason ?? (error.status === 404 ? "check_unavailable" : "scope"));
     }
-    if (typeof stop !== "boolean") return paused("scope");
+    if (typeof result?.pause !== "boolean") return paused("scope");
+    if (saved.state.awaitingProject) return paused(result.pending_approval ? "pending_approval" : "unresolved");
     const verified = mutateState7(dataDir, hostSessionId, (state) => {
-      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
-      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" || (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
+      if (result.pending_approval) return {
+        ...state,
+        awaitingProject: true,
+        recordingAnchors: check,
+        personalCheck: check,
+        hadOffGap: true,
+        protectHistory: true,
+        privacyFloor: void 0
+      };
+      return { ...state, recordingAnchors: check, personalCheck: result.pause ? "blocked" : "verified" };
     });
     if (!verified.written) return paused("changed");
-    if (stop) return paused("former_project");
+    if (result.pending_approval) return paused("pending_approval");
+    if (result.pause) return paused("former_project");
   }
-  const { personalCheck: _private, ...destination2 } = where;
+  if (reason) return paused(reason);
+  if (saved.written && id && saved.state.protectHistory) requestToolRefresh7(dataDir);
+  const { personalCheck: _private, retryAnchors: _retry, ...destination2 } = where;
   return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid7(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
@@ -17239,7 +17724,7 @@ function forCurrentConnection7(rows2, state, key) {
   const auth = state.turnAuth ?? {};
   if (state.connKey && state.connKey !== key) return [];
   const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
-  if (!mixed) return rows2;
+  if (!mixed && !state.protectHistory) return rows2;
   let start2 = rows2.length;
   while (start2 > 0) {
     const row = rows2[start2 - 1];
@@ -17391,7 +17876,7 @@ async function syncHistory7(client, hostSessionId, input, { config, debug, snaps
         }
         const next = { ...cur };
         if (!selected) {
-          delete next.hadOffGap;
+          if (!next.protectHistory) delete next.hadOffGap;
           delete next.pendingCompactions;
         }
         const scanCompIds = new Set(scan.compactions.map((c) => c.id));

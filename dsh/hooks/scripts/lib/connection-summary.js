@@ -92,6 +92,10 @@ export async function afterJoin(config, signal, verified, options) {
 
 export function pauseMessage(reason, zh) {
   const message = {
+    pending_approval: [
+      "Your project request is awaiting approval. Continue here after approval. Only new messages can be recorded once write access is verified.",
+      "\u9879\u76ee\u7533\u8bf7\u6b63\u5728\u7b49\u5f85\u5ba1\u6279\u3002\u901a\u8fc7\u540e\u53ef\u4ee5\u5728\u672c\u6b21\u5bf9\u8bdd\u7ee7\u7eed\uff0c\u6838\u5b9e\u5199\u6743\u9650\u540e\u53ea\u8bb0\u5f55\u65b0\u6d88\u606f\u3002",
+    ],
     outside: [
       "This conversation is outside projects. Personal memory is off. To work in a project, start a new conversation in its linked folder.",
       "本次对话没有关联项目，项目外个人记忆未开启。要记录项目工作，请在该项目绑定的目录里开始新对话。",

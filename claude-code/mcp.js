@@ -38,6 +38,7 @@ import { resumePairing } from "./hooks/scripts/lib/pairing.js";
 import { onboarding, joinInstructions } from "./hooks/scripts/lib/connection.js";
 import { isWorkspaceTool, PROJECT_TOOLS, runWorkspaceTool, STATUS_TOOL } from "./hooks/scripts/lib/workspace.js";
 import { includesCredential } from "./hooks/scripts/lib/credentials.js";
+import { toolRefreshFile } from "./hooks/scripts/lib/state.js";
 import { existingAbsDir, isInsideDir, redeemInvite } from "./hooks/scripts/lib/join.js";
 
 const CALL_TIMEOUT_MS = 300_000;
@@ -139,6 +140,20 @@ let watchBaseline = null;
 let recoveryTimer = null;
 let recoveryAbort = null;
 let recoveryBaseline = null;
+let refreshFile = null;
+
+// Approval can add board access without changing the key. Watch only the
+// local hook signal and let the normal, authenticated tools/list provide it.
+function watchForProject(file) {
+  if (refreshFile === file) return;
+  if (refreshFile) fs.unwatchFile(refreshFile);
+  refreshFile = file;
+  if (file) fs.watchFile(file, { persistent: false, interval: WATCH_INTERVAL_MS }, (now, before) => {
+    if (stdinClosed || !now.nlink || now.mtimeMs === before.mtimeMs) return;
+    watchForProject(null);
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }) + "\n");
+  });
+}
 
 function stopRecoveryProbe() {
   if (recoveryTimer !== null) {
@@ -252,7 +267,7 @@ function joinToolFor(reason = null) {
   const pendingApproval = /pending_approval|waiting for an admin to approve/i.test(reason);
   const authRejected = /\bHTTP 401\b/i.test(reason);
   const hint = pendingApproval
-    ? "Your request is waiting for administrator approval. No need to submit again. After approval, start a new session if the tools do not appear."
+    ? "Your request is waiting for administrator approval. Continue here after approval without resubmitting the invitation."
     : authRejected
       ? "The saved key was rejected. Ask for a fresh personal connection code from Agent tools for the same identity, or sign in again. Keep invitations for after recovery."
       : /\bHTTP 403\b/i.test(reason)
@@ -438,6 +453,7 @@ async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null,
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("close", () => {
   stdinClosed = true;
+  watchForProject(null);
   prompts.close();
   stopWatchingConnect();
 });
@@ -550,6 +566,7 @@ input.on("line", async (line) => {
       }
       if (message?.method === "tools/list" && Array.isArray(answer.result?.tools)) {
         const filtered = answer.result.tools.filter((tool) => !HIDDEN_TOOLS.has(tool.name) && tool.name !== JOIN_TOOL.name && !isWorkspaceTool(tool.name));
+        if (!stdinClosed) watchForProject(filtered.some(tool => tool.name === "board") ? null : toolRefreshFile(cfg.dataDir));
         const search = filtered.find((tool) => tool.name === "memory_search");
         if (search) {
           search.inputSchema = SEARCH_SCHEMA;

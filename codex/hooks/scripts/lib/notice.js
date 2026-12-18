@@ -103,6 +103,7 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
     };
   }
   if (input.transcript_path) updateState(config.dataDir, sessionId, { transcriptPath: input.transcript_path });
+  if (detail.state.requestedRead) updateState(config.dataDir, sessionId, { requestedRead: undefined });
   const warnOnce = (message) => ({ message: claimWarning(config.dataDir, sessionId) ? message : null, on: false });
   if (!detail.state.upload) return { message: statusLine(detail.state, config), on: false };
 

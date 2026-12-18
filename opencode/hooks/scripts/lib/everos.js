@@ -99,10 +99,12 @@ export function createClient(config) {
     assistantScope(signal) { return call("GET", "/me/assistant-scope", undefined, signal, true); },
     async recordingCheck(hashes, signal) {
       const result = await call("POST", "/me/recording-check", { anchor_hashes: hashes }, signal);
-      if (typeof result?.pause !== "boolean") {
+      if (typeof result?.pause !== "boolean" ||
+          (result.pending_approval !== undefined && typeof result.pending_approval !== "boolean") ||
+          (result.pending_approval && !result.pause)) {
         throw new EverosError(0, "INVALID_CHECK", "Could not verify the recording destination.");
       }
-      return result.pause;
+      return result;
     },
     async me(signal) {
       const me = await call("GET", "/me", undefined, signal, true);

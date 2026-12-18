@@ -210,9 +210,16 @@ An older plugin without these tools needs an explicit upgrade decision.
 
 ## Invitations and existing connections
 
-Use one invitation at a time. If a message includes several codes, ask
-for only the latest. Someone who already joined in their browser can
-get a one-time personal connection code in **Agent tools**.
+For an invitation, install the latest official plugin if missing or update
+an older installation with permission. Keep existing account settings.
+If the plugin already displayed a private review link, open it to confirm
+the identity. Do not submit the invitation again. If the host needs to
+reload the plugin, resume with the same invitation after it loads.
+
+Treat identical copies of one invitation as a single request. If there are
+different codes, ask which invitation to use. Pass only the selected code
+to **everos_join**. Someone who already joined in their browser can get a
+one-time personal connection code in **Agent tools**.
 
 **Older service on a remote assistant.** If the temporary review page opens
 only on the assistant's computer and the user cannot reach it:

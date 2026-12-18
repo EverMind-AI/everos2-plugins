@@ -75,6 +75,12 @@ export function decodeInviteEngine(code) {
   return typeof payload?.u === "string" ? normalizeUrl(payload.u) : null;
 }
 
+// Workspace invitations must not be usable as a wrapper for a device grant.
+export function isWorkspaceInvite(code) {
+  const payload = decodeInvitePayload(code);
+  return !payload?.k && typeof payload?.s === "string" && payload.s.length > 0 && Boolean(decodeInviteEngine(code));
+}
+
 export function deviceName() {
   return os.hostname().split(".")[0] || "this-machine";
 }
@@ -333,7 +339,7 @@ async function redeemCode({ recovering = false, targetUrl, activation, decision,
     if (decision.display_name) body.display_name = decision.display_name;
     if (decision.outside_projects === true) body.outside_projects = true;
     if (decision.use_all_writable_projects === true) body.use_all_writable_projects = true;
-  } else if (service.acceptsForm && !device) {
+  } else if (service.acceptsForm && !device && !config.key) {
     const displayName = (name && String(name).trim()) || gitUserName(cwd, env);
     const resolvedEmail = (email && String(email).trim()) || gitUserEmail(cwd, env);
     if (displayName) body.display_name = displayName;

@@ -2,6 +2,7 @@ import { consumePrivateInput, privateInput } from "./private-input.js";
 import { buildAgentQuery, engineHostName } from "./agent-query.js";
 import { isAgentMemoryItem } from "./agent-memory.js";
 import { parseCommand, runCommand } from "./commands.js";
+import { requestedRead, setupRequest } from "./command-input.js";
 import { compactionCountForEngine, observeCompactionsInRecall } from "./compaction.js";
 import { isConnected, resolveLang } from "./config.js";
 import { supportsWorkQuery, validCachedStatus } from "./engine-status.js";
@@ -28,7 +29,7 @@ import {
   recordTurnAuth,
   updateState,
 } from "./state.js";
-import { readConversationBefore, scanCompactionsIncremental } from "./transcript.js";
+import { readConversationBefore, scanCompactionsIncremental, transcriptFloor } from "./transcript.js";
 
 const MIN_REMAINING_MS = 200;
 const MIN_SERVER_BUDGET_MS = 100;
@@ -307,6 +308,7 @@ export async function recall(input, { config, debug }) {
   const initialDetail = readStateDetail(config.dataDir, sessionId);
   const command = parseCommand(prompt);
   if (privateInput(prompt)) {
+    recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
     // Typed profile additions, confirmations and web logins are local
     // controls. Do not let a command failure fall through to inference.
     if (["profile", "confirm", "web"].includes(command?.name)) {
@@ -322,6 +324,10 @@ export async function recall(input, { config, debug }) {
     updateState(config.dataDir, sessionId, { transcriptPath: input.transcript_path });
   }
   if (command) return runCommand(command, input, { config, debug });
+  if (setupRequest(prompt)) {
+    recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
+    return undefined;
+  }
 
   if (initialDetail.ok && initialDetail.state.destination === "personal" && (initialDetail.state.live || initialDetail.state.liveShown)) {
     mutateState(config.dataDir, sessionId, (cur) => cur.destination === "personal"
@@ -331,18 +337,23 @@ export async function recall(input, { config, debug }) {
     debug("session state is unreadable; pausing search (run /everos:off or /everos:on to reset)");
     return undefined;
   }
-  if (!initialDetail.state.upload || config.needsApproval || config.profileError) {
-    if (turnId) {
-      const deniedRes = recordTurnAuth(config.dataDir, sessionId, turnId, {
-        privacyGen: initialDetail.state.privacyGen ?? 0,
-        denied: true,
-      });
-      if (!deniedRes.ok) debug(`could not record denied turnAuth for ${turnId}`);
+  if (!initialDetail.state.upload || !isConnected(config) || config.needsApproval || config.profileError) {
+    const allowRead = initialDetail.state.paused && requestedRead(prompt);
+    const deniedRes = recordTurnAuth(config.dataDir, sessionId, turnId, {
+      privacyGen: initialDetail.state.privacyGen ?? 0,
+      denied: true,
+      protect: initialDetail.state.upload,
+      allowRead,
+    });
+    if (initialDetail.state.paused) {
+      const permissions = allowRead && deniedRes.written
+        ? "Only read the specific information the user requested. Send minimal lookup terms, never this conversation."
+        : "Do not call EverOS tools or send any part of this conversation.";
+      return { additionalContext: "EverOS automatic memory is paused for this conversation. " + permissions };
     }
     debug("upload is off for this session; not searched");
     return undefined;
   }
-  if (!isConnected(config)) return undefined; // SessionStart has said so
 
   const scoped = ensureConnectionScope(config.dataDir, sessionId, config);
   const connKey = connectionKey(config);
@@ -365,7 +376,7 @@ export async function recall(input, { config, debug }) {
     signal: deadline(config.recallTimeoutMs),
   }).catch((err) => { failureCheckingScope = err; return null; });
   if (!permission) {
-    recordTurnAuth(config.dataDir, sessionId, turnId, { privacyGen: initialPrivacyGen, denied: true });
+    recordTurnAuth(config.dataDir, sessionId, turnId, { privacyGen: initialPrivacyGen, denied: true, protect: true });
     if (failureCheckingScope && claimWarning(config.dataDir, sessionId)) {
       return { systemMessage: `EverOS at ${config.url} ${describeError(failureCheckingScope)} — this prompt goes without memories.` };
     }
@@ -375,15 +386,26 @@ export async function recall(input, { config, debug }) {
 
   // Stamp turn authorization before short-prompt filtering so Stop
   // knows which privacy generation and connection authorized this turn.
+  const transcriptPath = input.transcript_path ?? scopedState.transcriptPath;
   if (turnId) {
     const authRes = recordTurnAuth(config.dataDir, sessionId, turnId, { privacyGen: initialPrivacyGen, connKey });
-    if (!authRes.ok) debug(`could not persist turnAuth for ${turnId} (lock contention)`);
+    if (!authRes.written) return undefined;
+  } else if (scopedState.protectHistory && !scopedState.privacyFloor && transcriptPath) {
+    // Some hosts give only Stop a turn id. On the first verified submit
+    // after a private interval trust only future entries in this exact log.
+    const floor = await transcriptFloor(transcriptPath);
+    if (floor) {
+      const recorded = mutateState(config.dataDir, sessionId, cur => {
+        if (!cur.upload || cur.connKey !== connKey || (cur.privacyGen ?? 0) !== initialPrivacyGen) return null;
+        return { ...cur, privacyFloor: { ...floor, privacyGen: initialPrivacyGen } };
+      });
+      if (!recorded.written) return undefined;
+    }
   }
 
   const agentOnly = config.memory === "agent_memory";
   const cachedStatus = validCachedStatus(scopedState, config);
   const useEnvelope = config.track !== "chat" && (agentOnly || supportsWorkQuery(cachedStatus, config.tier));
-  const transcriptPath = input.transcript_path ?? scopedState.transcriptPath;
 
   const context = await readContext({ config, debug, sessionId, scopedState, connKey, useEnvelope, transcriptPath });
   if (!context) return undefined;

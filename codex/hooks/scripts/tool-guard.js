@@ -14,6 +14,7 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 // (mcp.js) sends its arguments to the engine. The bridge cannot tell sessions
 // apart; the host hands this hook the session id.
 const PERSONAL_TOOLS = new Set(["memory_search", "read", "raw_read", "memory_rule", "memory_rule_set"]);
+const PAUSED_READS = new Set(["memory_search", "read", "raw_read", "board", "current", "wiki_index", "wiki_read", "wiki_search", "task_brief", "tasks", "inbox", "cards"]);
 const concrete = (value) => value !== undefined && value !== null && value !== "";
 
 /** A session filter can supply project context on the engine, even without project_id. */
@@ -45,7 +46,13 @@ runHook("PreToolUse", async (input, { config }) => {
   if (!detail.ok) return { deny: `EverOS: session state is unreadable; memory tools are paused. Run ${COMMAND_PREFIX}off or ${COMMAND_PREFIX}on to reset it.` };
   const state = detail.state;
   if (!state.upload) {
-    return { deny: `EverOS: upload is off for this session, so its memory tools are not used. The user can turn it on with ${COMMAND_PREFIX}on.` };
+    if (!state.paused) {
+      return { deny: `EverOS: upload is off for this session, so its memory tools are not used. The user can turn it on with ${COMMAND_PREFIX}on.` };
+    }
+    const turnId = input.prompt_id ?? input.turn_id;
+    if (!input.session_id || !state.requestedRead || (turnId && turnId !== state.requestedRead) || !PAUSED_READS.has(tool)) {
+      return { deny: "EverOS: recording is paused. Only an explicit request to read authorized content is allowed." };
+    }
   }
   if (state.destination !== "personal") {
     const scope = projectToolInput(tool, input.tool_input, input.session_id, config, { requireExplicitWrite: AGENT_NAME === "codex" });

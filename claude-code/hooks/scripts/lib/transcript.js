@@ -10,7 +10,7 @@ import {
 } from "./constants.js";
 import { stripInjectedMemory } from "./render.js";
 import { stripHostWrappers } from "./query.js";
-import { parseCommand } from "./command-input.js";
+import { parseCommand, setupRequest } from "./command-input.js";
 
 export function parseTranscript(text) {
   const entries = [];
@@ -517,11 +517,14 @@ function toEverosMessagesIndexed(
       anonTurnStart = row.entryIndex;
       onUserStart?.(row.entryIndex);
     }
-    if (hasMemoryCleanupCall(message)) {
+    // Drop the whole setup turn, including assistant replies, tool output
+    // and any later compaction that might summarize the private exchange.
+    if (hasMemoryCleanupCall(message) || isSetupMessage(message) ||
+        (message.role === "user" && setupRequest(message.content))) {
       onCleanupCall?.(anonTurnStart, row.entryIndex);
       bucketDirty = true;
+      continue;
     }
-    if (isSetupMessage(message)) continue;
     if (message.role === "assistant") for (const call of message.tool_calls ?? []) known.add(call.id);
     if (message.role === "tool" && !known.has(message.tool_call_id)) continue;
     const outRow = {

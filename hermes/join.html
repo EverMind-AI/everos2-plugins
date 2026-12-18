@@ -156,9 +156,15 @@ function switchOutcome(receipt) {
 }
 const retry = byId("retry");
 let waiting = false, checkingSince;
+let browserKey = "";
+function savedAccount() {
+  try { return localStorage.getItem("everos.desktop.key") || ""; }
+  catch { return ""; }
+}
 async function post(action, extra = {}) {
   const response = await fetch(location.pathname + "/" + action, {
-    method:"POST",headers:{"content-type":"application/json"},redirect:"error",credentials:"omit",cache:"no-store",
+    method:"POST",headers:{"content-type":"application/json",
+      ...(browserKey ? {authorization:"Bearer "+browserKey} : {})},redirect:"error",credentials:"omit",cache:"no-store",
     signal:AbortSignal.timeout(15000),
     body:JSON.stringify({challenge:link[2],...extra})
   });
@@ -205,16 +211,48 @@ retry.onclick=()=>{
 let useWritableProjects = false;
 async function review() {
   if (!link || !Object.hasOwn(names,link[1])) throw Error();
+  // Never pass a browser credential to an assistant, a local fallback page
+  // or another origin. Only the authenticated service handles this request.
+  if (location.pathname==="/plugins/join" && !browserKey) {
+    const key=savedAccount();
+    if (key.startsWith("evk_")) browserKey=key;
+  }
   const info=await post("review");
   if (info.assistant!==link[1]) throw Error();
+  if (info.status==="awaiting_access") {
+    result.textContent=/^zh/i.test(navigator.language) ?
+      "申请正在审批，批准后请在这里检查并授权助手。页面过期后可在助手中重新打开，不用再次申请。" :
+      "Your request is pending. Check here after approval to authorize your assistant. If the page expires, reopen it from your assistant. No need to reapply.";
+    retry.hidden=false;
+    return;
+  }
   byId("number").textContent=(link[2].slice(0,4)+" "+link[2].slice(4,8)).toUpperCase();
   if (switching) return switchingPage(info,names[info.assistant]);
   if (choosing) return choosePage(info,names[info.assistant]);
   if (info.status!=="waiting") return outcome(info.status);
   const assistant=names[info.assistant];
-  byId("heading").textContent=info.project ? "Join "+info.project : "Connect "+assistant;
-  byId("target").textContent=info.server || location.origin;
-  byId("allow").textContent="The code matches "+assistant+". Allow it to read and write as me.";
+  const cn=/^zh/i.test(navigator.language || "");
+  const current=info.account;
+  const application=info.application;
+  const applied=application && application!=="available";
+  const signed=Boolean(current);
+  if (info.requires_sign_in || (!info.legacy && !signed && savedAccount())) {
+    result.textContent=cn ? "请用原设备为这个助手授权。不会创建新账号。" :
+      "Use your original device to authorize this assistant. No new account was created.";
+    return;
+  }
+  byId("heading").textContent=applied ? (cn ? "在 "+assistant+" 中使用 EverOS" : "Use EverOS in "+assistant) :
+    info.project ? (cn ? "加入 "+info.project : "Join "+info.project) : (cn ? "加入 EverOS" : "Join EverOS");
+  if (cn) {
+    byId("nameLabel").textContent="你的显示名";
+    byId("checkNote").textContent="请核对自己助手里的字符，别使用别人发来的验证码。";
+    byId("cancel").textContent="取消";
+    byId("option").querySelector("strong").textContent="同时开启项目外的个人记忆";
+    byId("option").querySelector("small").textContent="在未匹配项目的对话中自动记录和召回。";
+  }
+  byId("target").textContent=[info.server || location.origin, current || info.display_name, applied && info.project].filter(Boolean).join(" · ");
+  byId("allow").textContent=cn ? "字符与 "+assistant+" 一致，允许它以我的身份读写。" :
+    "The code matches "+assistant+". Allow it to read and write as me.";
   byId("nameLabel").hidden=nameField.hidden=!info.needs_name;
   nameField.required=info.needs_name;
   useWritableProjects=info.supports_all_writable_projects===true;
@@ -230,7 +268,28 @@ async function review() {
   byId("option").hidden=!!info.legacy;
   byId("note").textContent=info.legacy ? "This service does not support personal memory settings. Only matching projects will be used. You may need admin approval." : info.approval ? "An admin must approve your request before memory starts." : "";
   byId("submit").textContent=info.approval ? "Request access and connect after approval" : info.legacy ? "Submit and connect" : "Join and connect "+assistant;
-  match.checked=personal.checked=false;
+  if (cn && !info.legacy) {
+    byId("scope").textContent=useWritableProjects ? "新对话匹配到有写权限的项目时才会记录，包括今后加入的项目。不会导入历史会话。" : "只会在有写权限的目标项目中记录。";
+    byId("note").textContent=info.approval ? "申请需要管理员批准。批准前不记录受邀项目的对话。" : "";
+    byId("submit").textContent=info.approval ? "提交申请" : "确认加入";
+  }
+  if (signed) {
+    byId("scope").textContent=cn ? "沿用当前身份，为这个助手授权。只会自动记录匹配到可写项目的新对话，项目外的个人记忆由你选择。" : "Use this account for this assistant. New conversations in matching projects you can edit are recorded. Personal memory outside projects is optional.";
+    if (applied) {
+      byId("submit").textContent=cn ? "允许 "+assistant+" 使用此账号" : "Authorize "+assistant;
+      byId("note").textContent=application==="pending_approval" ?
+        (cn ? "已提交申请，无需重复提交。" : "Your request is pending. No need to reapply.") :
+        (cn ? "你已加入，无需再次接受邀请。" : "You have already joined. No need to accept again.");
+    }
+  }
+  if (!signed && info.application) {
+    const tip=document.createElement("small");
+    tip.textContent=cn ? "用过这个服务？请先在原设备确认身份，避免创建第二个账号。" :
+      "Used this EverOS service before? Authorize from your original device first to avoid creating another account.";
+    byId("target").append(tip);
+  }
+  match.checked=false;
+  personal.checked=signed && info.outside_projects===true;
   byId("submit").disabled=true;
   form.hidden=false;
   result.textContent="";
@@ -245,6 +304,11 @@ async function decide(accept) {
   form.hidden=true;
   result.textContent="Sending…";
   const choice={accept};
+  if (accept && location.pathname==="/plugins/join" && savedAccount() && !browserKey) throw Error();
+  if (accept && browserKey) {
+    if (savedAccount()!==browserKey) throw Error();
+    choice.use_browser=true;
+  }
   if(accept && choosing) {choice.index=Number(selection.value);choice.remove=removeConfirmed.checked;}
   if(accept && useWritableProjects) choice.use_all_writable_projects=true;
   if(accept && nameField.required) choice.display_name=nameField.value.trim();

@@ -41,6 +41,8 @@ const CONNECTION_SCOPED_KEYS = [
   "boundProject",
   "initialProject",
   "personalCheck",
+  "awaitingProject",
+  "recordingAnchors",
   "autoConfirmed",
   "autoPaused",
   "destination",
@@ -214,6 +216,8 @@ function parseConnectionFields(raw) {
     ...(destination === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {}),
     ...(destination === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {}),
     ...(destination === "auto" && raw?.personalCheck !== undefined ? { personalCheck: raw.personalCheck } : {}),
+    ...(destination === "auto" && raw?.awaitingProject === true ? { awaitingProject: true } : {}),
+    ...(destination === "auto" && raw?.recordingAnchors ? { recordingAnchors: raw.recordingAnchors } : {}),
     ...(destination === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {}),
     ...(typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId)
       ? { engineSessionId: raw.engineSessionId } : {}),
@@ -277,6 +281,10 @@ function parseSavedConnections(raw) {
 function validInitialProject(state) {
   if (!isPlainObject(state)) return false;
   if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("recordingAnchors" in state && !(Array.isArray(state.recordingAnchors) &&
+      state.recordingAnchors.length >= 1 && state.recordingAnchors.length <= 2 &&
+      state.recordingAnchors.every(hash => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash)))) return false;
+  if ("awaitingProject" in state && (state.awaitingProject !== true || state.initialProject !== null || !state.recordingAnchors)) return false;
   if ("personalCheck" in state) {
     const check = state.personalCheck;
     return state.initialProject === null && (check === "blocked" || check === "verified" ||
@@ -293,6 +301,9 @@ export function isValidDiskState(raw) {
   // Legacy files before the upload switch may omit `upload`, which defaults to true;
   // any present non-boolean value (`"false"`, `0`, `null`, etc.) is structurally corrupt.
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
+  if ("paused" in raw && (raw.paused !== true || raw.upload !== false)) return false;
+  if ("requestedRead" in raw && (!raw.paused || typeof raw.requestedRead !== "string" || !raw.requestedRead)) return false;
+  if ("protectHistory" in raw && typeof raw.protectHistory !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
   if ("compactionGen" in raw && (!Number.isInteger(raw.compactionGen) || raw.compactionGen < 0)) return false;
@@ -312,6 +323,8 @@ export function parseState(raw) {
     recalls: connFields.recalls,
     prompts: isPlainObject(raw?.prompts) ? raw.prompts : {},
     upload: raw?.upload !== false,
+    ...(raw?.upload === false && raw.paused === true ? { paused: true, ...(raw.requestedRead ? { requestedRead: raw.requestedRead } : {}) } : {}),
+    ...(raw?.protectHistory === true ? { protectHistory: true } : {}),
     ...(typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {}),
     ...(Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {}),
     ...(raw?.hadOffGap === true ? { hadOffGap: true } : {}),
@@ -353,6 +366,8 @@ export function applyConnectionScope(cur, nextKey) {
     warned: cur.warned,
     prompts: cur.prompts,
     upload: cur.upload,
+    ...(cur.paused ? { paused: true } : {}),
+    ...(cur.protectHistory ? { protectHistory: true } : {}),
     ...(cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {}),
     ...(cur.privacyGen ? { privacyGen: cur.privacyGen } : {}),
     ...(cur.hadOffGap ? { hadOffGap: true } : {}),

@@ -4,7 +4,7 @@ import { maybeConsolidate, scheduleIdleConsolidation } from "./consolidate.js";
 import { ADD_MAX_MESSAGES, AGENT_NAME, COMMAND_PREFIX } from "./constants.js";
 import { assistantScope, EverosError } from "./everos.js";
 import { recordingBlock, sameIdentity } from "./connection-policy.js";
-import { applyConnectionScope, connectionKey, engineSessionIdFor, mutateState, nextEngineSessionId, readState, readStateDetail, recordTurnAuth, replaceEngineIdentity, sessionIdFor } from "./state.js";
+import { applyConnectionScope, connectionKey, engineSessionIdFor, mutateState, nextEngineSessionId, readState, readStateDetail, recordTurnAuth, replaceEngineIdentity, requestToolRefresh, sessionIdFor } from "./state.js";
 
 /** Desired engine session write mode for a plugin memory setting (`undefined` lets the engine default to `auto`). */
 export function wantedWriteMode(memory) {
@@ -170,7 +170,7 @@ export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd,
   if (!allowed) {
     // Stop may be the only live hook. A failed replay did not observe a new
     // private turn, so it must neither create nor clear a privacy gap.
-    if (!replayingHistory) recordTurnAuth(dataDir, hostSessionId, null, { denied: true });
+    if (!replayingHistory) recordTurnAuth(dataDir, hostSessionId, null, { denied: true, protect: true });
     throw new EverosError(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
   }
   let project;
@@ -254,6 +254,7 @@ export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me,
   if (destination === "personal") return { project: null, writeMode };
   if (destination === "project") return { project: boundProject, writeMode };
   const named = (id) => (id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null);
+  let missing = false;
   try {
     const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
@@ -262,6 +263,7 @@ export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me,
     return { project: existing.project_id === undefined ? undefined : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== undefined)) return { project: undefined, writeMode };
+    missing = error.status === 404;
   }
   // An older hook pinned null even when it never opened a session. With no
   // original checkout or server record, a later directory cannot prove that
@@ -269,7 +271,12 @@ export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me,
   if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
     return { project: undefined, writeMode };
   }
-  if (initialProject !== undefined) return { project: named(initialProject), writeMode };
+  // A refused first turn has no server session. Recheck its original checkout
+  // after joining, never a different directory, a purged or an existing session.
+  const retry = initialProject === null && missing && state.recordingAnchors &&
+    (state.awaitingProject || state.protectHistory) && state.personalCheck !== "blocked" &&
+    !state.autoConfirmed && !state.hasEngineTurns && !state.wrote;
+  if (initialProject !== undefined && !retry) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors(cwd);
   const mine = me?.projects;
   if (!Array.isArray(mine) || !anchors.length) return { project: undefined, writeMode };
@@ -284,6 +291,8 @@ export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me,
     return { project: undefined, writeMode };
   }
   const hitsFor = (attempt) => new Set(attempt.map((a) => spelled(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+  const personalCheck = [...hitsFor(anchors)].map(anchor => createHash("sha256").update(anchor).digest("hex"));
+  if (retry && state.recordingAnchors.join() !== personalCheck.join()) return { project: undefined, writeMode };
   const hits = (attempt) => {
     const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled(a.kind, a.value))));
@@ -292,11 +301,11 @@ export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me,
   if (!all.length) {
     // /me no longer lists a project after removal. Do not send a path, Git
     // remote, or conversation to find out if this fallback is safe.
-    const personalCheck = [...hitsFor(anchors)].map(anchor => createHash("sha256").update(anchor).digest("hex"));
     return { project: null, writeMode, personalCheck };
   }
   const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
-  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : undefined, writeMode };
+  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : undefined, writeMode,
+    ...(retry ? { retryAnchors: personalCheck } : {}) };
 }
 
 export async function automaticDestination(client, options) {
@@ -317,42 +326,57 @@ export async function automaticDecision(client, options) {
   const where = await sessionLocation(client, { ...options, me });
   if (where.project === undefined) return paused("unresolved");
   const id = where.project?.id ?? null;
+  const reason = recordingBlock(scope, me.projects, id);
+  if (where.retryAnchors && reason) return paused(reason);
   // A blocked session has no server record. Pin it locally too so moving
   // to a different checkout cannot enable capture of its earlier turns.
   const saved = mutateState(dataDir, hostSessionId, (state) => {
-    if (state.connKey !== start.state.connKey || !state.upload) return null;
+    if (state.connKey !== start.state.connKey || !state.upload || state.privacyGen !== start.state.privacyGen) return null;
+    if (where.retryAnchors && state.destination === "auto" && state.initialProject === null &&
+        state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" &&
+        !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+      return { ...state, initialProject: id, project: where.project, personalCheck: undefined,
+        recordingAnchors: undefined, awaitingProject: undefined, hadOffGap: true, protectHistory: true };
+    }
     if (state.destination !== "auto" || state.initialProject !== undefined) return null;
-    return { ...state, initialProject: id, personalCheck: where.personalCheck };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck, recordingAnchors: where.personalCheck };
   });
   if (!saved.ok || saved.state.connKey !== start.state.connKey || !saved.state.upload ||
       saved.state.privacyGen !== start.state.privacyGen ||
       saved.state.destination !== start.state.destination ||
       (saved.state.destination === "auto" && saved.state.initialProject !== id)) return paused("changed");
-  const check = saved.state.personalCheck;
-  if (check === "blocked") return paused("former_project");
-  const reason = recordingBlock(scope, me.projects, id);
-  if (reason) return paused(reason);
+  if (saved.state.personalCheck === "blocked") return paused("former_project");
+  const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
+  if (reason && reason !== "outside") return paused(reason);
   if (Array.isArray(check)) {
     // The first location is pinned before I/O. Timeouts and process restarts
     // retry those hashes, even if the assistant has since changed directory.
-    let stop;
+    let result;
     try {
-      stop = await client.recordingCheck(check, signal);
+      result = await client.recordingCheck(check, signal);
     } catch (error) {
-      return paused(error.status === 404 ? "check_unavailable" : "scope");
+      return paused(reason ?? (error.status === 404 ? "check_unavailable" : "scope"));
     }
-    if (typeof stop !== "boolean") return paused("scope");
+    if (typeof result?.pause !== "boolean") return paused("scope");
+    // Approval can race /me. An unmatched request that stopped being pending
+    // must not silently fall through to personal recording after rejection.
+    if (saved.state.awaitingProject) return paused(result.pending_approval ? "pending_approval" : "unresolved");
     const verified = mutateState(dataDir, hostSessionId, (state) => {
       if (!state.upload || state.connKey !== saved.state.connKey ||
           state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" ||
-          state.initialProject !== null || !Array.isArray(state.personalCheck) ||
-          state.personalCheck.join() !== check.join()) return null;
-      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+          state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" ||
+          (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
+      if (result.pending_approval) return { ...state, awaitingProject: true, recordingAnchors: check,
+        personalCheck: check, hadOffGap: true, protectHistory: true, privacyFloor: undefined };
+      return { ...state, recordingAnchors: check, personalCheck: result.pause ? "blocked" : "verified" };
     });
     if (!verified.written) return paused("changed");
-    if (stop) return paused("former_project");
+    if (result.pending_approval) return paused("pending_approval");
+    if (result.pause) return paused("former_project");
   }
-  const { personalCheck: _private, ...destination } = where;
+  if (reason) return paused(reason);
+  if (saved.written && id && saved.state.protectHistory) requestToolRefresh(dataDir);
+  const { personalCheck: _private, retryAnchors: _retry, ...destination } = where;
   return { destination: { ...destination, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 

@@ -6,7 +6,7 @@ import { pairingStatus } from "./pairing.js";
 import { syncHistory } from "./sync-history.js";
 import { capabilityLine, probeEngineStatus } from "./engine-status.js";
 import { assistantScope, createClient, deadline, describeError } from "./everos.js";
-import { lockPersonal, openSession, seal, sessionLocation, wantedWriteMode } from "./session.js";
+import { automaticDecision, lockPersonal, openSession, seal, sessionLocation, wantedWriteMode } from "./session.js";
 import {
   applyConnectionScope,
   connectionKey,
@@ -34,6 +34,7 @@ const PERSONAL_GUIDANCE = "This session is now personal-only. Cancel any earlier
 
 /** Where this session goes, in one line: SessionStart shows it, `status` answers with it. */
 export function statusLine(state, config) {
+  if (state.paused) return pausedLine(config);
   if (config.needsApproval || config.profileError) return onboarding(config);
   const project = state.destination === "project" ? state.boundProject : state.project;
   const label = displayName(project, config?.key) || "name unavailable";
@@ -48,7 +49,13 @@ export function statusLine(state, config) {
   return config ? uploadLine + "\n" + capabilityLine(state.upload ? state : { writeMode: state.writeMode }, config) : uploadLine;
 }
 
-async function off(hostSessionId, { config, debug }) {
+function pausedLine(config) {
+  return useChinese(config)
+    ? "EverOS \u5df2\u6682\u505c\u672c\u6b21\u5bf9\u8bdd\u7684\u81ea\u52a8\u8bb0\u5f55\u548c\u53ec\u56de\u3002\u4f60\u4ecd\u53ef\u4e3b\u52a8\u67e5\u8be2\u6709\u6743\u9650\u7684\u5185\u5bb9\u3002\u8bf4\u300c\u6062\u590d\u8bb0\u5f55\u300d\u5373\u53ef\u4ece\u4e0b\u4e00\u6761\u6d88\u606f\u7ee7\u7eed\uff0c\u6682\u505c\u671f\u95f4\u7684\u5185\u5bb9\u4e0d\u4f1a\u8865\u4f20\u3002"
+    : "EverOS: automatic recording and recall are paused for this conversation. You can still ask to read authorized content. Say \u201cresume recording\u201d to continue from the next message. Paused messages stay private.";
+}
+
+async function off(hostSessionId, { config, debug }, pauseOnly = false) {
   // Persist the switch BEFORE acknowledging or sealing so concurrent hooks
   // immediately stop sending. EVERY explicit /off advances `privacyGen` even
   // when already off, so an earlier-started async /sync or /on loses its CAS.
@@ -59,10 +66,15 @@ async function off(hostSessionId, { config, debug }) {
     hostSessionId,
     (cur, meta) => {
       alreadyOff = meta.loadedOk && !cur.upload;
+      // A pause request cannot weaken a previous full off or unreadable state.
+      if (pauseOnly && (!meta.loadedOk || (alreadyOff && !cur.paused))) return null;
       wasWrote = !alreadyOff && cur.wrote === true;
       const next = {
         ...cur,
         upload: false,
+        paused: pauseOnly,
+        requestedRead: undefined,
+        ...(pauseOnly ? { protectHistory: true } : {}),
         privacyGen: (cur.privacyGen ?? 0) + 1,
         hadOffGap: true,
       };
@@ -71,11 +83,12 @@ async function off(hostSessionId, { config, debug }) {
       delete next.syncIntent;
       return next;
     },
-    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS, allowCorruptReset: true },
+    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS, allowCorruptReset: !pauseOnly },
   );
   if (!res.ok) {
     return "EverOS: could not save the upload-off switch (session state is busy or unwritable). Please retry.";
   }
+  if (pauseOnly && res.state.paused) return pausedLine(config);
   if (alreadyOff) {
     return `EverOS: upload is already off for this session. ${typed("on")} turns it back on.`;
   }
@@ -97,9 +110,13 @@ async function off(hostSessionId, { config, debug }) {
   return `EverOS: upload is off for this session. From now on nothing of it is sent: no recall, no saving, no memory tools. ${kept} ${typed("on")} turns it back on.`;
 }
 
-async function on(hostSessionId, input, { config }) {
+async function on(hostSessionId, input, { config }, resumeOnly = false) {
   const pre = readStateDetail(config.dataDir, hostSessionId);
   const wasUnreadable = !pre.ok;
+  if (resumeOnly && !pre.state.paused) {
+    return pre.ok && pre.state.upload ? "EverOS: automatic recording is not paused locally. Connection permissions still apply."
+      : "EverOS: memory is fully off. Only the explicit upload-on command can reset it.";
+  }
   const entryPrivacyGen = pre.ok ? (pre.state.privacyGen ?? 0) : null;
   const transcriptPath = input?.transcript_path ?? (pre.ok ? pre.state.transcriptPath : null);
   const floor = await transcriptFloor(transcriptPath);
@@ -145,10 +162,13 @@ async function on(hostSessionId, input, { config }) {
     return "EverOS: could not save the upload-on switch (session state is busy or unwritable). Please retry.";
   }
   if (!res.written) return "EverOS: upload is already on for this session.";
+  if (resumeOnly) return useChinese(config)
+    ? "EverOS \u5df2\u89e3\u9664\u672c\u6b21\u5bf9\u8bdd\u7684\u6682\u505c\u3002\u4ece\u4e0b\u4e00\u6761\u6d88\u606f\u8d77\uff0c\u9a8c\u8bc1\u6743\u9650\u540e\u624d\u4f1a\u7ee7\u7eed\u8bb0\u5f55\u3002\u6682\u505c\u671f\u95f4\u7684\u5185\u5bb9\u4e0d\u4f1a\u8865\u4f20\u3002"
+    : "EverOS: this conversation resumes from your next message, subject to permission checks. No paused messages will be sent.";
   return "EverOS: upload is on again for this session, from your next message, in the same session. What was said while it was off is not sent.";
 }
 
-async function status(hostSessionId, { config, debug, env }) {
+async function status(hostSessionId, { config, debug, env }, cwd) {
   const detail = readStateDetail(config.dataDir, hostSessionId);
   if (!detail.ok) {
     return `EverOS: session state is unreadable; uploading and memory tools are paused for safety. Run ${typed("off")} or ${typed("on")} to reset this session's state.`;
@@ -191,8 +211,16 @@ async function status(hostSessionId, { config, debug, env }) {
     if (result.error.status === 401) return "EverOS: the saved connection is no longer valid. Sign in again to restore access.";
     return "EverOS: unable to verify the connection. Check the service and network. Your settings are unchanged.";
   }
-  const updated = updateState(config.dataDir, hostSessionId, { engineStatus });
+  let updated = updateState(config.dataDir, hostSessionId, { engineStatus });
   if (!updated.upload) return statusLine(updated, config);
+  if (updated.awaitingProject && result.scope) {
+    const decision = await automaticDecision(client, {
+      hostSessionId, cwd: cwd ?? process.cwd(), dataDir: config.dataDir, me: result.me, signal,
+    }).catch(() => ({ reason: "scope" }));
+    if (!isCurrent()) return "EverOS: the connection or session settings changed. Check status again.";
+    if (!decision.destination) return pauseMessage(decision.reason, useChinese(config, env));
+    updated = readState(config.dataDir, hostSessionId);
+  }
   const sessionProject = updated.destination === "personal" ? null
     : updated.destination === "project" ? updated.boundProject?.id
     : updated.initialProject !== undefined ? updated.initialProject
@@ -380,6 +408,10 @@ async function sync(hostSessionId, command, input, { config, debug }) {
 
 export async function runCommand(command, input, ctx) {
   const hostSessionId = input.session_id ?? "unknown";
+  if (["pause", "resume"].includes(command.name) &&
+      (typeof input.session_id !== "string" || !input.session_id.trim() || input.session_id.length > 512)) {
+    return { stop: "EverOS: could not identify this conversation. No setting was changed." };
+  }
   const said = {
     profile: async () => {
       const { manageProfiles } = await import("./profiles.js");
@@ -409,7 +441,9 @@ export async function runCommand(command, input, ctx) {
     web: () => webLogin(command, input, ctx),
     off: () => off(hostSessionId, ctx),
     on: () => on(hostSessionId, input, ctx),
-    status: () => status(hostSessionId, ctx),
+    pause: () => off(hostSessionId, ctx, true),
+    resume: () => on(hostSessionId, input, ctx, true),
+    status: () => status(hostSessionId, ctx, input.cwd),
     personal: () => personal(hostSessionId, input, ctx),
     sync: () => sync(hostSessionId, command, input, ctx),
   };

@@ -171,7 +171,7 @@ export function compactionsForTurn(scan, turnId, state, transcriptPath = null, {
  * Positive authorization check for `Stop` capture:
  * - If `turnAuth[turnId]` exists, it MUST be explicitly authorized (not denied)
  *   for the current `captureGen` and `connKey`.
- * - Before any privacy switch (`captureGen === 0`), unrecorded turns are allowed.
+ * - Before any privacy switch or protected setup gap, unrecorded turns are allowed.
  * - After any privacy switch (`captureGen > 0`, including `/off -> /on`,
  *   `/sync`, or corrupt-file recovery), an unrecorded turn MUST prove it
  *   started strictly after `state.privacyFloor` for this exact `captureGen`.
@@ -184,7 +184,9 @@ export function isTurnAuthorizedForCapture(state, { turnId, captureGen, connKey,
     if (recorded.connKey && connKey && recorded.connKey !== connKey) return false;
     return true;
   }
-  if (captureGen === 0) return true;
+  // A delayed Stop after setup or approval cannot count as consent. Its
+  // denial may have been evicted from the bounded per-turn cache.
+  if (captureGen === 0 && !state.protectHistory) return true;
 
   const floor = state?.privacyFloor;
   if (!floor || floor.privacyGen !== captureGen) return false;

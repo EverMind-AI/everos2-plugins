@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { AGENT_NAME } from "./constants.js";
 import { isLoopback, loadConfig } from "./config.js";
-import { redeemInvite } from "./join.js";
+import { redeemInvite, decodeInviteEngine } from "./join.js";
 import { reviewMarker } from "./pairing.js";
 
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -25,7 +25,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function requestReview(config, target, code, secret, env) {
   return startReview({ code, invitation: hash(secret), target, independent: config.independent,
-    baseline: reviewMarker(config).baseline }, env);
+    baseline: reviewMarker(config).baseline, zh: config.lang === "zh" }, env);
 }
 
 export function startReview(request, env) {
@@ -48,11 +48,14 @@ export function startReview(request, env) {
   return response;
 }
 
-function present(base, challenge, legacyTarget) {
+function present(base, challenge, legacyTarget, zh) {
   const match = challenge.slice(0, 8).toUpperCase();
   const url = base + page + "#pair=" + AGENT_NAME + "." + challenge;
   process.stdout.end(JSON.stringify({ ok: true, pending: true,
-    message: "EverOS: open this private link to review your invitation:\n" + url +
+    message: zh && !legacyTarget
+      ? "EverOS \u5df2\u8bc6\u522b\u9080\u8bf7\u3002\u6253\u5f00\u4e0b\u65b9\u94fe\u63a5\uff0c\u6838\u5bf9\u8eab\u4efd\u540e\u786e\u8ba4\u52a0\u5165\uff1a\n" + url +
+        "\n\u6838\u5bf9\u7801 " + match.slice(0, 4) + " " + match.slice(4) + "\u3002\u94fe\u63a5 10 \u5206\u949f\u5185\u6709\u6548\uff0c\u8bf7\u52ff\u8f6c\u53d1\u3002"
+      : "EverOS: open this private link to review your invitation:\n" + url +
       "\nCheck that your browser shows " + match.slice(0, 4) + " " + match.slice(4) +
       ". Only you can confirm. Do not forward this link. " +
       (legacyTarget ? "This plugin opened a one-time confirmation page on a random local port. Your EverOS service is still " +
@@ -64,7 +67,7 @@ async function hosted(ctx) {
   const post = async (action, body) => {
     const res = await fetch(ctx.target + page + "/" + action, {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
-      headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      headers: { "content-type": "application/json", "X-EverOS-Review": "2" }, body: JSON.stringify(body),
     });
     if (action === "start" && [404, 405].includes(res.status)) return null;
     if (!res.ok) throw Object.assign(Error(), { status: res.status });
@@ -84,7 +87,7 @@ async function hosted(ctx) {
   }
   if (!start) return legacyPage(ctx);
   if (start.status !== "waiting") throw Error();
-  present(ctx.target, challenge, false);
+  present(ctx.target, challenge, false, ctx.zh);
 
   // Only retry polling and the receipt. A successful anonymous redemption
   // can issue a key, so a lost response must never trigger a second one.
@@ -118,7 +121,8 @@ async function hosted(ctx) {
     delay = 1500;
     if (choice.status === "waiting") continue;
     if (choice.status === "cancelled") return;
-    if (choice.status !== "submitting" || typeof choice.outside_projects !== "boolean") return finish("failed");
+    if (choice.status !== "submitting" || (typeof choice.outside_projects !== "boolean" &&
+        !(typeof choice.device_code === "string" && typeof choice.apply_invitation === "boolean"))) return finish("failed");
     const status = await ctx.submit(choice).catch(() => "failed");
     return finish(status);
   }
@@ -201,7 +205,7 @@ async function review() {
   let raw = "";
   process.stdin.setEncoding("utf8");
   for await (const part of process.stdin) raw += part;
-  const { target, code, invitation, independent, baseline, switching, profiles } = JSON.parse(raw);
+  const { target, code, invitation, independent, baseline, switching, profiles, zh } = JSON.parse(raw);
   const cfg = loadConfig(process.env, { independent });
   const marker = reviewMarker(cfg);
   if (marker.baseline !== baseline || cfg.profileError || (!profiles && (cfg.key || cfg.needsApproval))) throw Error();
@@ -211,11 +215,23 @@ async function review() {
   const active = () => marker.active(challenge);
   const submit = async choice => {
     if (!active()) return "failed";
-    const result = await redeemInvite({ rawCode: code, url: target, config: cfg, decision: choice });
+    let config = cfg;
+    if (choice.device_code) {
+      // An already signed-in browser approved this assistant. Exchange the
+      // one-use grant only with that exact service, never the browser key.
+      if (decodeInviteEngine(choice.device_code) !== target) return "failed";
+      const device = await redeemInvite({ rawCode: choice.device_code, url: target, config: cfg,
+        decision: { outside_projects: choice.outside_projects === true } });
+      if (!device.ok || device.data?.kind !== "device") return "failed";
+      if (!choice.apply_invitation) return "joined";
+      config = loadConfig(process.env, { independent: false });
+      if (!config.key || config.url !== target || config.subject !== device.data.subject_id) return "failed";
+    }
+    const result = await redeemInvite({ rawCode: code, url: target, config, decision: choice });
     return result.ok ? result.data?.status ?? "joined" : "failed";
   };
   try {
-    const ctx = { target, code, invitation, challenge, verifier, active, submit, clear: () => marker.clear(challenge) };
+    const ctx = { target, code, invitation, zh, challenge, verifier, active, submit, clear: () => marker.clear(challenge) };
     if (profiles) {
       const { profilesPage } = await import("./profile-choice.js");
       await localReview(ctx, profilesPage(ctx, cfg, profiles));
