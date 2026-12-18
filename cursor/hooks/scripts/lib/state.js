@@ -253,7 +253,12 @@ export function ensureConnectionScope(dataDir, hostSessionId, config) {
 
 /** Record which privacy generation and connection authorized (or denied) `turnId` at UserPromptSubmit. */
 export function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
-  if (!turnId) return { ok: true, written: false };
+  // Some hosts omit the turn id. A denied turn still creates a gap in
+  // the transcript, but never invent an id that a later turn could reuse.
+  if (!turnId) {
+    if (!denied) return { ok: true, written: false };
+    return mutateState(dataDir, hostSessionId, s => s.hadOffGap ? null : { ...s, hadOffGap: true });
+  }
   return mutateState(dataDir, hostSessionId, (cur) => {
     if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
     const auth = {
@@ -266,7 +271,9 @@ export function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, con
     };
     const keys = Object.keys(auth);
     for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS))) delete auth[stale];
-    return { ...cur, turnAuth: auth };
+    // A summary made after access returns can include a denied turn.
+    // Use the same redaction as an explicit off/on gap.
+    return { ...cur, turnAuth: auth, ...(denied ? { hadOffGap: true } : {}) };
   });
 }
 
@@ -333,15 +340,15 @@ export function pruneState(dataDir, ttlDays = STATE_TTL_DAYS) {
         }
         if (!isValidDiskState(parsed)) continue; // structurally corrupt state must stay paused until explicit recovery
         const state = parseState(parsed);
-        const hasSavedBound = Object.values(state.savedConnections ?? {}).some((s) => Boolean(s?.boundProject || s?.engineSessionId || s?.destination === "personal"));
+        const keepTarget = (s) => s.boundProject || s.engineSessionId || s.destination === "personal" ||
+          s.autoPaused || s.personalCheck === "blocked" || Array.isArray(s.personalCheck);
         if (
           !state.upload
           || state.hadOffGap
           || (state.privacyGen ?? 0) > 0
           || Boolean(state.privacyFloor)
-          || Boolean(state.boundProject)
-          || state.engineSessionId || state.destination === "personal"
-          || hasSavedBound
+          || keepTarget(state)
+          || Object.values(state.savedConnections ?? {}).some(keepTarget)
         ) {
           continue;
         }

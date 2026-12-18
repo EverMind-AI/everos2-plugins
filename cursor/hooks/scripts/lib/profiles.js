@@ -1,4 +1,4 @@
-// Only literal user commands reach this module. No model tool mutates the local pool.
+// A literal command or the person's private selection can change the local pool.
 import fs from "node:fs";
 import path from "node:path";
 import store from "./profile-store.cjs";
@@ -16,10 +16,10 @@ function localAction(input) {
   if (input === "列表") return "list";
   return input.replace(/^仅当前助手 +/, "here ").replace(/^(?:设为默认|全局默认) +/, "default ");
 }
-function label(name, entry) {
+export function label(name, entry) {
   const display = value => value && !/^(?:[a-f0-9-]{24,}|[a-z]+_[a-f0-9-]{18,})$/i.test(value) ? value : null;
   return [name, normalizeUrl(entry.url) || "invalid service", display(entry.subject), display(entry.space_id)].filter(Boolean).map(value =>
-    includesCredential(value) ? "[hidden]" : String(value).replace(/[\p{Cc}\p{Cf}]/gu, "")).join(" · ");
+    includesCredential(value) || String(value).includes(entry.key) ? "[hidden]" : String(value).replace(/[\p{Cc}\p{Cf}]/gu, "")).join(" · ");
 }
 
 export async function manageProfiles(input, config, env = process.env) {
@@ -67,23 +67,38 @@ export async function manageProfiles(input, config, env = process.env) {
     const target = pool.profiles[name];
     if (!target || includesCredential(name)) return "No matching saved connection. " + usage;
     const description = label(name, target);
-    const id = store.fingerprint(name, target);
-    const host = config.assistant;
-    const legacy = fs.existsSync(path.join(path.dirname(file), "assistants", host, "client.json"));
     if (action === "remove") {
       return zh ? "只从本机移除「" + description + "」？服务端仍然有效。确认请输入 " + cmd + "forget " + name + " confirm，取消请输入 " + cmd + "取消。"
         : "Remove " + description + " from this computer? This does not revoke the server key. Type " + cmd + "forget " + name + " confirm or " + cmd + "cancel.";
     }
-    if (action === "default" && name !== pool.default) {
+    return (await applyProfileChoice(config, pool, { action, name }, { zh, literal: true })).message;
+  } catch {
+    return "Could not change connections. Check the saved profiles and retry. " + usage;
+  }
+}
+
+export async function applyProfileChoice(config, pool, { action, name }, { zh, literal = false, active } = {}) {
+  const host = config.assistant;
+  const file = config.globalFile ?? config.clientConfig;
+  const target = pool.profiles[name];
+  const error = message => ({ ok: false, message });
+  const changed = error(zh ? "原连接已变更，请重新选择。" : "The saved connection changed. Choose again.");
+  if (!target || !["here", "default", "forget"].includes(action) || (active && !active())) return changed;
+  const legacy = fs.existsSync(path.join(path.dirname(file), "assistants", host, "client.json"));
+  const id = store.fingerprint(name, target);
+  try {
+    if (action !== "forget" && (!literal || (action === "default" && name !== pool.default))) {
       const url = normalizeUrl(target.url);
       const status = url && await credentialStatus({ ...target, url, spaceId: target.space_id }, url, fetch, AbortSignal.timeout(8000));
       if (status !== "verified") {
-        if (status === "pending_approval") return zh ? "请等审批通过再设为默认。原默认连接不变。" : "Wait for approval before setting the default. Your current default is unchanged.";
-        return zh ? "暂时无法核验此身份。请检查连接后重试，原默认连接不变。" : "Could not verify this identity. Check the connection and try again. Your default is unchanged.";
+        if (status === "pending_approval") return error(zh ? "请等审批通过后再切换。原连接不变。" : "Wait for approval before switching. Your current connection is unchanged.");
+        return error(zh ? "暂时无法核验此身份。请检查连接后重试，原连接不变。" : "Could not verify this identity. Check the connection and try again. Your connection is unchanged.");
       }
     }
+    if (active && !active()) return changed;
     store.update(file, data => {
       if (pool.default !== data.default || pool.assistants[host] !== data.assistants[host] ||
+          (pool.default && store.fingerprint(pool.default, pool.profiles[pool.default]) !== store.fingerprint(data.default, data.profiles[data.default])) ||
           !data.profiles[name] || store.fingerprint(name, data.profiles[name]) !== id)
         throw new Error("Connection changed.");
       if (action === "forget") {
@@ -107,13 +122,15 @@ export async function manageProfiles(input, config, env = process.env) {
       }
     });
     if (action !== "forget") store.approve(file, host, id);
-    if (zh) return (action === "forget" ? "仅从本机移除了 " : action === "here" ? "仅当前助手使用 " : "默认连接已设为 ") +
-      description + "。其他已单独指定连接的助手不变。";
-    return (action === "forget" ? "Removed locally: " : action === "here" ? "Only this assistant: " : "New default: ") +
+    const description = label(name, target);
+    const message = zh ? (action === "forget" ? "仅从本机移除了 " : action === "here" ? "仅当前助手使用 " : "默认连接已设为 ") +
+      description + "。其他已单独指定连接的助手不变。" :
+      (action === "forget" ? "Removed locally: " : action === "here" ? "Only this assistant: " : "New default: ") +
       description + ". Other pinned assistants keep their existing connections.";
+    return { ok: true, message };
   } catch (e) {
-    if (e.message === "Legacy") return "An earlier installation still uses this connection. Select another connection for this assistant before removing it.";
-    if (e.message === "Bound") return "Other assistants are pinned here. Switch them before removing this connection.";
-    return "Could not change connections. Check the saved profiles and retry. " + usage;
+    if (e.message === "Legacy") return error("An earlier installation still uses this connection. Select another connection for this assistant before removing it.");
+    if (e.message === "Bound") return error("Other assistants are pinned here. Switch them before removing this connection.");
+    return error("Could not change connections. Check the saved profiles and retry.");
   }
 }

@@ -12,7 +12,9 @@ snippets.
 
 Use team memory for questions that depend on the project's history, shared
 rules or sources. Skip it for standalone tasks. For private preferences or
-personal history, search with the query alone.
+personal history, use `everos_memory_search(query=..., track="chat")` without `project_id`.
+If the default work track misses a personal fact, check chat once unless the user
+specified a track. Keep the session mode and the requested scope unchanged.
 
 Use the session's actual project ID as `project_id` on every team tool that
 accepts it, including reads. A manual binding takes precedence over the

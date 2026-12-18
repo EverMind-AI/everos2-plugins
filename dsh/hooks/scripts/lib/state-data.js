@@ -40,6 +40,9 @@ const CONNECTION_SCOPED_KEYS = [
   "project",
   "boundProject",
   "initialProject",
+  "personalCheck",
+  "autoConfirmed",
+  "autoPaused",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -208,6 +211,9 @@ function parseConnectionFields(raw) {
     destination,
     ...(raw?.initialProject === null || (typeof raw?.initialProject === "string" && raw.initialProject)
       ? { initialProject: raw.initialProject } : {}),
+    ...(destination === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {}),
+    ...(destination === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {}),
+    ...(destination === "auto" && raw?.personalCheck !== undefined ? { personalCheck: raw.personalCheck } : {}),
     ...(destination === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {}),
     ...(typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId)
       ? { engineSessionId: raw.engineSessionId } : {}),
@@ -266,8 +272,24 @@ function parseSavedConnections(raw) {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+// Missing means a legacy state whose project still needs to be resolved.
+// A damaged recorded value must never be treated as a new conversation.
+function validInitialProject(state) {
+  if (!isPlainObject(state)) return false;
+  if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("personalCheck" in state) {
+    const check = state.personalCheck;
+    return state.initialProject === null && (check === "blocked" || check === "verified" ||
+      (Array.isArray(check) && check.length >= 1 && check.length <= 2 &&
+       check.every(hash => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash))));
+  }
+  return !("initialProject" in state) || state.initialProject === null ||
+    (typeof state.initialProject === "string" && state.initialProject.trim().length > 0);
+}
+
 export function isValidDiskState(raw) {
-  if (!isPlainObject(raw)) return false;
+  if (!validInitialProject(raw)) return false;
+  if (isPlainObject(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject)) return false;
   // Legacy files before the upload switch may omit `upload`, which defaults to true;
   // any present non-boolean value (`"false"`, `0`, `null`, etc.) is structurally corrupt.
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;

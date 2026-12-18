@@ -42,12 +42,12 @@ var require_profile_store = __commonJS({
   "clients/plugins/claude-code/hooks/scripts/lib/profile-store.cjs"(exports, module) {
     var fs21 = __require("node:fs");
     var path16 = __require("node:path");
-    var { createHash: createHash22, randomBytes } = __require("node:crypto");
+    var { createHash: createHash30, randomBytes } = __require("node:crypto");
     var text = (v) => typeof v === "string" && v.trim();
     var object = (v) => v && typeof v === "object" && !Array.isArray(v);
     var valid = (v) => object(v) && text(v.url) && text(v.key);
     var fields = ["url", "key", "subject", "space_id"];
-    var digest = (value) => createHash22("sha256").update(JSON.stringify(value)).digest("hex");
+    var digest2 = (value) => createHash30("sha256").update(JSON.stringify(value)).digest("hex");
     var clone = (value) => Object.assign(/* @__PURE__ */ Object.create(null), value);
     function nameOf(name) {
       if (!text(name) || name.trim() !== name || [...name].length > 128 || /[\x00-\x1f\x7f-\x9f]/.test(name) || ["__proto__", "prototype", "constructor"].includes(name)) {
@@ -221,7 +221,7 @@ var require_profile_store = __commonJS({
       });
     }
     function fingerprint(name, profile) {
-      return digest([name, ...fields.map((k) => profile[k] || "")]);
+      return digest2([name, ...fields.map((k) => profile[k] || "")]);
     }
     function receipt(file, host) {
       if (!/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
@@ -329,7 +329,7 @@ var require_profile_store = __commonJS({
     }
     function snapshot(data, host, name, prior = null) {
       const bound = data.assistants[host];
-      return digest([data.default, bound, data.profiles[name], data.profiles[bound || data.default], prior]);
+      return digest2([data.default, bound, data.profiles[name], data.profiles[bound || data.default], prior]);
     }
     function write(file, {
       url,
@@ -394,7 +394,7 @@ var require_profile_store = __commonJS({
 // clients/plugins/scripts/history/worker.mjs
 import fs20 from "node:fs";
 import path15 from "node:path";
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { parseArgs } from "node:util";
@@ -427,9 +427,10 @@ __export(transcript_exports, {
 var CREDENTIAL_RE = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
 var BARE_TEAM_CODE_RE = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
 var JOIN_TOOL_TAIL = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
+var PRIVATE_CONTROL = /\beveros[: -](?:web +[0-9]{6}|confirm +[a-f0-9]{8}|profile +add +here +[a-f0-9]{16,128})\b/i;
 function includesCredential(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return CREDENTIAL_RE.test(text) || BARE_TEAM_CODE_RE.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+  return CREDENTIAL_RE.test(text) || PRIVATE_CONTROL.test(text) || BARE_TEAM_CODE_RE.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
 }
 function isJoinToolName(name) {
   const raw = unwrapString(name);
@@ -585,6 +586,9 @@ var CONNECTION_SCOPED_KEYS = [
   "project",
   "boundProject",
   "initialProject",
+  "personalCheck",
+  "autoConfirmed",
+  "autoPaused",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -694,6 +698,9 @@ function parseConnectionFields(raw) {
   return {
     destination: destination2,
     ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
+    ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
+    ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
+    ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -733,8 +740,18 @@ function parseSavedConnections(raw) {
   }
   return Object.keys(out).length > 0 ? out : void 0;
 }
+function validInitialProject(state) {
+  if (!isPlainObject(state)) return false;
+  if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("personalCheck" in state) {
+    const check = state.personalCheck;
+    return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
+  }
+  return !("initialProject" in state) || state.initialProject === null || typeof state.initialProject === "string" && state.initialProject.trim().length > 0;
+}
 function isValidDiskState(raw) {
-  if (!isPlainObject(raw)) return false;
+  if (!validInitialProject(raw)) return false;
+  if (isPlainObject(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
@@ -1099,6 +1116,26 @@ function mutateState(dataDir, hostSessionId, mutator, options = {}) {
     releaseLock(lockPath);
   }
 }
+function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
+  if (!turnId) {
+    if (!denied) return { ok: true, written: false };
+    return mutateState(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
+  }
+  return mutateState(dataDir, hostSessionId, (cur) => {
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    const auth = {
+      ...cur.turnAuth ?? {},
+      [turnId]: {
+        privacyGen,
+        ...connKey ? { connKey } : {},
+        ...denied ? { denied: true } : {}
+      }
+    };
+    const keys = Object.keys(auth);
+    for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS))) delete auth[stale];
+    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+  });
+}
 
 // clients/plugins/claude-code/hooks/scripts/lib/render.js
 var MEMORY_OPEN = "<everos_memory>";
@@ -1119,8 +1156,31 @@ function stripInjectedMemory(text) {
 // clients/plugins/claude-code/hooks/scripts/lib/command-input.js
 var COMMAND = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
+var IDE_TAG = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
+function literalInput(prompt) {
+  const text = String(prompt ?? "").trim();
+  if (!text.includes("<")) return text;
+  let end = 0, literal = "", open = null;
+  for (const match of text.matchAll(IDE_TAG)) {
+    if (open) {
+      if (!match[1] || match[2] !== open) return "";
+      open = null;
+      end = match.index + match[0].length;
+      continue;
+    }
+    if (match[1]) return "";
+    const before = text.slice(end, match.index).trim();
+    if (before && literal) return "";
+    literal ||= before;
+    open = match[2];
+  }
+  const after = text.slice(end).trim();
+  if (open || literal && after) return "";
+  const value = literal || after;
+  return /<\/?[a-z_][\w-]*(?:\s[^>]*)?>/i.test(value) ? "" : value;
+}
 function parseCommand(prompt) {
-  const raw = String(prompt ?? "").trim();
+  const raw = literalInput(prompt);
   const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
   if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
@@ -1134,7 +1194,7 @@ function parseCommand(prompt) {
     if (!web[1]) return { name: "web" };
     return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
   }
-  const text = stripHostWrappers(String(prompt ?? "")).trim().replace(SKILL_LINK, "$1");
+  const text = raw.replace(SKILL_LINK, "$1");
   const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
   if (sync) {
     let project = sync[1]?.trim();
@@ -1894,9 +1954,10 @@ __export(transcript_exports2, {
 var CREDENTIAL_RE2 = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
 var BARE_TEAM_CODE_RE2 = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
 var JOIN_TOOL_TAIL2 = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
+var PRIVATE_CONTROL2 = /\beveros[: -](?:web +[0-9]{6}|confirm +[a-f0-9]{8}|profile +add +here +[a-f0-9]{16,128})\b/i;
 function includesCredential2(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return CREDENTIAL_RE2.test(text) || BARE_TEAM_CODE_RE2.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+  return CREDENTIAL_RE2.test(text) || PRIVATE_CONTROL2.test(text) || BARE_TEAM_CODE_RE2.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
 }
 function isJoinToolName2(name) {
   const raw = unwrapString2(name);
@@ -2039,6 +2100,9 @@ var CONNECTION_SCOPED_KEYS2 = [
   "project",
   "boundProject",
   "initialProject",
+  "personalCheck",
+  "autoConfirmed",
+  "autoPaused",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -2148,6 +2212,9 @@ function parseConnectionFields2(raw) {
   return {
     destination: destination2,
     ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
+    ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
+    ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
+    ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -2187,8 +2254,18 @@ function parseSavedConnections2(raw) {
   }
   return Object.keys(out).length > 0 ? out : void 0;
 }
+function validInitialProject2(state) {
+  if (!isPlainObject2(state)) return false;
+  if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("personalCheck" in state) {
+    const check = state.personalCheck;
+    return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
+  }
+  return !("initialProject" in state) || state.initialProject === null || typeof state.initialProject === "string" && state.initialProject.trim().length > 0;
+}
 function isValidDiskState2(raw) {
-  if (!isPlainObject2(raw)) return false;
+  if (!validInitialProject2(raw)) return false;
+  if (isPlainObject2(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject2)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
@@ -2367,9 +2444,6 @@ var NOISE_TAGS2 = [
 ];
 var PAIRED_NOISE2 = new RegExp(`<(${NOISE_TAGS2.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
 var STRAY_NOISE2 = new RegExp(`<\\/?(${NOISE_TAGS2.join("|")})\\b[^>]*>`, "gi");
-function stripHostWrappers2(s) {
-  return String(s ?? "").replace(PAIRED_NOISE2, "").replace(STRAY_NOISE2, "");
-}
 
 // clients/plugins/codex/hooks/scripts/lib/agent-memory.js
 var AGENT_TYPE_SET2 = new Set(AGENT_MEMORY_TYPES2);
@@ -2543,6 +2617,26 @@ function mutateState2(dataDir, hostSessionId, mutator, options = {}) {
     releaseLock2(lockPath);
   }
 }
+function recordTurnAuth2(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
+  if (!turnId) {
+    if (!denied) return { ok: true, written: false };
+    return mutateState2(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
+  }
+  return mutateState2(dataDir, hostSessionId, (cur) => {
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    const auth = {
+      ...cur.turnAuth ?? {},
+      [turnId]: {
+        privacyGen,
+        ...connKey ? { connKey } : {},
+        ...denied ? { denied: true } : {}
+      }
+    };
+    const keys = Object.keys(auth);
+    for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS2))) delete auth[stale];
+    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+  });
+}
 
 // clients/plugins/codex/hooks/scripts/lib/render.js
 var MEMORY_OPEN2 = "<everos_memory>";
@@ -2563,8 +2657,31 @@ function stripInjectedMemory2(text) {
 // clients/plugins/codex/hooks/scripts/lib/command-input.js
 var COMMAND2 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK2 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
+var IDE_TAG2 = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
+function literalInput2(prompt) {
+  const text = String(prompt ?? "").trim();
+  if (!text.includes("<")) return text;
+  let end = 0, literal = "", open = null;
+  for (const match of text.matchAll(IDE_TAG2)) {
+    if (open) {
+      if (!match[1] || match[2] !== open) return "";
+      open = null;
+      end = match.index + match[0].length;
+      continue;
+    }
+    if (match[1]) return "";
+    const before = text.slice(end, match.index).trim();
+    if (before && literal) return "";
+    literal ||= before;
+    open = match[2];
+  }
+  const after = text.slice(end).trim();
+  if (open || literal && after) return "";
+  const value = literal || after;
+  return /<\/?[a-z_][\w-]*(?:\s[^>]*)?>/i.test(value) ? "" : value;
+}
 function parseCommand2(prompt) {
-  const raw = String(prompt ?? "").trim();
+  const raw = literalInput2(prompt);
   const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
   if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
@@ -2578,7 +2695,7 @@ function parseCommand2(prompt) {
     if (!web[1]) return { name: "web" };
     return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
   }
-  const text = stripHostWrappers2(String(prompt ?? "")).trim().replace(SKILL_LINK2, "$1");
+  const text = raw.replace(SKILL_LINK2, "$1");
   const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
   if (sync) {
     let project = sync[1]?.trim();
@@ -3385,68 +3502,34 @@ __export(transcript_exports3, {
   turnToTaggedMessages: () => turnToTaggedMessages4
 });
 
-// clients/plugins/antigravity/hooks/scripts/lib/constants.js
-var AGENT_NAME3 = "antigravity";
-var COMMAND_PREFIX3 = "/everos-";
-var AGENT_MEMORY_TYPES3 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
-var AGENT_LEAF_TYPES3 = ["state", "experience", "constraint"];
-var CONSOLIDATE_IDLE_MS3 = 4 * 60 * 60 * 1e3;
-var CONSOLIDATE_CHECK_INTERVAL_MS3 = 5 * 60 * 1e3;
-var CONSOLIDATE_FAIL_COOLDOWN_MS3 = 15 * 60 * 1e3;
-var ADD_MAX_MESSAGES3 = 500;
-var TOOL_RESULT_MAX_CHARS3 = 2e4;
-var MESSAGE_ID_MAX_LEN3 = 128;
-var ARTIFACT_MAX_BYTES3 = 10 * 1024 * 1024;
-var STATE_LOCK_TIMEOUT_MS3 = 150;
-var STATE_COMMAND_LOCK_TIMEOUT_MS3 = 500;
-var STATE_MAX_PROMPTS3 = 20;
-var STATE_MAX_COMMITTED_IDS3 = 8;
-var STATE_MAX_ALLOWED_TURNS3 = 200;
-var STATE_MAX_COMPACTIONS3 = 100;
-var STATE_MAX_LEDGER_IDS3 = 500;
-
-// clients/plugins/antigravity/hooks/scripts/lib/tokens.js
-import { inflateSync as inflateSync3 } from "node:zlib";
-var BMP_COSTS3 = inflateSync3(Buffer.from(
-  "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",
-  "base64"
-));
-
-// clients/plugins/antigravity/hooks/scripts/lib/query.js
-var NOISE_TAGS3 = [
-  "system-reminder",
-  "ide_selection",
-  "command-name",
-  "command-message",
-  "command-args",
-  "local-command-stdout",
-  "local-command-caveat",
-  "everos_memory",
-  "attachment",
-  "function_results",
-  "tool_result",
-  // The host wraps these in a user entry that carries promptSource, so they
-  // look exactly like something the user typed.
-  "task-notification",
-  "ide_opened_file",
-  // AMUX appends where its terminals run to the end of the prompt, for the agent;
-  // over a thousand characters, it would fill the query and be clipped mid-block.
-  "amux_terminal_context",
-  "amux_output_style",
-  // Codex may append this to a command's user message in its rollout.
-  "environment_context"
-];
-var PAIRED_NOISE3 = new RegExp(`<(${NOISE_TAGS3.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
-var STRAY_NOISE3 = new RegExp(`<\\/?(${NOISE_TAGS3.join("|")})\\b[^>]*>`, "gi");
-function stripHostWrappers3(s) {
-  return String(s ?? "").replace(PAIRED_NOISE3, "").replace(STRAY_NOISE3, "");
-}
-
 // clients/plugins/antigravity/hooks/scripts/lib/command-input.js
 var COMMAND3 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK3 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
+var IDE_TAG3 = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
+function literalInput3(prompt) {
+  const text = String(prompt ?? "").trim();
+  if (!text.includes("<")) return text;
+  let end = 0, literal = "", open = null;
+  for (const match of text.matchAll(IDE_TAG3)) {
+    if (open) {
+      if (!match[1] || match[2] !== open) return "";
+      open = null;
+      end = match.index + match[0].length;
+      continue;
+    }
+    if (match[1]) return "";
+    const before = text.slice(end, match.index).trim();
+    if (before && literal) return "";
+    literal ||= before;
+    open = match[2];
+  }
+  const after = text.slice(end).trim();
+  if (open || literal && after) return "";
+  const value = literal || after;
+  return /<\/?[a-z_][\w-]*(?:\s[^>]*)?>/i.test(value) ? "" : value;
+}
 function parseCommand3(prompt) {
-  const raw = String(prompt ?? "").trim();
+  const raw = literalInput3(prompt);
   const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
   if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
@@ -3460,7 +3543,7 @@ function parseCommand3(prompt) {
     if (!web[1]) return { name: "web" };
     return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
   }
-  const text = stripHostWrappers3(String(prompt ?? "")).trim().replace(SKILL_LINK3, "$1");
+  const text = raw.replace(SKILL_LINK3, "$1");
   const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
   if (sync) {
     let project = sync[1]?.trim();
@@ -3479,9 +3562,10 @@ function parseCommand3(prompt) {
 var CREDENTIAL_RE3 = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
 var BARE_TEAM_CODE_RE3 = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
 var JOIN_TOOL_TAIL3 = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
+var PRIVATE_CONTROL3 = /\beveros[: -](?:web +[0-9]{6}|confirm +[a-f0-9]{8}|profile +add +here +[a-f0-9]{16,128})\b/i;
 function includesCredential3(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return CREDENTIAL_RE3.test(text) || BARE_TEAM_CODE_RE3.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+  return CREDENTIAL_RE3.test(text) || PRIVATE_CONTROL3.test(text) || BARE_TEAM_CODE_RE3.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
 }
 function isJoinToolName3(name) {
   const raw = unwrapString3(name);
@@ -3587,6 +3671,28 @@ function omitMemoryCleanupTurns(items, getMessage = (item) => item) {
 
 // clients/plugins/antigravity/hooks/scripts/lib/generic-turn.js
 import crypto from "node:crypto";
+
+// clients/plugins/antigravity/hooks/scripts/lib/constants.js
+var AGENT_NAME3 = "antigravity";
+var COMMAND_PREFIX3 = "/everos-";
+var AGENT_MEMORY_TYPES3 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
+var AGENT_LEAF_TYPES3 = ["state", "experience", "constraint"];
+var CONSOLIDATE_IDLE_MS3 = 4 * 60 * 60 * 1e3;
+var CONSOLIDATE_CHECK_INTERVAL_MS3 = 5 * 60 * 1e3;
+var CONSOLIDATE_FAIL_COOLDOWN_MS3 = 15 * 60 * 1e3;
+var ADD_MAX_MESSAGES3 = 500;
+var TOOL_RESULT_MAX_CHARS3 = 2e4;
+var MESSAGE_ID_MAX_LEN3 = 128;
+var ARTIFACT_MAX_BYTES3 = 10 * 1024 * 1024;
+var STATE_LOCK_TIMEOUT_MS3 = 150;
+var STATE_COMMAND_LOCK_TIMEOUT_MS3 = 500;
+var STATE_MAX_PROMPTS3 = 20;
+var STATE_MAX_COMMITTED_IDS3 = 8;
+var STATE_MAX_ALLOWED_TURNS3 = 200;
+var STATE_MAX_COMPACTIONS3 = 100;
+var STATE_MAX_LEDGER_IDS3 = 500;
+
+// clients/plugins/antigravity/hooks/scripts/lib/generic-turn.js
 var INJECTED_EVEROS_CONTEXT = /<everos_context\b[^>]*>[\s\S]*?<\/everos_context>/gi;
 var INJECTED_EVEROS_BLOCK = /(?:<everos_(?:memory|team_rules|live_work|project_overview)\b[^>]*>[\s\S]*?<\/everos_(?:memory|team_rules|live_work|project_overview)>|\[EverOS command result — tell the user verbatim[^\]]*\][\s\S]*?(?=\n\n|$))/gi;
 var INVITE_CODE_RE = /evr-inv-[a-z2-7]+/gi;
@@ -3649,8 +3755,8 @@ function stableMessageId(prefix, seed) {
   if (clean2 && clean2.length <= MESSAGE_ID_MAX_LEN3 && /^[A-Za-z0-9._:-]+$/.test(clean2)) {
     return clean2;
   }
-  const digest = crypto.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
-  return `${prefix}_${digest}`.slice(0, MESSAGE_ID_MAX_LEN3);
+  const digest2 = crypto.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
+  return `${prefix}_${digest2}`.slice(0, MESSAGE_ID_MAX_LEN3);
 }
 function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
   const out = [];
@@ -3828,6 +3934,9 @@ var CONNECTION_SCOPED_KEYS3 = [
   "project",
   "boundProject",
   "initialProject",
+  "personalCheck",
+  "autoConfirmed",
+  "autoPaused",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -3937,6 +4046,9 @@ function parseConnectionFields3(raw) {
   return {
     destination: destination2,
     ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
+    ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
+    ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
+    ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -3976,8 +4088,18 @@ function parseSavedConnections3(raw) {
   }
   return Object.keys(out).length > 0 ? out : void 0;
 }
+function validInitialProject3(state) {
+  if (!isPlainObject3(state)) return false;
+  if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("personalCheck" in state) {
+    const check = state.personalCheck;
+    return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
+  }
+  return !("initialProject" in state) || state.initialProject === null || typeof state.initialProject === "string" && state.initialProject.trim().length > 0;
+}
 function isValidDiskState3(raw) {
-  if (!isPlainObject3(raw)) return false;
+  if (!validInitialProject3(raw)) return false;
+  if (isPlainObject3(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject3)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
@@ -4221,6 +4343,26 @@ function mutateState3(dataDir, hostSessionId, mutator, options = {}) {
   } finally {
     releaseLock3(lockPath);
   }
+}
+function recordTurnAuth3(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
+  if (!turnId) {
+    if (!denied) return { ok: true, written: false };
+    return mutateState3(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
+  }
+  return mutateState3(dataDir, hostSessionId, (cur) => {
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    const auth = {
+      ...cur.turnAuth ?? {},
+      [turnId]: {
+        privacyGen,
+        ...connKey ? { connKey } : {},
+        ...denied ? { denied: true } : {}
+      }
+    };
+    const keys = Object.keys(auth);
+    for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS3))) delete auth[stale];
+    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+  });
 }
 
 // clients/plugins/antigravity/hooks/scripts/lib/compaction.js
@@ -4979,6 +5121,62 @@ __export(transcript_exports4, {
 });
 import crypto3 from "node:crypto";
 
+// clients/plugins/pi/hooks/scripts/lib/command-input.js
+var COMMAND4 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
+var SKILL_LINK4 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
+var IDE_TAG4 = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
+function literalInput4(prompt) {
+  const text = String(prompt ?? "").trim();
+  if (!text.includes("<")) return text;
+  let end = 0, literal = "", open = null;
+  for (const match of text.matchAll(IDE_TAG4)) {
+    if (open) {
+      if (!match[1] || match[2] !== open) return "";
+      open = null;
+      end = match.index + match[0].length;
+      continue;
+    }
+    if (match[1]) return "";
+    const before = text.slice(end, match.index).trim();
+    if (before && literal) return "";
+    literal ||= before;
+    open = match[2];
+  }
+  const after = text.slice(end).trim();
+  if (open || literal && after) return "";
+  const value = literal || after;
+  return /<\/?[a-z_][\w-]*(?:\s[^>]*)?>/i.test(value) ? "" : value;
+}
+function parseCommand4(prompt) {
+  const raw = literalInput4(prompt);
+  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
+  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
+  const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
+  if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
+  if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
+  if (/^(?:confirm everos sign-in|\u786e\u8ba4\u767b\u5f55\s*EverOS|everos +web) +[0-9]{6}$/i.test(raw)) {
+    return { name: "web", error: "Use the sign-in command from your browser." };
+  }
+  const web = /^(?:[/$]everos:web|\/everos-web|\/everos +web)(?: +([^\r\n]+))?$/i.exec(raw.replace(SKILL_LINK4, "$1"));
+  if (web) {
+    if (!web[1]) return { name: "web" };
+    return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
+  }
+  const text = raw.replace(SKILL_LINK4, "$1");
+  const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
+  if (sync) {
+    let project = sync[1]?.trim();
+    if (project && (project.startsWith('"') && project.endsWith('"') || project.startsWith("'") && project.endsWith("'"))) {
+      project = project.slice(1, -1).trim();
+    }
+    if (project === "--personal") return { name: "sync", personal: true };
+    if (project?.startsWith("--")) return { name: "sync", error: "Use sync [project name or id] or sync --personal, without combining them." };
+    return { name: "sync", ...project !== void 0 ? { project } : {} };
+  }
+  const m = COMMAND4.exec(text);
+  return m ? { name: (m[1] ?? m[2]).toLowerCase() } : null;
+}
+
 // clients/plugins/pi/hooks/scripts/lib/constants.js
 var AGENT_NAME4 = "pi";
 var COMMAND_PREFIX4 = "/everos ";
@@ -4998,76 +5196,6 @@ var STATE_MAX_COMMITTED_IDS4 = 8;
 var STATE_MAX_ALLOWED_TURNS4 = 200;
 var STATE_MAX_COMPACTIONS4 = 100;
 var STATE_MAX_LEDGER_IDS4 = 500;
-
-// clients/plugins/pi/hooks/scripts/lib/tokens.js
-import { inflateSync as inflateSync4 } from "node:zlib";
-var BMP_COSTS4 = inflateSync4(Buffer.from(
-  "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",
-  "base64"
-));
-
-// clients/plugins/pi/hooks/scripts/lib/query.js
-var NOISE_TAGS4 = [
-  "system-reminder",
-  "ide_selection",
-  "command-name",
-  "command-message",
-  "command-args",
-  "local-command-stdout",
-  "local-command-caveat",
-  "everos_memory",
-  "attachment",
-  "function_results",
-  "tool_result",
-  // The host wraps these in a user entry that carries promptSource, so they
-  // look exactly like something the user typed.
-  "task-notification",
-  "ide_opened_file",
-  // AMUX appends where its terminals run to the end of the prompt, for the agent;
-  // over a thousand characters, it would fill the query and be clipped mid-block.
-  "amux_terminal_context",
-  "amux_output_style",
-  // Codex may append this to a command's user message in its rollout.
-  "environment_context"
-];
-var PAIRED_NOISE4 = new RegExp(`<(${NOISE_TAGS4.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
-var STRAY_NOISE4 = new RegExp(`<\\/?(${NOISE_TAGS4.join("|")})\\b[^>]*>`, "gi");
-function stripHostWrappers4(s) {
-  return String(s ?? "").replace(PAIRED_NOISE4, "").replace(STRAY_NOISE4, "");
-}
-
-// clients/plugins/pi/hooks/scripts/lib/command-input.js
-var COMMAND4 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
-var SKILL_LINK4 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
-function parseCommand4(prompt) {
-  const raw = String(prompt ?? "").trim();
-  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
-  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
-  const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
-  if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
-  if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
-  if (/^(?:confirm everos sign-in|\u786e\u8ba4\u767b\u5f55\s*EverOS|everos +web) +[0-9]{6}$/i.test(raw)) {
-    return { name: "web", error: "Use the sign-in command from your browser." };
-  }
-  const web = /^(?:[/$]everos:web|\/everos-web|\/everos +web)(?: +([^\r\n]+))?$/i.exec(raw.replace(SKILL_LINK4, "$1"));
-  if (web) {
-    if (!web[1]) return { name: "web" };
-    return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
-  }
-  const text = stripHostWrappers4(String(prompt ?? "")).trim().replace(SKILL_LINK4, "$1");
-  const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
-  if (sync) {
-    let project = sync[1]?.trim();
-    if (project && (project.startsWith('"') && project.endsWith('"') || project.startsWith("'") && project.endsWith("'"))) {
-      project = project.slice(1, -1).trim();
-    }
-    if (project === "--personal") return { name: "sync", personal: true };
-    if (project?.startsWith("--")) return { name: "sync", error: "Use sync [project name or id] or sync --personal, without combining them." };
-    return { name: "sync", ...project !== void 0 ? { project } : {} };
-  }
-  const m = COMMAND4.exec(text);
-  return m ? { name: (m[1] ?? m[2]).toLowerCase() } : null;
-}
 
 // clients/plugins/pi/hooks/scripts/lib/state.js
 import fs8 from "node:fs";
@@ -5104,6 +5232,9 @@ var CONNECTION_SCOPED_KEYS4 = [
   "project",
   "boundProject",
   "initialProject",
+  "personalCheck",
+  "autoConfirmed",
+  "autoPaused",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -5213,6 +5344,9 @@ function parseConnectionFields4(raw) {
   return {
     destination: destination2,
     ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
+    ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
+    ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
+    ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -5252,8 +5386,18 @@ function parseSavedConnections4(raw) {
   }
   return Object.keys(out).length > 0 ? out : void 0;
 }
+function validInitialProject4(state) {
+  if (!isPlainObject4(state)) return false;
+  if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("personalCheck" in state) {
+    const check = state.personalCheck;
+    return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
+  }
+  return !("initialProject" in state) || state.initialProject === null || typeof state.initialProject === "string" && state.initialProject.trim().length > 0;
+}
 function isValidDiskState4(raw) {
-  if (!isPlainObject4(raw)) return false;
+  if (!validInitialProject4(raw)) return false;
+  if (isPlainObject4(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject4)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
@@ -5498,6 +5642,26 @@ function mutateState4(dataDir, hostSessionId, mutator, options = {}) {
     releaseLock4(lockPath);
   }
 }
+function recordTurnAuth4(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
+  if (!turnId) {
+    if (!denied) return { ok: true, written: false };
+    return mutateState4(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
+  }
+  return mutateState4(dataDir, hostSessionId, (cur) => {
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    const auth = {
+      ...cur.turnAuth ?? {},
+      [turnId]: {
+        privacyGen,
+        ...connKey ? { connKey } : {},
+        ...denied ? { denied: true } : {}
+      }
+    };
+    const keys = Object.keys(auth);
+    for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS4))) delete auth[stale];
+    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+  });
+}
 
 // clients/plugins/pi/hooks/scripts/lib/compaction.js
 function hasTrustedFrontier2(state, scan, transcriptPath = null) {
@@ -5633,9 +5797,10 @@ function syncCompactionPolicy2(scan, state, { engineLastSeq, transcriptPath = nu
 var CREDENTIAL_RE4 = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
 var BARE_TEAM_CODE_RE4 = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
 var JOIN_TOOL_TAIL4 = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
+var PRIVATE_CONTROL4 = /\beveros[: -](?:web +[0-9]{6}|confirm +[a-f0-9]{8}|profile +add +here +[a-f0-9]{16,128})\b/i;
 function includesCredential4(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return CREDENTIAL_RE4.test(text) || BARE_TEAM_CODE_RE4.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+  return CREDENTIAL_RE4.test(text) || PRIVATE_CONTROL4.test(text) || BARE_TEAM_CODE_RE4.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
 }
 function isJoinToolName4(name) {
   const raw = unwrapString4(name);
@@ -5803,8 +5968,8 @@ function stableMessageId2(prefix, seed) {
   if (clean2 && clean2.length <= MESSAGE_ID_MAX_LEN4 && /^[A-Za-z0-9._:-]+$/.test(clean2)) {
     return clean2;
   }
-  const digest = crypto2.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
-  return `${prefix}_${digest}`.slice(0, MESSAGE_ID_MAX_LEN4);
+  const digest2 = crypto2.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
+  return `${prefix}_${digest2}`.slice(0, MESSAGE_ID_MAX_LEN4);
 }
 function toEverosTurnMessages2(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
   const out = [];
@@ -6450,6 +6615,62 @@ __export(transcript_exports5, {
   turnToTaggedMessages: () => turnToTaggedMessages8
 });
 
+// clients/plugins/opencode/hooks/scripts/lib/command-input.js
+var COMMAND5 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
+var SKILL_LINK5 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
+var IDE_TAG5 = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
+function literalInput5(prompt) {
+  const text = String(prompt ?? "").trim();
+  if (!text.includes("<")) return text;
+  let end = 0, literal = "", open = null;
+  for (const match of text.matchAll(IDE_TAG5)) {
+    if (open) {
+      if (!match[1] || match[2] !== open) return "";
+      open = null;
+      end = match.index + match[0].length;
+      continue;
+    }
+    if (match[1]) return "";
+    const before = text.slice(end, match.index).trim();
+    if (before && literal) return "";
+    literal ||= before;
+    open = match[2];
+  }
+  const after = text.slice(end).trim();
+  if (open || literal && after) return "";
+  const value = literal || after;
+  return /<\/?[a-z_][\w-]*(?:\s[^>]*)?>/i.test(value) ? "" : value;
+}
+function parseCommand5(prompt) {
+  const raw = literalInput5(prompt);
+  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
+  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
+  const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
+  if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
+  if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
+  if (/^(?:confirm everos sign-in|\u786e\u8ba4\u767b\u5f55\s*EverOS|everos +web) +[0-9]{6}$/i.test(raw)) {
+    return { name: "web", error: "Use the sign-in command from your browser." };
+  }
+  const web = /^(?:[/$]everos:web|\/everos-web|\/everos +web)(?: +([^\r\n]+))?$/i.exec(raw.replace(SKILL_LINK5, "$1"));
+  if (web) {
+    if (!web[1]) return { name: "web" };
+    return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
+  }
+  const text = raw.replace(SKILL_LINK5, "$1");
+  const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
+  if (sync) {
+    let project = sync[1]?.trim();
+    if (project && (project.startsWith('"') && project.endsWith('"') || project.startsWith("'") && project.endsWith("'"))) {
+      project = project.slice(1, -1).trim();
+    }
+    if (project === "--personal") return { name: "sync", personal: true };
+    if (project?.startsWith("--")) return { name: "sync", error: "Use sync [project name or id] or sync --personal, without combining them." };
+    return { name: "sync", ...project !== void 0 ? { project } : {} };
+  }
+  const m = COMMAND5.exec(text);
+  return m ? { name: (m[1] ?? m[2]).toLowerCase() } : null;
+}
+
 // clients/plugins/opencode/hooks/scripts/lib/constants.js
 var AGENT_NAME5 = "opencode";
 var COMMAND_PREFIX5 = "/everos:";
@@ -6469,76 +6690,6 @@ var STATE_MAX_COMMITTED_IDS5 = 8;
 var STATE_MAX_ALLOWED_TURNS5 = 200;
 var STATE_MAX_COMPACTIONS5 = 100;
 var STATE_MAX_LEDGER_IDS5 = 500;
-
-// clients/plugins/opencode/hooks/scripts/lib/tokens.js
-import { inflateSync as inflateSync5 } from "node:zlib";
-var BMP_COSTS5 = inflateSync5(Buffer.from(
-  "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",
-  "base64"
-));
-
-// clients/plugins/opencode/hooks/scripts/lib/query.js
-var NOISE_TAGS5 = [
-  "system-reminder",
-  "ide_selection",
-  "command-name",
-  "command-message",
-  "command-args",
-  "local-command-stdout",
-  "local-command-caveat",
-  "everos_memory",
-  "attachment",
-  "function_results",
-  "tool_result",
-  // The host wraps these in a user entry that carries promptSource, so they
-  // look exactly like something the user typed.
-  "task-notification",
-  "ide_opened_file",
-  // AMUX appends where its terminals run to the end of the prompt, for the agent;
-  // over a thousand characters, it would fill the query and be clipped mid-block.
-  "amux_terminal_context",
-  "amux_output_style",
-  // Codex may append this to a command's user message in its rollout.
-  "environment_context"
-];
-var PAIRED_NOISE5 = new RegExp(`<(${NOISE_TAGS5.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
-var STRAY_NOISE5 = new RegExp(`<\\/?(${NOISE_TAGS5.join("|")})\\b[^>]*>`, "gi");
-function stripHostWrappers5(s) {
-  return String(s ?? "").replace(PAIRED_NOISE5, "").replace(STRAY_NOISE5, "");
-}
-
-// clients/plugins/opencode/hooks/scripts/lib/command-input.js
-var COMMAND5 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
-var SKILL_LINK5 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
-function parseCommand5(prompt) {
-  const raw = String(prompt ?? "").trim();
-  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
-  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
-  const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
-  if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
-  if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
-  if (/^(?:confirm everos sign-in|\u786e\u8ba4\u767b\u5f55\s*EverOS|everos +web) +[0-9]{6}$/i.test(raw)) {
-    return { name: "web", error: "Use the sign-in command from your browser." };
-  }
-  const web = /^(?:[/$]everos:web|\/everos-web|\/everos +web)(?: +([^\r\n]+))?$/i.exec(raw.replace(SKILL_LINK5, "$1"));
-  if (web) {
-    if (!web[1]) return { name: "web" };
-    return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
-  }
-  const text = stripHostWrappers5(String(prompt ?? "")).trim().replace(SKILL_LINK5, "$1");
-  const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
-  if (sync) {
-    let project = sync[1]?.trim();
-    if (project && (project.startsWith('"') && project.endsWith('"') || project.startsWith("'") && project.endsWith("'"))) {
-      project = project.slice(1, -1).trim();
-    }
-    if (project === "--personal") return { name: "sync", personal: true };
-    if (project?.startsWith("--")) return { name: "sync", error: "Use sync [project name or id] or sync --personal, without combining them." };
-    return { name: "sync", ...project !== void 0 ? { project } : {} };
-  }
-  const m = COMMAND5.exec(text);
-  return m ? { name: (m[1] ?? m[2]).toLowerCase() } : null;
-}
 
 // clients/plugins/opencode/hooks/scripts/lib/state.js
 import fs9 from "node:fs";
@@ -6575,6 +6726,9 @@ var CONNECTION_SCOPED_KEYS5 = [
   "project",
   "boundProject",
   "initialProject",
+  "personalCheck",
+  "autoConfirmed",
+  "autoPaused",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -6684,6 +6838,9 @@ function parseConnectionFields5(raw) {
   return {
     destination: destination2,
     ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
+    ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
+    ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
+    ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -6723,8 +6880,18 @@ function parseSavedConnections5(raw) {
   }
   return Object.keys(out).length > 0 ? out : void 0;
 }
+function validInitialProject5(state) {
+  if (!isPlainObject5(state)) return false;
+  if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("personalCheck" in state) {
+    const check = state.personalCheck;
+    return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
+  }
+  return !("initialProject" in state) || state.initialProject === null || typeof state.initialProject === "string" && state.initialProject.trim().length > 0;
+}
 function isValidDiskState5(raw) {
-  if (!isPlainObject5(raw)) return false;
+  if (!validInitialProject5(raw)) return false;
+  if (isPlainObject5(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject5)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
@@ -6969,6 +7136,26 @@ function mutateState5(dataDir, hostSessionId, mutator, options = {}) {
     releaseLock5(lockPath);
   }
 }
+function recordTurnAuth5(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
+  if (!turnId) {
+    if (!denied) return { ok: true, written: false };
+    return mutateState5(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
+  }
+  return mutateState5(dataDir, hostSessionId, (cur) => {
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    const auth = {
+      ...cur.turnAuth ?? {},
+      [turnId]: {
+        privacyGen,
+        ...connKey ? { connKey } : {},
+        ...denied ? { denied: true } : {}
+      }
+    };
+    const keys = Object.keys(auth);
+    for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS5))) delete auth[stale];
+    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+  });
+}
 
 // clients/plugins/opencode/hooks/scripts/lib/compaction.js
 function hasTrustedFrontier3(state, scan, transcriptPath = null) {
@@ -7104,9 +7291,10 @@ function syncCompactionPolicy3(scan, state, { engineLastSeq, transcriptPath = nu
 var CREDENTIAL_RE5 = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
 var BARE_TEAM_CODE_RE5 = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
 var JOIN_TOOL_TAIL5 = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
+var PRIVATE_CONTROL5 = /\beveros[: -](?:web +[0-9]{6}|confirm +[a-f0-9]{8}|profile +add +here +[a-f0-9]{16,128})\b/i;
 function includesCredential5(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return CREDENTIAL_RE5.test(text) || BARE_TEAM_CODE_RE5.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+  return CREDENTIAL_RE5.test(text) || PRIVATE_CONTROL5.test(text) || BARE_TEAM_CODE_RE5.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
 }
 function isJoinToolName5(name) {
   const raw = unwrapString5(name);
@@ -7274,8 +7462,8 @@ function stableMessageId3(prefix, seed) {
   if (clean2 && clean2.length <= MESSAGE_ID_MAX_LEN5 && /^[A-Za-z0-9._:-]+$/.test(clean2)) {
     return clean2;
   }
-  const digest = crypto4.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
-  return `${prefix}_${digest}`.slice(0, MESSAGE_ID_MAX_LEN5);
+  const digest2 = crypto4.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
+  return `${prefix}_${digest2}`.slice(0, MESSAGE_ID_MAX_LEN5);
 }
 function toEverosTurnMessages3(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
   const out = [];
@@ -7878,6 +8066,62 @@ __export(transcript_exports6, {
   turnToTaggedMessages: () => turnToTaggedMessages10
 });
 
+// clients/plugins/dsh/hooks/scripts/lib/command-input.js
+var COMMAND6 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
+var SKILL_LINK6 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
+var IDE_TAG6 = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
+function literalInput6(prompt) {
+  const text = String(prompt ?? "").trim();
+  if (!text.includes("<")) return text;
+  let end = 0, literal = "", open = null;
+  for (const match of text.matchAll(IDE_TAG6)) {
+    if (open) {
+      if (!match[1] || match[2] !== open) return "";
+      open = null;
+      end = match.index + match[0].length;
+      continue;
+    }
+    if (match[1]) return "";
+    const before = text.slice(end, match.index).trim();
+    if (before && literal) return "";
+    literal ||= before;
+    open = match[2];
+  }
+  const after = text.slice(end).trim();
+  if (open || literal && after) return "";
+  const value = literal || after;
+  return /<\/?[a-z_][\w-]*(?:\s[^>]*)?>/i.test(value) ? "" : value;
+}
+function parseCommand6(prompt) {
+  const raw = literalInput6(prompt);
+  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
+  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
+  const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
+  if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
+  if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
+  if (/^(?:confirm everos sign-in|\u786e\u8ba4\u767b\u5f55\s*EverOS|everos +web) +[0-9]{6}$/i.test(raw)) {
+    return { name: "web", error: "Use the sign-in command from your browser." };
+  }
+  const web = /^(?:[/$]everos:web|\/everos-web|\/everos +web)(?: +([^\r\n]+))?$/i.exec(raw.replace(SKILL_LINK6, "$1"));
+  if (web) {
+    if (!web[1]) return { name: "web" };
+    return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
+  }
+  const text = raw.replace(SKILL_LINK6, "$1");
+  const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
+  if (sync) {
+    let project = sync[1]?.trim();
+    if (project && (project.startsWith('"') && project.endsWith('"') || project.startsWith("'") && project.endsWith("'"))) {
+      project = project.slice(1, -1).trim();
+    }
+    if (project === "--personal") return { name: "sync", personal: true };
+    if (project?.startsWith("--")) return { name: "sync", error: "Use sync [project name or id] or sync --personal, without combining them." };
+    return { name: "sync", ...project !== void 0 ? { project } : {} };
+  }
+  const m = COMMAND6.exec(text);
+  return m ? { name: (m[1] ?? m[2]).toLowerCase() } : null;
+}
+
 // clients/plugins/dsh/hooks/scripts/lib/constants.js
 var AGENT_NAME6 = "dsh";
 var COMMAND_PREFIX6 = "/everos-";
@@ -7897,76 +8141,6 @@ var STATE_MAX_COMMITTED_IDS6 = 8;
 var STATE_MAX_ALLOWED_TURNS6 = 200;
 var STATE_MAX_COMPACTIONS6 = 100;
 var STATE_MAX_LEDGER_IDS6 = 500;
-
-// clients/plugins/dsh/hooks/scripts/lib/tokens.js
-import { inflateSync as inflateSync6 } from "node:zlib";
-var BMP_COSTS6 = inflateSync6(Buffer.from(
-  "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",
-  "base64"
-));
-
-// clients/plugins/dsh/hooks/scripts/lib/query.js
-var NOISE_TAGS6 = [
-  "system-reminder",
-  "ide_selection",
-  "command-name",
-  "command-message",
-  "command-args",
-  "local-command-stdout",
-  "local-command-caveat",
-  "everos_memory",
-  "attachment",
-  "function_results",
-  "tool_result",
-  // The host wraps these in a user entry that carries promptSource, so they
-  // look exactly like something the user typed.
-  "task-notification",
-  "ide_opened_file",
-  // AMUX appends where its terminals run to the end of the prompt, for the agent;
-  // over a thousand characters, it would fill the query and be clipped mid-block.
-  "amux_terminal_context",
-  "amux_output_style",
-  // Codex may append this to a command's user message in its rollout.
-  "environment_context"
-];
-var PAIRED_NOISE6 = new RegExp(`<(${NOISE_TAGS6.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
-var STRAY_NOISE6 = new RegExp(`<\\/?(${NOISE_TAGS6.join("|")})\\b[^>]*>`, "gi");
-function stripHostWrappers6(s) {
-  return String(s ?? "").replace(PAIRED_NOISE6, "").replace(STRAY_NOISE6, "");
-}
-
-// clients/plugins/dsh/hooks/scripts/lib/command-input.js
-var COMMAND6 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
-var SKILL_LINK6 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
-function parseCommand6(prompt) {
-  const raw = String(prompt ?? "").trim();
-  const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
-  if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
-  const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
-  if (consent) return { name: "confirm", code: consent[1].toLowerCase() };
-  if (/^(?:open everos(?: web)?|\u6253\u5f00\s*EverOS\s*\u7f51\u9875(?:\u7248)?)$/i.test(raw)) return { name: "web" };
-  if (/^(?:confirm everos sign-in|\u786e\u8ba4\u767b\u5f55\s*EverOS|everos +web) +[0-9]{6}$/i.test(raw)) {
-    return { name: "web", error: "Use the sign-in command from your browser." };
-  }
-  const web = /^(?:[/$]everos:web|\/everos-web|\/everos +web)(?: +([^\r\n]+))?$/i.exec(raw.replace(SKILL_LINK6, "$1"));
-  if (web) {
-    if (!web[1]) return { name: "web" };
-    return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
-  }
-  const text = stripHostWrappers6(String(prompt ?? "")).trim().replace(SKILL_LINK6, "$1");
-  const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
-  if (sync) {
-    let project = sync[1]?.trim();
-    if (project && (project.startsWith('"') && project.endsWith('"') || project.startsWith("'") && project.endsWith("'"))) {
-      project = project.slice(1, -1).trim();
-    }
-    if (project === "--personal") return { name: "sync", personal: true };
-    if (project?.startsWith("--")) return { name: "sync", error: "Use sync [project name or id] or sync --personal, without combining them." };
-    return { name: "sync", ...project !== void 0 ? { project } : {} };
-  }
-  const m = COMMAND6.exec(text);
-  return m ? { name: (m[1] ?? m[2]).toLowerCase() } : null;
-}
 
 // clients/plugins/dsh/hooks/scripts/lib/state.js
 import fs10 from "node:fs";
@@ -8003,6 +8177,9 @@ var CONNECTION_SCOPED_KEYS6 = [
   "project",
   "boundProject",
   "initialProject",
+  "personalCheck",
+  "autoConfirmed",
+  "autoPaused",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -8112,6 +8289,9 @@ function parseConnectionFields6(raw) {
   return {
     destination: destination2,
     ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
+    ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
+    ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
+    ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -8151,8 +8331,18 @@ function parseSavedConnections6(raw) {
   }
   return Object.keys(out).length > 0 ? out : void 0;
 }
+function validInitialProject6(state) {
+  if (!isPlainObject6(state)) return false;
+  if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("personalCheck" in state) {
+    const check = state.personalCheck;
+    return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
+  }
+  return !("initialProject" in state) || state.initialProject === null || typeof state.initialProject === "string" && state.initialProject.trim().length > 0;
+}
 function isValidDiskState6(raw) {
-  if (!isPlainObject6(raw)) return false;
+  if (!validInitialProject6(raw)) return false;
+  if (isPlainObject6(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject6)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
@@ -8397,6 +8587,26 @@ function mutateState6(dataDir, hostSessionId, mutator, options = {}) {
     releaseLock6(lockPath);
   }
 }
+function recordTurnAuth6(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
+  if (!turnId) {
+    if (!denied) return { ok: true, written: false };
+    return mutateState6(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
+  }
+  return mutateState6(dataDir, hostSessionId, (cur) => {
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    const auth = {
+      ...cur.turnAuth ?? {},
+      [turnId]: {
+        privacyGen,
+        ...connKey ? { connKey } : {},
+        ...denied ? { denied: true } : {}
+      }
+    };
+    const keys = Object.keys(auth);
+    for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS6))) delete auth[stale];
+    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+  });
+}
 
 // clients/plugins/dsh/hooks/scripts/lib/compaction.js
 function hasTrustedFrontier4(state, scan, transcriptPath = null) {
@@ -8532,9 +8742,10 @@ function syncCompactionPolicy4(scan, state, { engineLastSeq, transcriptPath = nu
 var CREDENTIAL_RE6 = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
 var BARE_TEAM_CODE_RE6 = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
 var JOIN_TOOL_TAIL6 = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
+var PRIVATE_CONTROL6 = /\beveros[: -](?:web +[0-9]{6}|confirm +[a-f0-9]{8}|profile +add +here +[a-f0-9]{16,128})\b/i;
 function includesCredential6(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return CREDENTIAL_RE6.test(text) || BARE_TEAM_CODE_RE6.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+  return CREDENTIAL_RE6.test(text) || PRIVATE_CONTROL6.test(text) || BARE_TEAM_CODE_RE6.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
 }
 function isJoinToolName6(name) {
   const raw = unwrapString6(name);
@@ -8702,8 +8913,8 @@ function stableMessageId4(prefix, seed) {
   if (clean2 && clean2.length <= MESSAGE_ID_MAX_LEN6 && /^[A-Za-z0-9._:-]+$/.test(clean2)) {
     return clean2;
   }
-  const digest = crypto5.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
-  return `${prefix}_${digest}`.slice(0, MESSAGE_ID_MAX_LEN6);
+  const digest2 = crypto5.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
+  return `${prefix}_${digest2}`.slice(0, MESSAGE_ID_MAX_LEN6);
 }
 function toEverosTurnMessages4(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
   const out = [];
@@ -9340,68 +9551,34 @@ __export(transcript_exports7, {
   turnToTaggedMessages: () => turnToTaggedMessages12
 });
 
-// clients/plugins/cursor/hooks/scripts/lib/constants.js
-var AGENT_NAME7 = "cursor";
-var COMMAND_PREFIX7 = "/everos:";
-var AGENT_MEMORY_TYPES7 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
-var AGENT_LEAF_TYPES7 = ["state", "experience", "constraint"];
-var CONSOLIDATE_IDLE_MS7 = 4 * 60 * 60 * 1e3;
-var CONSOLIDATE_CHECK_INTERVAL_MS7 = 5 * 60 * 1e3;
-var CONSOLIDATE_FAIL_COOLDOWN_MS7 = 15 * 60 * 1e3;
-var ADD_MAX_MESSAGES7 = 500;
-var TOOL_RESULT_MAX_CHARS7 = 2e4;
-var MESSAGE_ID_MAX_LEN7 = 128;
-var ARTIFACT_MAX_BYTES7 = 10 * 1024 * 1024;
-var STATE_LOCK_TIMEOUT_MS7 = 150;
-var STATE_COMMAND_LOCK_TIMEOUT_MS7 = 500;
-var STATE_MAX_PROMPTS7 = 20;
-var STATE_MAX_COMMITTED_IDS7 = 8;
-var STATE_MAX_ALLOWED_TURNS7 = 200;
-var STATE_MAX_COMPACTIONS7 = 100;
-var STATE_MAX_LEDGER_IDS7 = 500;
-
-// clients/plugins/cursor/hooks/scripts/lib/tokens.js
-import { inflateSync as inflateSync7 } from "node:zlib";
-var BMP_COSTS7 = inflateSync7(Buffer.from(
-  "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",
-  "base64"
-));
-
-// clients/plugins/cursor/hooks/scripts/lib/query.js
-var NOISE_TAGS7 = [
-  "system-reminder",
-  "ide_selection",
-  "command-name",
-  "command-message",
-  "command-args",
-  "local-command-stdout",
-  "local-command-caveat",
-  "everos_memory",
-  "attachment",
-  "function_results",
-  "tool_result",
-  // The host wraps these in a user entry that carries promptSource, so they
-  // look exactly like something the user typed.
-  "task-notification",
-  "ide_opened_file",
-  // AMUX appends where its terminals run to the end of the prompt, for the agent;
-  // over a thousand characters, it would fill the query and be clipped mid-block.
-  "amux_terminal_context",
-  "amux_output_style",
-  // Codex may append this to a command's user message in its rollout.
-  "environment_context"
-];
-var PAIRED_NOISE7 = new RegExp(`<(${NOISE_TAGS7.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
-var STRAY_NOISE7 = new RegExp(`<\\/?(${NOISE_TAGS7.join("|")})\\b[^>]*>`, "gi");
-function stripHostWrappers7(s) {
-  return String(s ?? "").replace(PAIRED_NOISE7, "").replace(STRAY_NOISE7, "");
-}
-
 // clients/plugins/cursor/hooks/scripts/lib/command-input.js
 var COMMAND7 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK7 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
+var IDE_TAG7 = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
+function literalInput7(prompt) {
+  const text = String(prompt ?? "").trim();
+  if (!text.includes("<")) return text;
+  let end = 0, literal = "", open = null;
+  for (const match of text.matchAll(IDE_TAG7)) {
+    if (open) {
+      if (!match[1] || match[2] !== open) return "";
+      open = null;
+      end = match.index + match[0].length;
+      continue;
+    }
+    if (match[1]) return "";
+    const before = text.slice(end, match.index).trim();
+    if (before && literal) return "";
+    literal ||= before;
+    open = match[2];
+  }
+  const after = text.slice(end).trim();
+  if (open || literal && after) return "";
+  const value = literal || after;
+  return /<\/?[a-z_][\w-]*(?:\s[^>]*)?>/i.test(value) ? "" : value;
+}
 function parseCommand7(prompt) {
-  const raw = String(prompt ?? "").trim();
+  const raw = literalInput7(prompt);
   const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
   if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
@@ -9415,7 +9592,7 @@ function parseCommand7(prompt) {
     if (!web[1]) return { name: "web" };
     return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
   }
-  const text = stripHostWrappers7(String(prompt ?? "")).trim().replace(SKILL_LINK7, "$1");
+  const text = raw.replace(SKILL_LINK7, "$1");
   const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
   if (sync) {
     let project = sync[1]?.trim();
@@ -9434,9 +9611,10 @@ function parseCommand7(prompt) {
 var CREDENTIAL_RE7 = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
 var BARE_TEAM_CODE_RE7 = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
 var JOIN_TOOL_TAIL7 = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
+var PRIVATE_CONTROL7 = /\beveros[: -](?:web +[0-9]{6}|confirm +[a-f0-9]{8}|profile +add +here +[a-f0-9]{16,128})\b/i;
 function includesCredential7(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return CREDENTIAL_RE7.test(text) || BARE_TEAM_CODE_RE7.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
+  return CREDENTIAL_RE7.test(text) || PRIVATE_CONTROL7.test(text) || BARE_TEAM_CODE_RE7.test(text) || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text) || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
 }
 function isJoinToolName7(name) {
   const raw = unwrapString7(name);
@@ -9542,6 +9720,28 @@ function omitMemoryCleanupTurns5(items, getMessage = (item) => item) {
 
 // clients/plugins/cursor/hooks/scripts/lib/generic-turn.js
 import crypto6 from "node:crypto";
+
+// clients/plugins/cursor/hooks/scripts/lib/constants.js
+var AGENT_NAME7 = "cursor";
+var COMMAND_PREFIX7 = "/everos:";
+var AGENT_MEMORY_TYPES7 = ["agent_node", "constraint_context", "state", "constraint", "experience"];
+var AGENT_LEAF_TYPES7 = ["state", "experience", "constraint"];
+var CONSOLIDATE_IDLE_MS7 = 4 * 60 * 60 * 1e3;
+var CONSOLIDATE_CHECK_INTERVAL_MS7 = 5 * 60 * 1e3;
+var CONSOLIDATE_FAIL_COOLDOWN_MS7 = 15 * 60 * 1e3;
+var ADD_MAX_MESSAGES7 = 500;
+var TOOL_RESULT_MAX_CHARS7 = 2e4;
+var MESSAGE_ID_MAX_LEN7 = 128;
+var ARTIFACT_MAX_BYTES7 = 10 * 1024 * 1024;
+var STATE_LOCK_TIMEOUT_MS7 = 150;
+var STATE_COMMAND_LOCK_TIMEOUT_MS7 = 500;
+var STATE_MAX_PROMPTS7 = 20;
+var STATE_MAX_COMMITTED_IDS7 = 8;
+var STATE_MAX_ALLOWED_TURNS7 = 200;
+var STATE_MAX_COMPACTIONS7 = 100;
+var STATE_MAX_LEDGER_IDS7 = 500;
+
+// clients/plugins/cursor/hooks/scripts/lib/generic-turn.js
 var INJECTED_EVEROS_CONTEXT5 = /<everos_context\b[^>]*>[\s\S]*?<\/everos_context>/gi;
 var INJECTED_EVEROS_BLOCK5 = /(?:<everos_(?:memory|team_rules|live_work|project_overview)\b[^>]*>[\s\S]*?<\/everos_(?:memory|team_rules|live_work|project_overview)>|\[EverOS command result — tell the user verbatim[^\]]*\][\s\S]*?(?=\n\n|$))/gi;
 var INVITE_CODE_RE5 = /evr-inv-[a-z2-7]+/gi;
@@ -9604,8 +9804,8 @@ function stableMessageId5(prefix, seed) {
   if (clean2 && clean2.length <= MESSAGE_ID_MAX_LEN7 && /^[A-Za-z0-9._:-]+$/.test(clean2)) {
     return clean2;
   }
-  const digest = crypto6.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
-  return `${prefix}_${digest}`.slice(0, MESSAGE_ID_MAX_LEN7);
+  const digest2 = crypto6.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
+  return `${prefix}_${digest2}`.slice(0, MESSAGE_ID_MAX_LEN7);
 }
 function toEverosTurnMessages5(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
   const out = [];
@@ -9782,6 +9982,9 @@ var CONNECTION_SCOPED_KEYS7 = [
   "project",
   "boundProject",
   "initialProject",
+  "personalCheck",
+  "autoConfirmed",
+  "autoPaused",
   "destination",
   "engineSessionId",
   "personalConfirmed",
@@ -9891,6 +10094,9 @@ function parseConnectionFields7(raw) {
   return {
     destination: destination2,
     ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
+    ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
+    ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
+    ...destination2 === "auto" && raw?.personalCheck !== void 0 ? { personalCheck: raw.personalCheck } : {},
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
@@ -9930,8 +10136,18 @@ function parseSavedConnections7(raw) {
   }
   return Object.keys(out).length > 0 ? out : void 0;
 }
+function validInitialProject7(state) {
+  if (!isPlainObject7(state)) return false;
+  if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
+  if ("personalCheck" in state) {
+    const check = state.personalCheck;
+    return state.initialProject === null && (check === "blocked" || check === "verified" || Array.isArray(check) && check.length >= 1 && check.length <= 2 && check.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)));
+  }
+  return !("initialProject" in state) || state.initialProject === null || typeof state.initialProject === "string" && state.initialProject.trim().length > 0;
+}
 function isValidDiskState7(raw) {
-  if (!isPlainObject7(raw)) return false;
+  if (!validInitialProject7(raw)) return false;
+  if (isPlainObject7(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject7)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
@@ -10175,6 +10391,26 @@ function mutateState7(dataDir, hostSessionId, mutator, options = {}) {
   } finally {
     releaseLock7(lockPath);
   }
+}
+function recordTurnAuth7(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false }) {
+  if (!turnId) {
+    if (!denied) return { ok: true, written: false };
+    return mutateState7(dataDir, hostSessionId, (s) => s.hadOffGap ? null : { ...s, hadOffGap: true });
+  }
+  return mutateState7(dataDir, hostSessionId, (cur) => {
+    if (!denied && (!cur.upload || (cur.privacyGen ?? 0) !== privacyGen)) return null;
+    const auth = {
+      ...cur.turnAuth ?? {},
+      [turnId]: {
+        privacyGen,
+        ...connKey ? { connKey } : {},
+        ...denied ? { denied: true } : {}
+      }
+    };
+    const keys = Object.keys(auth);
+    for (const stale of keys.slice(0, Math.max(0, keys.length - STATE_MAX_PROMPTS7))) delete auth[stale];
+    return { ...cur, turnAuth: auth, ...denied ? { hadOffGap: true } : {} };
+  });
 }
 
 // clients/plugins/cursor/hooks/scripts/lib/compaction.js
@@ -10796,7 +11032,7 @@ async function readLatestTurn2(transcriptPath, fallback, { userId = "user", agen
 }
 
 // clients/plugins/claude-code/hooks/scripts/lib/sync-history.js
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 
 // clients/plugins/claude-code/hooks/scripts/lib/compaction.js
 function hasTrustedFrontier6(state, scan, transcriptPath = null) {
@@ -11037,6 +11273,9 @@ function allowContext(next, turnId, transcriptPath) {
   if (transcriptPath) next.allowedTurnsPath = transcriptPath;
 }
 
+// clients/plugins/claude-code/hooks/scripts/lib/session.js
+import { createHash as createHash12 } from "node:crypto";
+
 // clients/plugins/claude-code/hooks/scripts/lib/anchors.js
 import { execFileSync } from "node:child_process";
 function defaultGitRunner(args, cwd) {
@@ -11086,6 +11325,23 @@ function resolveAnchors(cwd, gitRunner = defaultGitRunner) {
   return anchors;
 }
 
+// clients/plugins/claude-code/hooks/scripts/lib/connection-policy.js
+function sameIdentity(expected, actual) {
+  const id = actual?.subject?.id;
+  return typeof id === "string" && !!id.trim() && !actual.management && (!expected.subject || expected.subject === id) && (!expected.spaceId || expected.spaceId === actual.space_id);
+}
+function writable(project) {
+  return Boolean(project?.id && !project.archived_at && (project.access === "admin" || project.access === "member"));
+}
+function recordingBlock(scope, projects, projectId) {
+  if (typeof scope?.outside_projects !== "boolean" || !(scope.project_ids === null || Array.isArray(scope.project_ids))) return "scope";
+  if (!Array.isArray(projects)) return "identity";
+  if (projectId === void 0) return "unresolved";
+  if (projectId === null) return scope.outside_projects ? null : "outside";
+  if (!projects.some((p) => p?.id === projectId && writable(p))) return "read_only";
+  return scope.project_ids === null || scope.project_ids.includes(projectId) ? null : "excluded";
+}
+
 // clients/plugins/claude-code/hooks/scripts/lib/everos.js
 var EverosError = class extends Error {
   constructor(status2, code, message, details) {
@@ -11124,11 +11380,12 @@ function createClient(config) {
     try {
       res = await fetchImpl(`${url}/api/v3${path16}`, {
         method,
-        ...identity || path16 === "/web-login/approve" ? { redirect: "error" } : {},
+        redirect: "error",
         signal,
         headers: {
           authorization: `Bearer ${key}`,
           ...path16 === "/memories/search" ? { "x-source": "hook" } : {},
+          ...path16 === "/me/assistant-scope" && method === "GET" ? { "X-EverOS-Recording-Check": "1" } : {},
           // a form sets its own type, with the boundary
           ...body === void 0 || form ? {} : { "content-type": "application/json" }
         },
@@ -11171,8 +11428,19 @@ function createClient(config) {
     assistantScope(signal) {
       return call("GET", "/me/assistant-scope", void 0, signal, true);
     },
-    me(signal) {
-      return call("GET", "/me", void 0, signal);
+    async recordingCheck(hashes, signal) {
+      const result = await call("POST", "/me/recording-check", { anchor_hashes: hashes }, signal);
+      if (typeof result?.pause !== "boolean") {
+        throw new EverosError(0, "INVALID_CHECK", "Could not verify the recording destination.");
+      }
+      return result.pause;
+    },
+    async me(signal) {
+      const me = await call("GET", "/me", void 0, signal, true);
+      if ((config.subject || config.spaceId) && !sameIdentity(config, me)) {
+        throw new EverosError(403, "IDENTITY_MISMATCH", "Could not verify the saved connection.");
+      }
+      return me;
     },
     status(signal) {
       return call("GET", "/status", void 0, signal);
@@ -11317,6 +11585,7 @@ function noteProject(dataDir, hostSessionId, projectId, mode) {
     return {
       ...state,
       project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      autoConfirmed: state.destination === "auto" && projectId !== void 0 && state.initialProject === projectId,
       personalConfirmed: state.destination === "personal" && projectId === null,
       ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
     };
@@ -11355,6 +11624,9 @@ async function openSession(client, { hostSessionId, dataDir, cwd, memory, signal
   };
   const checkLatest = (session) => {
     const latest = currentBinding();
+    if (resolved && session?.project_id !== (project ?? null)) {
+      throw new EverosError(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+    }
     if (personal || latest.destination === "personal") return requirePersonal(session);
     if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
       throw new EverosError(409, "conflict", "session destination changed while opening; refusing to write to a different project");
@@ -11371,21 +11643,36 @@ async function openSession(client, { hostSessionId, dataDir, cwd, memory, signal
       return session;
     } catch (error) {
       const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
+      if (error.modeReverifyFailed || error.code === "DESTINATION_CHANGED") throw error;
       if (error.status === 409 && nowPersonal) {
         const existing = requirePersonal(await client.getSession(id, signal));
         saveIdentity(true);
         return existing;
       }
-      if (error.status === 409) saveIdentity();
+      if (error.status === 409 && resolved && destination2 === "auto") {
+        const existing = checkLatest(await client.getSession(id, signal));
+        saveIdentity();
+        return existing;
+      }
+      if (error.status === 409 && !resolved) saveIdentity();
       if (error.status !== 410 || probes === 16) throw error;
       id = nextEngineSessionId(base, attempt++);
+      if (resolved && destination2 === "auto" && !binding.autoConfirmed && !binding.hasEngineTurns && !binding.wrote) {
+        const replacement = await client.getSession(id, signal).catch((probe) => {
+          if (probe.status === 404 || probe.status === 410) return null;
+          throw probe;
+        });
+        if (!replacement || replacement.project_id !== (project ?? null)) throw error;
+      }
     }
   }
 }
-async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal });
-  if (!allowed) throw new EverosError(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  if (!allowed) {
+    if (!replayingHistory) recordTurnAuth(dataDir, hostSessionId, null, { denied: true });
+    throw new EverosError(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  }
   let project;
   let lastSeq = 1;
   try {
@@ -11407,7 +11694,13 @@ async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory
     noteProject(dataDir, hostSessionId, project, session?.mode);
     debug(`session ${session.id}: project ${project ?? "none"}`);
   } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState(dataDir, hostSessionId).destination !== "auto") throw error;
+    if (!allowed.unrestricted && (error.status === 410 || error.code === "DESTINATION_CHANGED")) {
+      mutateState(dataDir, hostSessionId, (state) => {
+        if (state.destination !== "auto" || state.initialProject !== (allowed.project?.id ?? null) || state.connKey !== allowed.connKey || state.privacyGen !== allowed.privacyGen) return null;
+        return { ...state, autoPaused: true };
+      });
+    }
+    if (!allowed.unrestricted || error.status !== 409 || error.modeReverifyFailed || readState(dataDir, hostSessionId).destination !== "auto") throw error;
     try {
       const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
       project = existing.project_id;
@@ -11421,9 +11714,6 @@ async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory
     noteProject(dataDir, hostSessionId, project);
     debug(`session ${engineSessionIdFor(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
   }
-  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
-    throw new EverosError(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
-  }
   return { id: engineSessionIdFor(dataDir, hostSessionId), project, lastSeq };
 }
 function spelled(kind, value) {
@@ -11433,7 +11723,10 @@ function spelled(kind, value) {
   return `${kind}=${text}`;
 }
 async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal }) {
-  const { destination: destination2, boundProject, writeMode, initialProject } = readState(dataDir, hostSessionId);
+  const state = readState(dataDir, hostSessionId);
+  const { destination: destination2, boundProject, writeMode } = state;
+  const initialProject = state.initialProject !== void 0 ? state.initialProject : state.project === null ? null : state.project?.id;
+  if (state.autoPaused) return { project: void 0, writeMode };
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
@@ -11441,56 +11734,82 @@ async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal
     const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
     const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    if (initialProject !== void 0 && initialProject !== existing.project_id) return { project: void 0, writeMode };
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
   }
+  if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+    return { project: void 0, writeMode };
+  }
   if (initialProject !== void 0) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors(cwd);
-  const mine = (me?.projects ?? []).filter(writable);
-  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  const mine = me?.projects;
+  if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
   let held;
   try {
     held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+    if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
+      return { project: void 0, writeMode };
+    }
   } catch {
     return { project: void 0, writeMode };
   }
+  const hitsFor = (attempt) => new Set(attempt.map((a) => spelled(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
   const hits = (attempt) => {
-    const wanted = new Set(attempt.map((a) => spelled(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled(a.kind, a.value))));
   };
-  for (const attempt of [anchors, anchors.slice(0, 1)]) {
-    const found = hits(attempt);
-    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  const all = hits(anchors);
+  if (!all.length) {
+    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash12("sha256").update(anchor).digest("hex"));
+    return { project: null, writeMode, personalCheck };
   }
-  return { project: void 0, writeMode };
-}
-function writable(p) {
-  return !p.archived_at && (p.access === "member" || p.access === "admin");
+  const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
+  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
 }
 async function automaticDestination(client, options) {
+  return (await automaticDecision(client, options)).destination;
+}
+async function automaticDecision(client, options) {
+  const paused = (reason2) => ({ destination: null, reason: reason2 });
   const { hostSessionId, dataDir, signal } = options;
   const start2 = readStateDetail(dataDir, hostSessionId);
-  if (!start2.ok || !start2.state.upload) return null;
+  if (!start2.ok || !start2.state.upload) return paused("local");
   const scope = await assistantScope(client, signal);
-  if (!scope) return null;
-  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
-    return { unrestricted: true };
-  }
+  if (!scope) return paused("scope");
   const me = options.me ?? await client.me(signal);
-  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  if (!sameIdentity({}, me) || !Array.isArray(me.projects)) return paused("identity");
   const where = await sessionLocation(client, { ...options, me });
-  if (where.project === void 0) return null;
+  if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
   const saved = mutateState(dataDir, hostSessionId, (state) => {
     if (state.connKey !== start2.state.connKey || !state.upload) return null;
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck };
   });
-  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
-  if (id === null) return scope.outside_projects ? where : null;
-  if (!me.projects.some((p) => p.id === id && writable(p))) return null;
-  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
+  const check = saved.state.personalCheck;
+  if (check === "blocked") return paused("former_project");
+  const reason = recordingBlock(scope, me.projects, id);
+  if (reason) return paused(reason);
+  if (Array.isArray(check)) {
+    let stop;
+    try {
+      stop = await client.recordingCheck(check, signal);
+    } catch (error) {
+      return paused(error.status === 404 ? "check_unavailable" : "scope");
+    }
+    if (typeof stop !== "boolean") return paused("scope");
+    const verified = mutateState(dataDir, hostSessionId, (state) => {
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
+      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+    });
+    if (!verified.written) return paused("changed");
+    if (stop) return paused("former_project");
+  }
+  const { personalCheck: _private, ...destination2 } = where;
+  return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
   const detail = readStateDetail(dataDir, hostSessionId);
@@ -11642,7 +11961,7 @@ function ensureMessageId(message) {
       type: tc.type ?? "function"
     }))
   });
-  const message_id = "gen_msg_" + createHash12("md5").update(canonical, "utf8").digest("hex");
+  const message_id = "gen_msg_" + createHash13("md5").update(canonical, "utf8").digest("hex");
   return { ...message, message_id };
 }
 function forCurrentConnection(rows2, state, key) {
@@ -11703,6 +12022,7 @@ async function syncHistory(client, hostSessionId, input, { config, debug, snapsh
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
     const info = await ensureSessionDetail(client, {
+      replayingHistory: true,
       hostSessionId,
       dataDir: config.dataDir,
       cwd: input.cwd ?? process.cwd(),
@@ -11848,7 +12168,7 @@ async function syncHistory(client, hostSessionId, input, { config, debug, snapsh
 }
 
 // clients/plugins/codex/hooks/scripts/lib/sync-history.js
-import { createHash as createHash13 } from "node:crypto";
+import { createHash as createHash15 } from "node:crypto";
 
 // clients/plugins/codex/hooks/scripts/lib/compaction.js
 function hasTrustedFrontier7(state, scan, transcriptPath = null) {
@@ -12089,6 +12409,9 @@ function allowContext2(next, turnId, transcriptPath) {
   if (transcriptPath) next.allowedTurnsPath = transcriptPath;
 }
 
+// clients/plugins/codex/hooks/scripts/lib/session.js
+import { createHash as createHash14 } from "node:crypto";
+
 // clients/plugins/codex/hooks/scripts/lib/anchors.js
 import { execFileSync as execFileSync2 } from "node:child_process";
 function defaultGitRunner2(args, cwd) {
@@ -12136,6 +12459,23 @@ function resolveAnchors2(cwd, gitRunner = defaultGitRunner2) {
   const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
   if (where) anchors.push(`path=${where}`);
   return anchors;
+}
+
+// clients/plugins/codex/hooks/scripts/lib/connection-policy.js
+function sameIdentity2(expected, actual) {
+  const id = actual?.subject?.id;
+  return typeof id === "string" && !!id.trim() && !actual.management && (!expected.subject || expected.subject === id) && (!expected.spaceId || expected.spaceId === actual.space_id);
+}
+function writable2(project) {
+  return Boolean(project?.id && !project.archived_at && (project.access === "admin" || project.access === "member"));
+}
+function recordingBlock2(scope, projects, projectId) {
+  if (typeof scope?.outside_projects !== "boolean" || !(scope.project_ids === null || Array.isArray(scope.project_ids))) return "scope";
+  if (!Array.isArray(projects)) return "identity";
+  if (projectId === void 0) return "unresolved";
+  if (projectId === null) return scope.outside_projects ? null : "outside";
+  if (!projects.some((p) => p?.id === projectId && writable2(p))) return "read_only";
+  return scope.project_ids === null || scope.project_ids.includes(projectId) ? null : "excluded";
 }
 
 // clients/plugins/codex/hooks/scripts/lib/everos.js
@@ -12201,6 +12541,7 @@ function noteProject2(dataDir, hostSessionId, projectId, mode) {
     return {
       ...state,
       project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      autoConfirmed: state.destination === "auto" && projectId !== void 0 && state.initialProject === projectId,
       personalConfirmed: state.destination === "personal" && projectId === null,
       ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
     };
@@ -12239,6 +12580,9 @@ async function openSession2(client, { hostSessionId, dataDir, cwd, memory, signa
   };
   const checkLatest = (session) => {
     const latest = currentBinding();
+    if (resolved && session?.project_id !== (project ?? null)) {
+      throw new EverosError2(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+    }
     if (personal || latest.destination === "personal") return requirePersonal(session);
     if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
       throw new EverosError2(409, "conflict", "session destination changed while opening; refusing to write to a different project");
@@ -12255,21 +12599,36 @@ async function openSession2(client, { hostSessionId, dataDir, cwd, memory, signa
       return session;
     } catch (error) {
       const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
+      if (error.modeReverifyFailed || error.code === "DESTINATION_CHANGED") throw error;
       if (error.status === 409 && nowPersonal) {
         const existing = requirePersonal(await client.getSession(id, signal));
         saveIdentity(true);
         return existing;
       }
-      if (error.status === 409) saveIdentity();
+      if (error.status === 409 && resolved && destination2 === "auto") {
+        const existing = checkLatest(await client.getSession(id, signal));
+        saveIdentity();
+        return existing;
+      }
+      if (error.status === 409 && !resolved) saveIdentity();
       if (error.status !== 410 || probes === 16) throw error;
       id = nextEngineSessionId2(base, attempt++);
+      if (resolved && destination2 === "auto" && !binding.autoConfirmed && !binding.hasEngineTurns && !binding.wrote) {
+        const replacement = await client.getSession(id, signal).catch((probe) => {
+          if (probe.status === 404 || probe.status === 410) return null;
+          throw probe;
+        });
+        if (!replacement || replacement.project_id !== (project ?? null)) throw error;
+      }
     }
   }
 }
-async function ensureSessionDetail2(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+async function ensureSessionDetail2(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination2(client, { hostSessionId, dataDir, cwd, signal });
-  if (!allowed) throw new EverosError2(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  if (!allowed) {
+    if (!replayingHistory) recordTurnAuth2(dataDir, hostSessionId, null, { denied: true });
+    throw new EverosError2(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  }
   let project;
   let lastSeq = 1;
   try {
@@ -12291,7 +12650,13 @@ async function ensureSessionDetail2(client, { hostSessionId, dataDir, cwd, memor
     noteProject2(dataDir, hostSessionId, project, session?.mode);
     debug(`session ${session.id}: project ${project ?? "none"}`);
   } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState2(dataDir, hostSessionId).destination !== "auto") throw error;
+    if (!allowed.unrestricted && (error.status === 410 || error.code === "DESTINATION_CHANGED")) {
+      mutateState2(dataDir, hostSessionId, (state) => {
+        if (state.destination !== "auto" || state.initialProject !== (allowed.project?.id ?? null) || state.connKey !== allowed.connKey || state.privacyGen !== allowed.privacyGen) return null;
+        return { ...state, autoPaused: true };
+      });
+    }
+    if (!allowed.unrestricted || error.status !== 409 || error.modeReverifyFailed || readState2(dataDir, hostSessionId).destination !== "auto") throw error;
     try {
       const existing = await client.getSession(engineSessionIdFor2(dataDir, hostSessionId), signal);
       project = existing.project_id;
@@ -12305,9 +12670,6 @@ async function ensureSessionDetail2(client, { hostSessionId, dataDir, cwd, memor
     noteProject2(dataDir, hostSessionId, project);
     debug(`session ${engineSessionIdFor2(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
   }
-  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
-    throw new EverosError2(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
-  }
   return { id: engineSessionIdFor2(dataDir, hostSessionId), project, lastSeq };
 }
 function spelled2(kind, value) {
@@ -12317,7 +12679,10 @@ function spelled2(kind, value) {
   return `${kind}=${text}`;
 }
 async function sessionLocation2(client, { hostSessionId, dataDir, cwd, me, signal }) {
-  const { destination: destination2, boundProject, writeMode, initialProject } = readState2(dataDir, hostSessionId);
+  const state = readState2(dataDir, hostSessionId);
+  const { destination: destination2, boundProject, writeMode } = state;
+  const initialProject = state.initialProject !== void 0 ? state.initialProject : state.project === null ? null : state.project?.id;
+  if (state.autoPaused) return { project: void 0, writeMode };
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
@@ -12325,56 +12690,82 @@ async function sessionLocation2(client, { hostSessionId, dataDir, cwd, me, signa
     const existing = await client.getSession(engineSessionIdFor2(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
     const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    if (initialProject !== void 0 && initialProject !== existing.project_id) return { project: void 0, writeMode };
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
   }
+  if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+    return { project: void 0, writeMode };
+  }
   if (initialProject !== void 0) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors2(cwd);
-  const mine = (me?.projects ?? []).filter(writable2);
-  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  const mine = me?.projects;
+  if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
   let held;
   try {
     held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+    if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
+      return { project: void 0, writeMode };
+    }
   } catch {
     return { project: void 0, writeMode };
   }
+  const hitsFor = (attempt) => new Set(attempt.map((a) => spelled2(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
   const hits = (attempt) => {
-    const wanted = new Set(attempt.map((a) => spelled2(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled2(a.kind, a.value))));
   };
-  for (const attempt of [anchors, anchors.slice(0, 1)]) {
-    const found = hits(attempt);
-    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  const all = hits(anchors);
+  if (!all.length) {
+    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash14("sha256").update(anchor).digest("hex"));
+    return { project: null, writeMode, personalCheck };
   }
-  return { project: void 0, writeMode };
-}
-function writable2(p) {
-  return !p.archived_at && (p.access === "member" || p.access === "admin");
+  const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
+  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
 }
 async function automaticDestination2(client, options) {
+  return (await automaticDecision2(client, options)).destination;
+}
+async function automaticDecision2(client, options) {
+  const paused = (reason2) => ({ destination: null, reason: reason2 });
   const { hostSessionId, dataDir, signal } = options;
   const start2 = readStateDetail2(dataDir, hostSessionId);
-  if (!start2.ok || !start2.state.upload) return null;
+  if (!start2.ok || !start2.state.upload) return paused("local");
   const scope = await assistantScope2(client, signal);
-  if (!scope) return null;
-  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
-    return { unrestricted: true };
-  }
+  if (!scope) return paused("scope");
   const me = options.me ?? await client.me(signal);
-  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  if (!sameIdentity2({}, me) || !Array.isArray(me.projects)) return paused("identity");
   const where = await sessionLocation2(client, { ...options, me });
-  if (where.project === void 0) return null;
+  if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
   const saved = mutateState2(dataDir, hostSessionId, (state) => {
     if (state.connKey !== start2.state.connKey || !state.upload) return null;
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck };
   });
-  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
-  if (id === null) return scope.outside_projects ? where : null;
-  if (!me.projects.some((p) => p.id === id && writable2(p))) return null;
-  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
+  const check = saved.state.personalCheck;
+  if (check === "blocked") return paused("former_project");
+  const reason = recordingBlock2(scope, me.projects, id);
+  if (reason) return paused(reason);
+  if (Array.isArray(check)) {
+    let stop;
+    try {
+      stop = await client.recordingCheck(check, signal);
+    } catch (error) {
+      return paused(error.status === 404 ? "check_unavailable" : "scope");
+    }
+    if (typeof stop !== "boolean") return paused("scope");
+    const verified = mutateState2(dataDir, hostSessionId, (state) => {
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
+      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+    });
+    if (!verified.written) return paused("changed");
+    if (stop) return paused("former_project");
+  }
+  const { personalCheck: _private, ...destination2 } = where;
+  return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid2(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
   const detail = readStateDetail2(dataDir, hostSessionId);
@@ -12526,7 +12917,7 @@ function ensureMessageId2(message) {
       type: tc.type ?? "function"
     }))
   });
-  const message_id = "gen_msg_" + createHash13("md5").update(canonical, "utf8").digest("hex");
+  const message_id = "gen_msg_" + createHash15("md5").update(canonical, "utf8").digest("hex");
   return { ...message, message_id };
 }
 function forCurrentConnection2(rows2, state, key) {
@@ -12587,6 +12978,7 @@ async function syncHistory2(client, hostSessionId, input, { config, debug, snaps
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
     const info = await ensureSessionDetail2(client, {
+      replayingHistory: true,
       hostSessionId,
       dataDir: config.dataDir,
       cwd: input.cwd ?? process.cwd(),
@@ -12732,7 +13124,7 @@ async function syncHistory2(client, hostSessionId, input, { config, debug, snaps
 }
 
 // clients/plugins/antigravity/hooks/scripts/lib/sync-history.js
-import { createHash as createHash14 } from "node:crypto";
+import { createHash as createHash17 } from "node:crypto";
 
 // clients/plugins/antigravity/hooks/scripts/lib/progress.js
 function summarizeBatch3(entries) {
@@ -12843,6 +13235,9 @@ function allowContext3(next, turnId, transcriptPath) {
   if (transcriptPath) next.allowedTurnsPath = transcriptPath;
 }
 
+// clients/plugins/antigravity/hooks/scripts/lib/session.js
+import { createHash as createHash16 } from "node:crypto";
+
 // clients/plugins/antigravity/hooks/scripts/lib/anchors.js
 import { execFileSync as execFileSync3 } from "node:child_process";
 function defaultGitRunner3(args, cwd) {
@@ -12891,6 +13286,57 @@ function resolveAnchors3(cwd, gitRunner = defaultGitRunner3) {
   if (where) anchors.push(`path=${where}`);
   return anchors;
 }
+
+// clients/plugins/antigravity/hooks/scripts/lib/connection-policy.js
+function sameIdentity3(expected, actual) {
+  const id = actual?.subject?.id;
+  return typeof id === "string" && !!id.trim() && !actual.management && (!expected.subject || expected.subject === id) && (!expected.spaceId || expected.spaceId === actual.space_id);
+}
+function writable3(project) {
+  return Boolean(project?.id && !project.archived_at && (project.access === "admin" || project.access === "member"));
+}
+function recordingBlock3(scope, projects, projectId) {
+  if (typeof scope?.outside_projects !== "boolean" || !(scope.project_ids === null || Array.isArray(scope.project_ids))) return "scope";
+  if (!Array.isArray(projects)) return "identity";
+  if (projectId === void 0) return "unresolved";
+  if (projectId === null) return scope.outside_projects ? null : "outside";
+  if (!projects.some((p) => p?.id === projectId && writable3(p))) return "read_only";
+  return scope.project_ids === null || scope.project_ids.includes(projectId) ? null : "excluded";
+}
+
+// clients/plugins/antigravity/hooks/scripts/lib/tokens.js
+import { inflateSync as inflateSync3 } from "node:zlib";
+var BMP_COSTS3 = inflateSync3(Buffer.from(
+  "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",
+  "base64"
+));
+
+// clients/plugins/antigravity/hooks/scripts/lib/query.js
+var NOISE_TAGS3 = [
+  "system-reminder",
+  "ide_selection",
+  "command-name",
+  "command-message",
+  "command-args",
+  "local-command-stdout",
+  "local-command-caveat",
+  "everos_memory",
+  "attachment",
+  "function_results",
+  "tool_result",
+  // The host wraps these in a user entry that carries promptSource, so they
+  // look exactly like something the user typed.
+  "task-notification",
+  "ide_opened_file",
+  // AMUX appends where its terminals run to the end of the prompt, for the agent;
+  // over a thousand characters, it would fill the query and be clipped mid-block.
+  "amux_terminal_context",
+  "amux_output_style",
+  // Codex may append this to a command's user message in its rollout.
+  "environment_context"
+];
+var PAIRED_NOISE3 = new RegExp(`<(${NOISE_TAGS3.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
+var STRAY_NOISE3 = new RegExp(`<\\/?(${NOISE_TAGS3.join("|")})\\b[^>]*>`, "gi");
 
 // clients/plugins/antigravity/hooks/scripts/lib/agent-memory.js
 var AGENT_TYPE_SET3 = new Set(AGENT_MEMORY_TYPES3);
@@ -12958,6 +13404,7 @@ function noteProject3(dataDir, hostSessionId, projectId, mode) {
     return {
       ...state,
       project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      autoConfirmed: state.destination === "auto" && projectId !== void 0 && state.initialProject === projectId,
       personalConfirmed: state.destination === "personal" && projectId === null,
       ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
     };
@@ -12996,6 +13443,9 @@ async function openSession3(client, { hostSessionId, dataDir, cwd, memory, signa
   };
   const checkLatest = (session) => {
     const latest = currentBinding();
+    if (resolved && session?.project_id !== (project ?? null)) {
+      throw new EverosError3(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+    }
     if (personal || latest.destination === "personal") return requirePersonal(session);
     if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
       throw new EverosError3(409, "conflict", "session destination changed while opening; refusing to write to a different project");
@@ -13012,21 +13462,36 @@ async function openSession3(client, { hostSessionId, dataDir, cwd, memory, signa
       return session;
     } catch (error) {
       const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
+      if (error.modeReverifyFailed || error.code === "DESTINATION_CHANGED") throw error;
       if (error.status === 409 && nowPersonal) {
         const existing = requirePersonal(await client.getSession(id, signal));
         saveIdentity(true);
         return existing;
       }
-      if (error.status === 409) saveIdentity();
+      if (error.status === 409 && resolved && destination2 === "auto") {
+        const existing = checkLatest(await client.getSession(id, signal));
+        saveIdentity();
+        return existing;
+      }
+      if (error.status === 409 && !resolved) saveIdentity();
       if (error.status !== 410 || probes === 16) throw error;
       id = nextEngineSessionId3(base, attempt++);
+      if (resolved && destination2 === "auto" && !binding.autoConfirmed && !binding.hasEngineTurns && !binding.wrote) {
+        const replacement = await client.getSession(id, signal).catch((probe) => {
+          if (probe.status === 404 || probe.status === 410) return null;
+          throw probe;
+        });
+        if (!replacement || replacement.project_id !== (project ?? null)) throw error;
+      }
     }
   }
 }
-async function ensureSessionDetail3(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+async function ensureSessionDetail3(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination3(client, { hostSessionId, dataDir, cwd, signal });
-  if (!allowed) throw new EverosError3(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  if (!allowed) {
+    if (!replayingHistory) recordTurnAuth3(dataDir, hostSessionId, null, { denied: true });
+    throw new EverosError3(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  }
   let project;
   let lastSeq = 1;
   try {
@@ -13048,7 +13513,13 @@ async function ensureSessionDetail3(client, { hostSessionId, dataDir, cwd, memor
     noteProject3(dataDir, hostSessionId, project, session?.mode);
     debug(`session ${session.id}: project ${project ?? "none"}`);
   } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState3(dataDir, hostSessionId).destination !== "auto") throw error;
+    if (!allowed.unrestricted && (error.status === 410 || error.code === "DESTINATION_CHANGED")) {
+      mutateState3(dataDir, hostSessionId, (state) => {
+        if (state.destination !== "auto" || state.initialProject !== (allowed.project?.id ?? null) || state.connKey !== allowed.connKey || state.privacyGen !== allowed.privacyGen) return null;
+        return { ...state, autoPaused: true };
+      });
+    }
+    if (!allowed.unrestricted || error.status !== 409 || error.modeReverifyFailed || readState3(dataDir, hostSessionId).destination !== "auto") throw error;
     try {
       const existing = await client.getSession(engineSessionIdFor3(dataDir, hostSessionId), signal);
       project = existing.project_id;
@@ -13062,9 +13533,6 @@ async function ensureSessionDetail3(client, { hostSessionId, dataDir, cwd, memor
     noteProject3(dataDir, hostSessionId, project);
     debug(`session ${engineSessionIdFor3(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
   }
-  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
-    throw new EverosError3(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
-  }
   return { id: engineSessionIdFor3(dataDir, hostSessionId), project, lastSeq };
 }
 function spelled3(kind, value) {
@@ -13074,7 +13542,10 @@ function spelled3(kind, value) {
   return `${kind}=${text}`;
 }
 async function sessionLocation3(client, { hostSessionId, dataDir, cwd, me, signal }) {
-  const { destination: destination2, boundProject, writeMode, initialProject } = readState3(dataDir, hostSessionId);
+  const state = readState3(dataDir, hostSessionId);
+  const { destination: destination2, boundProject, writeMode } = state;
+  const initialProject = state.initialProject !== void 0 ? state.initialProject : state.project === null ? null : state.project?.id;
+  if (state.autoPaused) return { project: void 0, writeMode };
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
@@ -13082,56 +13553,82 @@ async function sessionLocation3(client, { hostSessionId, dataDir, cwd, me, signa
     const existing = await client.getSession(engineSessionIdFor3(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
     const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    if (initialProject !== void 0 && initialProject !== existing.project_id) return { project: void 0, writeMode };
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
   }
+  if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+    return { project: void 0, writeMode };
+  }
   if (initialProject !== void 0) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors3(cwd);
-  const mine = (me?.projects ?? []).filter(writable3);
-  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  const mine = me?.projects;
+  if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
   let held;
   try {
     held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+    if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
+      return { project: void 0, writeMode };
+    }
   } catch {
     return { project: void 0, writeMode };
   }
+  const hitsFor = (attempt) => new Set(attempt.map((a) => spelled3(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
   const hits = (attempt) => {
-    const wanted = new Set(attempt.map((a) => spelled3(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled3(a.kind, a.value))));
   };
-  for (const attempt of [anchors, anchors.slice(0, 1)]) {
-    const found = hits(attempt);
-    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  const all = hits(anchors);
+  if (!all.length) {
+    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash16("sha256").update(anchor).digest("hex"));
+    return { project: null, writeMode, personalCheck };
   }
-  return { project: void 0, writeMode };
-}
-function writable3(p) {
-  return !p.archived_at && (p.access === "member" || p.access === "admin");
+  const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
+  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
 }
 async function automaticDestination3(client, options) {
+  return (await automaticDecision3(client, options)).destination;
+}
+async function automaticDecision3(client, options) {
+  const paused = (reason2) => ({ destination: null, reason: reason2 });
   const { hostSessionId, dataDir, signal } = options;
   const start2 = readStateDetail3(dataDir, hostSessionId);
-  if (!start2.ok || !start2.state.upload) return null;
+  if (!start2.ok || !start2.state.upload) return paused("local");
   const scope = await assistantScope3(client, signal);
-  if (!scope) return null;
-  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
-    return { unrestricted: true };
-  }
+  if (!scope) return paused("scope");
   const me = options.me ?? await client.me(signal);
-  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  if (!sameIdentity3({}, me) || !Array.isArray(me.projects)) return paused("identity");
   const where = await sessionLocation3(client, { ...options, me });
-  if (where.project === void 0) return null;
+  if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
   const saved = mutateState3(dataDir, hostSessionId, (state) => {
     if (state.connKey !== start2.state.connKey || !state.upload) return null;
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck };
   });
-  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
-  if (id === null) return scope.outside_projects ? where : null;
-  if (!me.projects.some((p) => p.id === id && writable3(p))) return null;
-  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
+  const check = saved.state.personalCheck;
+  if (check === "blocked") return paused("former_project");
+  const reason = recordingBlock3(scope, me.projects, id);
+  if (reason) return paused(reason);
+  if (Array.isArray(check)) {
+    let stop;
+    try {
+      stop = await client.recordingCheck(check, signal);
+    } catch (error) {
+      return paused(error.status === 404 ? "check_unavailable" : "scope");
+    }
+    if (typeof stop !== "boolean") return paused("scope");
+    const verified = mutateState3(dataDir, hostSessionId, (state) => {
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
+      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+    });
+    if (!verified.written) return paused("changed");
+    if (stop) return paused("former_project");
+  }
+  const { personalCheck: _private, ...destination2 } = where;
+  return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid3(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
   const detail = readStateDetail3(dataDir, hostSessionId);
@@ -13283,7 +13780,7 @@ function ensureMessageId3(message) {
       type: tc.type ?? "function"
     }))
   });
-  const message_id = "gen_msg_" + createHash14("md5").update(canonical, "utf8").digest("hex");
+  const message_id = "gen_msg_" + createHash17("md5").update(canonical, "utf8").digest("hex");
   return { ...message, message_id };
 }
 function forCurrentConnection3(rows2, state, key) {
@@ -13344,6 +13841,7 @@ async function syncHistory3(client, hostSessionId, input, { config, debug, snaps
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
     const info = await ensureSessionDetail3(client, {
+      replayingHistory: true,
       hostSessionId,
       dataDir: config.dataDir,
       cwd: input.cwd ?? process.cwd(),
@@ -13489,7 +13987,7 @@ async function syncHistory3(client, hostSessionId, input, { config, debug, snaps
 }
 
 // clients/plugins/pi/hooks/scripts/lib/sync-history.js
-import { createHash as createHash15 } from "node:crypto";
+import { createHash as createHash19 } from "node:crypto";
 
 // clients/plugins/pi/hooks/scripts/lib/progress.js
 function summarizeBatch4(entries) {
@@ -13600,6 +14098,9 @@ function allowContext4(next, turnId, transcriptPath) {
   if (transcriptPath) next.allowedTurnsPath = transcriptPath;
 }
 
+// clients/plugins/pi/hooks/scripts/lib/session.js
+import { createHash as createHash18 } from "node:crypto";
+
 // clients/plugins/pi/hooks/scripts/lib/anchors.js
 import { execFileSync as execFileSync4 } from "node:child_process";
 function defaultGitRunner4(args, cwd) {
@@ -13648,6 +14149,57 @@ function resolveAnchors4(cwd, gitRunner = defaultGitRunner4) {
   if (where) anchors.push(`path=${where}`);
   return anchors;
 }
+
+// clients/plugins/pi/hooks/scripts/lib/connection-policy.js
+function sameIdentity4(expected, actual) {
+  const id = actual?.subject?.id;
+  return typeof id === "string" && !!id.trim() && !actual.management && (!expected.subject || expected.subject === id) && (!expected.spaceId || expected.spaceId === actual.space_id);
+}
+function writable4(project) {
+  return Boolean(project?.id && !project.archived_at && (project.access === "admin" || project.access === "member"));
+}
+function recordingBlock4(scope, projects, projectId) {
+  if (typeof scope?.outside_projects !== "boolean" || !(scope.project_ids === null || Array.isArray(scope.project_ids))) return "scope";
+  if (!Array.isArray(projects)) return "identity";
+  if (projectId === void 0) return "unresolved";
+  if (projectId === null) return scope.outside_projects ? null : "outside";
+  if (!projects.some((p) => p?.id === projectId && writable4(p))) return "read_only";
+  return scope.project_ids === null || scope.project_ids.includes(projectId) ? null : "excluded";
+}
+
+// clients/plugins/pi/hooks/scripts/lib/tokens.js
+import { inflateSync as inflateSync4 } from "node:zlib";
+var BMP_COSTS4 = inflateSync4(Buffer.from(
+  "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",
+  "base64"
+));
+
+// clients/plugins/pi/hooks/scripts/lib/query.js
+var NOISE_TAGS4 = [
+  "system-reminder",
+  "ide_selection",
+  "command-name",
+  "command-message",
+  "command-args",
+  "local-command-stdout",
+  "local-command-caveat",
+  "everos_memory",
+  "attachment",
+  "function_results",
+  "tool_result",
+  // The host wraps these in a user entry that carries promptSource, so they
+  // look exactly like something the user typed.
+  "task-notification",
+  "ide_opened_file",
+  // AMUX appends where its terminals run to the end of the prompt, for the agent;
+  // over a thousand characters, it would fill the query and be clipped mid-block.
+  "amux_terminal_context",
+  "amux_output_style",
+  // Codex may append this to a command's user message in its rollout.
+  "environment_context"
+];
+var PAIRED_NOISE4 = new RegExp(`<(${NOISE_TAGS4.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
+var STRAY_NOISE4 = new RegExp(`<\\/?(${NOISE_TAGS4.join("|")})\\b[^>]*>`, "gi");
 
 // clients/plugins/pi/hooks/scripts/lib/agent-memory.js
 var AGENT_TYPE_SET4 = new Set(AGENT_MEMORY_TYPES4);
@@ -13715,6 +14267,7 @@ function noteProject4(dataDir, hostSessionId, projectId, mode) {
     return {
       ...state,
       project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      autoConfirmed: state.destination === "auto" && projectId !== void 0 && state.initialProject === projectId,
       personalConfirmed: state.destination === "personal" && projectId === null,
       ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
     };
@@ -13753,6 +14306,9 @@ async function openSession4(client, { hostSessionId, dataDir, cwd, memory, signa
   };
   const checkLatest = (session) => {
     const latest = currentBinding();
+    if (resolved && session?.project_id !== (project ?? null)) {
+      throw new EverosError4(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+    }
     if (personal || latest.destination === "personal") return requirePersonal(session);
     if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
       throw new EverosError4(409, "conflict", "session destination changed while opening; refusing to write to a different project");
@@ -13769,21 +14325,36 @@ async function openSession4(client, { hostSessionId, dataDir, cwd, memory, signa
       return session;
     } catch (error) {
       const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
+      if (error.modeReverifyFailed || error.code === "DESTINATION_CHANGED") throw error;
       if (error.status === 409 && nowPersonal) {
         const existing = requirePersonal(await client.getSession(id, signal));
         saveIdentity(true);
         return existing;
       }
-      if (error.status === 409) saveIdentity();
+      if (error.status === 409 && resolved && destination2 === "auto") {
+        const existing = checkLatest(await client.getSession(id, signal));
+        saveIdentity();
+        return existing;
+      }
+      if (error.status === 409 && !resolved) saveIdentity();
       if (error.status !== 410 || probes === 16) throw error;
       id = nextEngineSessionId4(base, attempt++);
+      if (resolved && destination2 === "auto" && !binding.autoConfirmed && !binding.hasEngineTurns && !binding.wrote) {
+        const replacement = await client.getSession(id, signal).catch((probe) => {
+          if (probe.status === 404 || probe.status === 410) return null;
+          throw probe;
+        });
+        if (!replacement || replacement.project_id !== (project ?? null)) throw error;
+      }
     }
   }
 }
-async function ensureSessionDetail4(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+async function ensureSessionDetail4(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination4(client, { hostSessionId, dataDir, cwd, signal });
-  if (!allowed) throw new EverosError4(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  if (!allowed) {
+    if (!replayingHistory) recordTurnAuth4(dataDir, hostSessionId, null, { denied: true });
+    throw new EverosError4(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  }
   let project;
   let lastSeq = 1;
   try {
@@ -13805,7 +14376,13 @@ async function ensureSessionDetail4(client, { hostSessionId, dataDir, cwd, memor
     noteProject4(dataDir, hostSessionId, project, session?.mode);
     debug(`session ${session.id}: project ${project ?? "none"}`);
   } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState4(dataDir, hostSessionId).destination !== "auto") throw error;
+    if (!allowed.unrestricted && (error.status === 410 || error.code === "DESTINATION_CHANGED")) {
+      mutateState4(dataDir, hostSessionId, (state) => {
+        if (state.destination !== "auto" || state.initialProject !== (allowed.project?.id ?? null) || state.connKey !== allowed.connKey || state.privacyGen !== allowed.privacyGen) return null;
+        return { ...state, autoPaused: true };
+      });
+    }
+    if (!allowed.unrestricted || error.status !== 409 || error.modeReverifyFailed || readState4(dataDir, hostSessionId).destination !== "auto") throw error;
     try {
       const existing = await client.getSession(engineSessionIdFor4(dataDir, hostSessionId), signal);
       project = existing.project_id;
@@ -13819,9 +14396,6 @@ async function ensureSessionDetail4(client, { hostSessionId, dataDir, cwd, memor
     noteProject4(dataDir, hostSessionId, project);
     debug(`session ${engineSessionIdFor4(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
   }
-  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
-    throw new EverosError4(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
-  }
   return { id: engineSessionIdFor4(dataDir, hostSessionId), project, lastSeq };
 }
 function spelled4(kind, value) {
@@ -13831,7 +14405,10 @@ function spelled4(kind, value) {
   return `${kind}=${text}`;
 }
 async function sessionLocation4(client, { hostSessionId, dataDir, cwd, me, signal }) {
-  const { destination: destination2, boundProject, writeMode, initialProject } = readState4(dataDir, hostSessionId);
+  const state = readState4(dataDir, hostSessionId);
+  const { destination: destination2, boundProject, writeMode } = state;
+  const initialProject = state.initialProject !== void 0 ? state.initialProject : state.project === null ? null : state.project?.id;
+  if (state.autoPaused) return { project: void 0, writeMode };
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
@@ -13839,56 +14416,82 @@ async function sessionLocation4(client, { hostSessionId, dataDir, cwd, me, signa
     const existing = await client.getSession(engineSessionIdFor4(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
     const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    if (initialProject !== void 0 && initialProject !== existing.project_id) return { project: void 0, writeMode };
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
   }
+  if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+    return { project: void 0, writeMode };
+  }
   if (initialProject !== void 0) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors4(cwd);
-  const mine = (me?.projects ?? []).filter(writable4);
-  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  const mine = me?.projects;
+  if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
   let held;
   try {
     held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+    if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
+      return { project: void 0, writeMode };
+    }
   } catch {
     return { project: void 0, writeMode };
   }
+  const hitsFor = (attempt) => new Set(attempt.map((a) => spelled4(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
   const hits = (attempt) => {
-    const wanted = new Set(attempt.map((a) => spelled4(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled4(a.kind, a.value))));
   };
-  for (const attempt of [anchors, anchors.slice(0, 1)]) {
-    const found = hits(attempt);
-    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  const all = hits(anchors);
+  if (!all.length) {
+    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash18("sha256").update(anchor).digest("hex"));
+    return { project: null, writeMode, personalCheck };
   }
-  return { project: void 0, writeMode };
-}
-function writable4(p) {
-  return !p.archived_at && (p.access === "member" || p.access === "admin");
+  const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
+  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
 }
 async function automaticDestination4(client, options) {
+  return (await automaticDecision4(client, options)).destination;
+}
+async function automaticDecision4(client, options) {
+  const paused = (reason2) => ({ destination: null, reason: reason2 });
   const { hostSessionId, dataDir, signal } = options;
   const start2 = readStateDetail4(dataDir, hostSessionId);
-  if (!start2.ok || !start2.state.upload) return null;
+  if (!start2.ok || !start2.state.upload) return paused("local");
   const scope = await assistantScope4(client, signal);
-  if (!scope) return null;
-  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
-    return { unrestricted: true };
-  }
+  if (!scope) return paused("scope");
   const me = options.me ?? await client.me(signal);
-  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  if (!sameIdentity4({}, me) || !Array.isArray(me.projects)) return paused("identity");
   const where = await sessionLocation4(client, { ...options, me });
-  if (where.project === void 0) return null;
+  if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
   const saved = mutateState4(dataDir, hostSessionId, (state) => {
     if (state.connKey !== start2.state.connKey || !state.upload) return null;
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck };
   });
-  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
-  if (id === null) return scope.outside_projects ? where : null;
-  if (!me.projects.some((p) => p.id === id && writable4(p))) return null;
-  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
+  const check = saved.state.personalCheck;
+  if (check === "blocked") return paused("former_project");
+  const reason = recordingBlock4(scope, me.projects, id);
+  if (reason) return paused(reason);
+  if (Array.isArray(check)) {
+    let stop;
+    try {
+      stop = await client.recordingCheck(check, signal);
+    } catch (error) {
+      return paused(error.status === 404 ? "check_unavailable" : "scope");
+    }
+    if (typeof stop !== "boolean") return paused("scope");
+    const verified = mutateState4(dataDir, hostSessionId, (state) => {
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
+      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+    });
+    if (!verified.written) return paused("changed");
+    if (stop) return paused("former_project");
+  }
+  const { personalCheck: _private, ...destination2 } = where;
+  return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid4(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
   const detail = readStateDetail4(dataDir, hostSessionId);
@@ -14040,7 +14643,7 @@ function ensureMessageId4(message) {
       type: tc.type ?? "function"
     }))
   });
-  const message_id = "gen_msg_" + createHash15("md5").update(canonical, "utf8").digest("hex");
+  const message_id = "gen_msg_" + createHash19("md5").update(canonical, "utf8").digest("hex");
   return { ...message, message_id };
 }
 function forCurrentConnection4(rows2, state, key) {
@@ -14101,6 +14704,7 @@ async function syncHistory4(client, hostSessionId, input, { config, debug, snaps
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
     const info = await ensureSessionDetail4(client, {
+      replayingHistory: true,
       hostSessionId,
       dataDir: config.dataDir,
       cwd: input.cwd ?? process.cwd(),
@@ -14246,7 +14850,7 @@ async function syncHistory4(client, hostSessionId, input, { config, debug, snaps
 }
 
 // clients/plugins/opencode/hooks/scripts/lib/sync-history.js
-import { createHash as createHash16 } from "node:crypto";
+import { createHash as createHash21 } from "node:crypto";
 
 // clients/plugins/opencode/hooks/scripts/lib/progress.js
 function summarizeBatch5(entries) {
@@ -14357,6 +14961,9 @@ function allowContext5(next, turnId, transcriptPath) {
   if (transcriptPath) next.allowedTurnsPath = transcriptPath;
 }
 
+// clients/plugins/opencode/hooks/scripts/lib/session.js
+import { createHash as createHash20 } from "node:crypto";
+
 // clients/plugins/opencode/hooks/scripts/lib/anchors.js
 import { execFileSync as execFileSync5 } from "node:child_process";
 function defaultGitRunner5(args, cwd) {
@@ -14405,6 +15012,57 @@ function resolveAnchors5(cwd, gitRunner = defaultGitRunner5) {
   if (where) anchors.push(`path=${where}`);
   return anchors;
 }
+
+// clients/plugins/opencode/hooks/scripts/lib/connection-policy.js
+function sameIdentity5(expected, actual) {
+  const id = actual?.subject?.id;
+  return typeof id === "string" && !!id.trim() && !actual.management && (!expected.subject || expected.subject === id) && (!expected.spaceId || expected.spaceId === actual.space_id);
+}
+function writable5(project) {
+  return Boolean(project?.id && !project.archived_at && (project.access === "admin" || project.access === "member"));
+}
+function recordingBlock5(scope, projects, projectId) {
+  if (typeof scope?.outside_projects !== "boolean" || !(scope.project_ids === null || Array.isArray(scope.project_ids))) return "scope";
+  if (!Array.isArray(projects)) return "identity";
+  if (projectId === void 0) return "unresolved";
+  if (projectId === null) return scope.outside_projects ? null : "outside";
+  if (!projects.some((p) => p?.id === projectId && writable5(p))) return "read_only";
+  return scope.project_ids === null || scope.project_ids.includes(projectId) ? null : "excluded";
+}
+
+// clients/plugins/opencode/hooks/scripts/lib/tokens.js
+import { inflateSync as inflateSync5 } from "node:zlib";
+var BMP_COSTS5 = inflateSync5(Buffer.from(
+  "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",
+  "base64"
+));
+
+// clients/plugins/opencode/hooks/scripts/lib/query.js
+var NOISE_TAGS5 = [
+  "system-reminder",
+  "ide_selection",
+  "command-name",
+  "command-message",
+  "command-args",
+  "local-command-stdout",
+  "local-command-caveat",
+  "everos_memory",
+  "attachment",
+  "function_results",
+  "tool_result",
+  // The host wraps these in a user entry that carries promptSource, so they
+  // look exactly like something the user typed.
+  "task-notification",
+  "ide_opened_file",
+  // AMUX appends where its terminals run to the end of the prompt, for the agent;
+  // over a thousand characters, it would fill the query and be clipped mid-block.
+  "amux_terminal_context",
+  "amux_output_style",
+  // Codex may append this to a command's user message in its rollout.
+  "environment_context"
+];
+var PAIRED_NOISE5 = new RegExp(`<(${NOISE_TAGS5.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
+var STRAY_NOISE5 = new RegExp(`<\\/?(${NOISE_TAGS5.join("|")})\\b[^>]*>`, "gi");
 
 // clients/plugins/opencode/hooks/scripts/lib/agent-memory.js
 var AGENT_TYPE_SET5 = new Set(AGENT_MEMORY_TYPES5);
@@ -14472,6 +15130,7 @@ function noteProject5(dataDir, hostSessionId, projectId, mode) {
     return {
       ...state,
       project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      autoConfirmed: state.destination === "auto" && projectId !== void 0 && state.initialProject === projectId,
       personalConfirmed: state.destination === "personal" && projectId === null,
       ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
     };
@@ -14510,6 +15169,9 @@ async function openSession5(client, { hostSessionId, dataDir, cwd, memory, signa
   };
   const checkLatest = (session) => {
     const latest = currentBinding();
+    if (resolved && session?.project_id !== (project ?? null)) {
+      throw new EverosError5(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+    }
     if (personal || latest.destination === "personal") return requirePersonal(session);
     if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
       throw new EverosError5(409, "conflict", "session destination changed while opening; refusing to write to a different project");
@@ -14526,21 +15188,36 @@ async function openSession5(client, { hostSessionId, dataDir, cwd, memory, signa
       return session;
     } catch (error) {
       const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
+      if (error.modeReverifyFailed || error.code === "DESTINATION_CHANGED") throw error;
       if (error.status === 409 && nowPersonal) {
         const existing = requirePersonal(await client.getSession(id, signal));
         saveIdentity(true);
         return existing;
       }
-      if (error.status === 409) saveIdentity();
+      if (error.status === 409 && resolved && destination2 === "auto") {
+        const existing = checkLatest(await client.getSession(id, signal));
+        saveIdentity();
+        return existing;
+      }
+      if (error.status === 409 && !resolved) saveIdentity();
       if (error.status !== 410 || probes === 16) throw error;
       id = nextEngineSessionId5(base, attempt++);
+      if (resolved && destination2 === "auto" && !binding.autoConfirmed && !binding.hasEngineTurns && !binding.wrote) {
+        const replacement = await client.getSession(id, signal).catch((probe) => {
+          if (probe.status === 404 || probe.status === 410) return null;
+          throw probe;
+        });
+        if (!replacement || replacement.project_id !== (project ?? null)) throw error;
+      }
     }
   }
 }
-async function ensureSessionDetail5(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+async function ensureSessionDetail5(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination5(client, { hostSessionId, dataDir, cwd, signal });
-  if (!allowed) throw new EverosError5(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  if (!allowed) {
+    if (!replayingHistory) recordTurnAuth5(dataDir, hostSessionId, null, { denied: true });
+    throw new EverosError5(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  }
   let project;
   let lastSeq = 1;
   try {
@@ -14562,7 +15239,13 @@ async function ensureSessionDetail5(client, { hostSessionId, dataDir, cwd, memor
     noteProject5(dataDir, hostSessionId, project, session?.mode);
     debug(`session ${session.id}: project ${project ?? "none"}`);
   } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState5(dataDir, hostSessionId).destination !== "auto") throw error;
+    if (!allowed.unrestricted && (error.status === 410 || error.code === "DESTINATION_CHANGED")) {
+      mutateState5(dataDir, hostSessionId, (state) => {
+        if (state.destination !== "auto" || state.initialProject !== (allowed.project?.id ?? null) || state.connKey !== allowed.connKey || state.privacyGen !== allowed.privacyGen) return null;
+        return { ...state, autoPaused: true };
+      });
+    }
+    if (!allowed.unrestricted || error.status !== 409 || error.modeReverifyFailed || readState5(dataDir, hostSessionId).destination !== "auto") throw error;
     try {
       const existing = await client.getSession(engineSessionIdFor5(dataDir, hostSessionId), signal);
       project = existing.project_id;
@@ -14576,9 +15259,6 @@ async function ensureSessionDetail5(client, { hostSessionId, dataDir, cwd, memor
     noteProject5(dataDir, hostSessionId, project);
     debug(`session ${engineSessionIdFor5(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
   }
-  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
-    throw new EverosError5(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
-  }
   return { id: engineSessionIdFor5(dataDir, hostSessionId), project, lastSeq };
 }
 function spelled5(kind, value) {
@@ -14588,7 +15268,10 @@ function spelled5(kind, value) {
   return `${kind}=${text}`;
 }
 async function sessionLocation5(client, { hostSessionId, dataDir, cwd, me, signal }) {
-  const { destination: destination2, boundProject, writeMode, initialProject } = readState5(dataDir, hostSessionId);
+  const state = readState5(dataDir, hostSessionId);
+  const { destination: destination2, boundProject, writeMode } = state;
+  const initialProject = state.initialProject !== void 0 ? state.initialProject : state.project === null ? null : state.project?.id;
+  if (state.autoPaused) return { project: void 0, writeMode };
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
@@ -14596,56 +15279,82 @@ async function sessionLocation5(client, { hostSessionId, dataDir, cwd, me, signa
     const existing = await client.getSession(engineSessionIdFor5(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
     const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    if (initialProject !== void 0 && initialProject !== existing.project_id) return { project: void 0, writeMode };
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
   }
+  if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+    return { project: void 0, writeMode };
+  }
   if (initialProject !== void 0) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors5(cwd);
-  const mine = (me?.projects ?? []).filter(writable5);
-  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  const mine = me?.projects;
+  if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
   let held;
   try {
     held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+    if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
+      return { project: void 0, writeMode };
+    }
   } catch {
     return { project: void 0, writeMode };
   }
+  const hitsFor = (attempt) => new Set(attempt.map((a) => spelled5(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
   const hits = (attempt) => {
-    const wanted = new Set(attempt.map((a) => spelled5(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled5(a.kind, a.value))));
   };
-  for (const attempt of [anchors, anchors.slice(0, 1)]) {
-    const found = hits(attempt);
-    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  const all = hits(anchors);
+  if (!all.length) {
+    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash20("sha256").update(anchor).digest("hex"));
+    return { project: null, writeMode, personalCheck };
   }
-  return { project: void 0, writeMode };
-}
-function writable5(p) {
-  return !p.archived_at && (p.access === "member" || p.access === "admin");
+  const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
+  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
 }
 async function automaticDestination5(client, options) {
+  return (await automaticDecision5(client, options)).destination;
+}
+async function automaticDecision5(client, options) {
+  const paused = (reason2) => ({ destination: null, reason: reason2 });
   const { hostSessionId, dataDir, signal } = options;
   const start2 = readStateDetail5(dataDir, hostSessionId);
-  if (!start2.ok || !start2.state.upload) return null;
+  if (!start2.ok || !start2.state.upload) return paused("local");
   const scope = await assistantScope5(client, signal);
-  if (!scope) return null;
-  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
-    return { unrestricted: true };
-  }
+  if (!scope) return paused("scope");
   const me = options.me ?? await client.me(signal);
-  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  if (!sameIdentity5({}, me) || !Array.isArray(me.projects)) return paused("identity");
   const where = await sessionLocation5(client, { ...options, me });
-  if (where.project === void 0) return null;
+  if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
   const saved = mutateState5(dataDir, hostSessionId, (state) => {
     if (state.connKey !== start2.state.connKey || !state.upload) return null;
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck };
   });
-  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
-  if (id === null) return scope.outside_projects ? where : null;
-  if (!me.projects.some((p) => p.id === id && writable5(p))) return null;
-  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
+  const check = saved.state.personalCheck;
+  if (check === "blocked") return paused("former_project");
+  const reason = recordingBlock5(scope, me.projects, id);
+  if (reason) return paused(reason);
+  if (Array.isArray(check)) {
+    let stop;
+    try {
+      stop = await client.recordingCheck(check, signal);
+    } catch (error) {
+      return paused(error.status === 404 ? "check_unavailable" : "scope");
+    }
+    if (typeof stop !== "boolean") return paused("scope");
+    const verified = mutateState5(dataDir, hostSessionId, (state) => {
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
+      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+    });
+    if (!verified.written) return paused("changed");
+    if (stop) return paused("former_project");
+  }
+  const { personalCheck: _private, ...destination2 } = where;
+  return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid5(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
   const detail = readStateDetail5(dataDir, hostSessionId);
@@ -14797,7 +15506,7 @@ function ensureMessageId5(message) {
       type: tc.type ?? "function"
     }))
   });
-  const message_id = "gen_msg_" + createHash16("md5").update(canonical, "utf8").digest("hex");
+  const message_id = "gen_msg_" + createHash21("md5").update(canonical, "utf8").digest("hex");
   return { ...message, message_id };
 }
 function forCurrentConnection5(rows2, state, key) {
@@ -14858,6 +15567,7 @@ async function syncHistory5(client, hostSessionId, input, { config, debug, snaps
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
     const info = await ensureSessionDetail5(client, {
+      replayingHistory: true,
       hostSessionId,
       dataDir: config.dataDir,
       cwd: input.cwd ?? process.cwd(),
@@ -15003,7 +15713,7 @@ async function syncHistory5(client, hostSessionId, input, { config, debug, snaps
 }
 
 // clients/plugins/dsh/hooks/scripts/lib/sync-history.js
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash23 } from "node:crypto";
 
 // clients/plugins/dsh/hooks/scripts/lib/progress.js
 function summarizeBatch6(entries) {
@@ -15114,6 +15824,9 @@ function allowContext6(next, turnId, transcriptPath) {
   if (transcriptPath) next.allowedTurnsPath = transcriptPath;
 }
 
+// clients/plugins/dsh/hooks/scripts/lib/session.js
+import { createHash as createHash22 } from "node:crypto";
+
 // clients/plugins/dsh/hooks/scripts/lib/anchors.js
 import { execFileSync as execFileSync6 } from "node:child_process";
 function defaultGitRunner6(args, cwd) {
@@ -15162,6 +15875,57 @@ function resolveAnchors6(cwd, gitRunner = defaultGitRunner6) {
   if (where) anchors.push(`path=${where}`);
   return anchors;
 }
+
+// clients/plugins/dsh/hooks/scripts/lib/connection-policy.js
+function sameIdentity6(expected, actual) {
+  const id = actual?.subject?.id;
+  return typeof id === "string" && !!id.trim() && !actual.management && (!expected.subject || expected.subject === id) && (!expected.spaceId || expected.spaceId === actual.space_id);
+}
+function writable6(project) {
+  return Boolean(project?.id && !project.archived_at && (project.access === "admin" || project.access === "member"));
+}
+function recordingBlock6(scope, projects, projectId) {
+  if (typeof scope?.outside_projects !== "boolean" || !(scope.project_ids === null || Array.isArray(scope.project_ids))) return "scope";
+  if (!Array.isArray(projects)) return "identity";
+  if (projectId === void 0) return "unresolved";
+  if (projectId === null) return scope.outside_projects ? null : "outside";
+  if (!projects.some((p) => p?.id === projectId && writable6(p))) return "read_only";
+  return scope.project_ids === null || scope.project_ids.includes(projectId) ? null : "excluded";
+}
+
+// clients/plugins/dsh/hooks/scripts/lib/tokens.js
+import { inflateSync as inflateSync6 } from "node:zlib";
+var BMP_COSTS6 = inflateSync6(Buffer.from(
+  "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",
+  "base64"
+));
+
+// clients/plugins/dsh/hooks/scripts/lib/query.js
+var NOISE_TAGS6 = [
+  "system-reminder",
+  "ide_selection",
+  "command-name",
+  "command-message",
+  "command-args",
+  "local-command-stdout",
+  "local-command-caveat",
+  "everos_memory",
+  "attachment",
+  "function_results",
+  "tool_result",
+  // The host wraps these in a user entry that carries promptSource, so they
+  // look exactly like something the user typed.
+  "task-notification",
+  "ide_opened_file",
+  // AMUX appends where its terminals run to the end of the prompt, for the agent;
+  // over a thousand characters, it would fill the query and be clipped mid-block.
+  "amux_terminal_context",
+  "amux_output_style",
+  // Codex may append this to a command's user message in its rollout.
+  "environment_context"
+];
+var PAIRED_NOISE6 = new RegExp(`<(${NOISE_TAGS6.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
+var STRAY_NOISE6 = new RegExp(`<\\/?(${NOISE_TAGS6.join("|")})\\b[^>]*>`, "gi");
 
 // clients/plugins/dsh/hooks/scripts/lib/agent-memory.js
 var AGENT_TYPE_SET6 = new Set(AGENT_MEMORY_TYPES6);
@@ -15229,6 +15993,7 @@ function noteProject6(dataDir, hostSessionId, projectId, mode) {
     return {
       ...state,
       project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      autoConfirmed: state.destination === "auto" && projectId !== void 0 && state.initialProject === projectId,
       personalConfirmed: state.destination === "personal" && projectId === null,
       ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
     };
@@ -15267,6 +16032,9 @@ async function openSession6(client, { hostSessionId, dataDir, cwd, memory, signa
   };
   const checkLatest = (session) => {
     const latest = currentBinding();
+    if (resolved && session?.project_id !== (project ?? null)) {
+      throw new EverosError6(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+    }
     if (personal || latest.destination === "personal") return requirePersonal(session);
     if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
       throw new EverosError6(409, "conflict", "session destination changed while opening; refusing to write to a different project");
@@ -15283,21 +16051,36 @@ async function openSession6(client, { hostSessionId, dataDir, cwd, memory, signa
       return session;
     } catch (error) {
       const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
+      if (error.modeReverifyFailed || error.code === "DESTINATION_CHANGED") throw error;
       if (error.status === 409 && nowPersonal) {
         const existing = requirePersonal(await client.getSession(id, signal));
         saveIdentity(true);
         return existing;
       }
-      if (error.status === 409) saveIdentity();
+      if (error.status === 409 && resolved && destination2 === "auto") {
+        const existing = checkLatest(await client.getSession(id, signal));
+        saveIdentity();
+        return existing;
+      }
+      if (error.status === 409 && !resolved) saveIdentity();
       if (error.status !== 410 || probes === 16) throw error;
       id = nextEngineSessionId6(base, attempt++);
+      if (resolved && destination2 === "auto" && !binding.autoConfirmed && !binding.hasEngineTurns && !binding.wrote) {
+        const replacement = await client.getSession(id, signal).catch((probe) => {
+          if (probe.status === 404 || probe.status === 410) return null;
+          throw probe;
+        });
+        if (!replacement || replacement.project_id !== (project ?? null)) throw error;
+      }
     }
   }
 }
-async function ensureSessionDetail6(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+async function ensureSessionDetail6(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination6(client, { hostSessionId, dataDir, cwd, signal });
-  if (!allowed) throw new EverosError6(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  if (!allowed) {
+    if (!replayingHistory) recordTurnAuth6(dataDir, hostSessionId, null, { denied: true });
+    throw new EverosError6(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  }
   let project;
   let lastSeq = 1;
   try {
@@ -15319,7 +16102,13 @@ async function ensureSessionDetail6(client, { hostSessionId, dataDir, cwd, memor
     noteProject6(dataDir, hostSessionId, project, session?.mode);
     debug(`session ${session.id}: project ${project ?? "none"}`);
   } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState6(dataDir, hostSessionId).destination !== "auto") throw error;
+    if (!allowed.unrestricted && (error.status === 410 || error.code === "DESTINATION_CHANGED")) {
+      mutateState6(dataDir, hostSessionId, (state) => {
+        if (state.destination !== "auto" || state.initialProject !== (allowed.project?.id ?? null) || state.connKey !== allowed.connKey || state.privacyGen !== allowed.privacyGen) return null;
+        return { ...state, autoPaused: true };
+      });
+    }
+    if (!allowed.unrestricted || error.status !== 409 || error.modeReverifyFailed || readState6(dataDir, hostSessionId).destination !== "auto") throw error;
     try {
       const existing = await client.getSession(engineSessionIdFor6(dataDir, hostSessionId), signal);
       project = existing.project_id;
@@ -15333,9 +16122,6 @@ async function ensureSessionDetail6(client, { hostSessionId, dataDir, cwd, memor
     noteProject6(dataDir, hostSessionId, project);
     debug(`session ${engineSessionIdFor6(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
   }
-  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
-    throw new EverosError6(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
-  }
   return { id: engineSessionIdFor6(dataDir, hostSessionId), project, lastSeq };
 }
 function spelled6(kind, value) {
@@ -15345,7 +16131,10 @@ function spelled6(kind, value) {
   return `${kind}=${text}`;
 }
 async function sessionLocation6(client, { hostSessionId, dataDir, cwd, me, signal }) {
-  const { destination: destination2, boundProject, writeMode, initialProject } = readState6(dataDir, hostSessionId);
+  const state = readState6(dataDir, hostSessionId);
+  const { destination: destination2, boundProject, writeMode } = state;
+  const initialProject = state.initialProject !== void 0 ? state.initialProject : state.project === null ? null : state.project?.id;
+  if (state.autoPaused) return { project: void 0, writeMode };
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
@@ -15353,56 +16142,82 @@ async function sessionLocation6(client, { hostSessionId, dataDir, cwd, me, signa
     const existing = await client.getSession(engineSessionIdFor6(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
     const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    if (initialProject !== void 0 && initialProject !== existing.project_id) return { project: void 0, writeMode };
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
   }
+  if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+    return { project: void 0, writeMode };
+  }
   if (initialProject !== void 0) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors6(cwd);
-  const mine = (me?.projects ?? []).filter(writable6);
-  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  const mine = me?.projects;
+  if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
   let held;
   try {
     held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+    if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
+      return { project: void 0, writeMode };
+    }
   } catch {
     return { project: void 0, writeMode };
   }
+  const hitsFor = (attempt) => new Set(attempt.map((a) => spelled6(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
   const hits = (attempt) => {
-    const wanted = new Set(attempt.map((a) => spelled6(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled6(a.kind, a.value))));
   };
-  for (const attempt of [anchors, anchors.slice(0, 1)]) {
-    const found = hits(attempt);
-    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  const all = hits(anchors);
+  if (!all.length) {
+    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash22("sha256").update(anchor).digest("hex"));
+    return { project: null, writeMode, personalCheck };
   }
-  return { project: void 0, writeMode };
-}
-function writable6(p) {
-  return !p.archived_at && (p.access === "member" || p.access === "admin");
+  const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
+  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
 }
 async function automaticDestination6(client, options) {
+  return (await automaticDecision6(client, options)).destination;
+}
+async function automaticDecision6(client, options) {
+  const paused = (reason2) => ({ destination: null, reason: reason2 });
   const { hostSessionId, dataDir, signal } = options;
   const start2 = readStateDetail6(dataDir, hostSessionId);
-  if (!start2.ok || !start2.state.upload) return null;
+  if (!start2.ok || !start2.state.upload) return paused("local");
   const scope = await assistantScope6(client, signal);
-  if (!scope) return null;
-  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
-    return { unrestricted: true };
-  }
+  if (!scope) return paused("scope");
   const me = options.me ?? await client.me(signal);
-  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  if (!sameIdentity6({}, me) || !Array.isArray(me.projects)) return paused("identity");
   const where = await sessionLocation6(client, { ...options, me });
-  if (where.project === void 0) return null;
+  if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
   const saved = mutateState6(dataDir, hostSessionId, (state) => {
     if (state.connKey !== start2.state.connKey || !state.upload) return null;
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck };
   });
-  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
-  if (id === null) return scope.outside_projects ? where : null;
-  if (!me.projects.some((p) => p.id === id && writable6(p))) return null;
-  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
+  const check = saved.state.personalCheck;
+  if (check === "blocked") return paused("former_project");
+  const reason = recordingBlock6(scope, me.projects, id);
+  if (reason) return paused(reason);
+  if (Array.isArray(check)) {
+    let stop;
+    try {
+      stop = await client.recordingCheck(check, signal);
+    } catch (error) {
+      return paused(error.status === 404 ? "check_unavailable" : "scope");
+    }
+    if (typeof stop !== "boolean") return paused("scope");
+    const verified = mutateState6(dataDir, hostSessionId, (state) => {
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
+      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+    });
+    if (!verified.written) return paused("changed");
+    if (stop) return paused("former_project");
+  }
+  const { personalCheck: _private, ...destination2 } = where;
+  return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid6(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
   const detail = readStateDetail6(dataDir, hostSessionId);
@@ -15554,7 +16369,7 @@ function ensureMessageId6(message) {
       type: tc.type ?? "function"
     }))
   });
-  const message_id = "gen_msg_" + createHash17("md5").update(canonical, "utf8").digest("hex");
+  const message_id = "gen_msg_" + createHash23("md5").update(canonical, "utf8").digest("hex");
   return { ...message, message_id };
 }
 function forCurrentConnection6(rows2, state, key) {
@@ -15615,6 +16430,7 @@ async function syncHistory6(client, hostSessionId, input, { config, debug, snaps
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
     const info = await ensureSessionDetail6(client, {
+      replayingHistory: true,
       hostSessionId,
       dataDir: config.dataDir,
       cwd: input.cwd ?? process.cwd(),
@@ -15760,7 +16576,7 @@ async function syncHistory6(client, hostSessionId, input, { config, debug, snaps
 }
 
 // clients/plugins/cursor/hooks/scripts/lib/sync-history.js
-import { createHash as createHash18 } from "node:crypto";
+import { createHash as createHash25 } from "node:crypto";
 
 // clients/plugins/cursor/hooks/scripts/lib/progress.js
 function summarizeBatch7(entries) {
@@ -15871,6 +16687,9 @@ function allowContext7(next, turnId, transcriptPath) {
   if (transcriptPath) next.allowedTurnsPath = transcriptPath;
 }
 
+// clients/plugins/cursor/hooks/scripts/lib/session.js
+import { createHash as createHash24 } from "node:crypto";
+
 // clients/plugins/cursor/hooks/scripts/lib/anchors.js
 import { execFileSync as execFileSync7 } from "node:child_process";
 function defaultGitRunner7(args, cwd) {
@@ -15919,6 +16738,57 @@ function resolveAnchors7(cwd, gitRunner = defaultGitRunner7) {
   if (where) anchors.push(`path=${where}`);
   return anchors;
 }
+
+// clients/plugins/cursor/hooks/scripts/lib/connection-policy.js
+function sameIdentity7(expected, actual) {
+  const id = actual?.subject?.id;
+  return typeof id === "string" && !!id.trim() && !actual.management && (!expected.subject || expected.subject === id) && (!expected.spaceId || expected.spaceId === actual.space_id);
+}
+function writable7(project) {
+  return Boolean(project?.id && !project.archived_at && (project.access === "admin" || project.access === "member"));
+}
+function recordingBlock7(scope, projects, projectId) {
+  if (typeof scope?.outside_projects !== "boolean" || !(scope.project_ids === null || Array.isArray(scope.project_ids))) return "scope";
+  if (!Array.isArray(projects)) return "identity";
+  if (projectId === void 0) return "unresolved";
+  if (projectId === null) return scope.outside_projects ? null : "outside";
+  if (!projects.some((p) => p?.id === projectId && writable7(p))) return "read_only";
+  return scope.project_ids === null || scope.project_ids.includes(projectId) ? null : "excluded";
+}
+
+// clients/plugins/cursor/hooks/scripts/lib/tokens.js
+import { inflateSync as inflateSync7 } from "node:zlib";
+var BMP_COSTS7 = inflateSync7(Buffer.from(
+  "eNrtW9mt2zoQlQHrXwQ8TbgKGxD/NcCwiLiUlJC/BIhhucpHaiVH3OQteTciElzI5npmP5SLIt5IKSX1//5pVxQHPFelPHSPp6IRQmGlBCgFqjF9SaHQzwIBUMlaDQ31f1KhJtgzOn9irVHZrdhVRVUU6GyjO1u1L4q9EuOZUaq3tqrCulan8bHbD3Srn9SuOJUnd3sjJmD3f1Vr7+EW+27sIifh1lrYTdkYsXsbmY2XWk3wlfu/OrtpF/tm3c3m8L3SXTf/+VArKHb1TpRYVI2qDk1Uvgz/S2r+lACz+7ft7/v9el87f15r87r9iI1sH53VN659/2EeOOIDsyvu7F5s/4nvLz9ehMuaZV+4UMZO2iega5MjpwgpdFgFHSZAdE0HWIEh+2vX6AfUVXM61Vo39to98yZtBz7729HtXiOqNQfeiL9IjX3G/h9pnvX5xFf7o5MvJ3FiHFm5T3dScAOAEyLn4D4kISn7X5sRXK1TXPSf2//c/lPx//32f3+r/VtQviUCnVRZNJYGyXpfiaISOiUuTb52pqIyXqHc78VBFFCVhaoKea7ETqs50MP5xIs89qqRl+w5v0z8Dx56sP8t/v/b9r/uqFePFn0w///QUTf73+z/U/ZPsDuDYc1I6ozPRNqqzxHHpFhCrUinjAcg86AjsTTdAXXMLgH7RLO2ArhC/SkNz9CnmwvSxYyTHr6COMfkqf8hFt9hHKq3IMouv23ClEjZ76I7htAQhPgTgMZOcpGxLaV1eDOLmA4/nhLGeTTGiAY/jWUHqaIT9jgf5kqGRgiQp8iYSrYly++X+dAlz/5vXl0aziHJrR6g59fkYnf3+5HnZzJECLjMKCSYgwGhg4Zcyo5ZQ7a4ngG/M5vg5U9GIGnX5P/dvjpTmSpn8yA7oCSyk6CBDMZ9T3WaRT9jNJ+9rK7/JzzP/VbKJaIzfnVvvJ1mSr+y1YNxEyM55bh3YzhgFZ/oinY6KixkDq7933r7X1on2AN1z9/BsHP149FIW4vB3oWkhSDcDWCAbpYWYpIpNy3l2YbqF87r8vrfwUFiac/eOWGYhmLPBPSfEE4ylWBhKAMGGKDU9b9mkGhNlvMZAwMMnAIFWWp7FaBFVy4vStR3fJnc+P/rQftnx5ngKxsPgBYmrg7NeEoXFeRD5wdfHGBxFjLIGQzbv3rgwufZBIirnxv/f91D/B8O6D9i/y6EpGzv+yz/bykBeCUml/ix/D/K/9meC4Ut8JG/u64q5BaulYIqI42Dwf5YENaHS9DgzDc/w+vLjPuklnldmdJac/92nnp0bu+sgj5Pem3MzEJW30H3yGNQffwAfyxP+S/wwOr2Pk796yD+rV9xu8+/ZfP/Q6JgfBdoL3OIwcR8oYydV/gS2nyHg56DRe0/O1EeNi6fvGjllpfTf439p68dF/Z/fOr+oV1bnq6r/2fpUxboifWPyKSM9VDy2W8FhH2FL/9K5v/eucj4Aim7NFCXKrogELqmDurg2pcEYKf6Vwto4aqCQ7z4BeV7zCJ3LOM5jKsLZnSNquQo4abrMhW/scRTepyEz/5/xu1fVrjQn8fv/2P23uZH3jbE/1mQ+FzRUIdjJFhBYDCdLV0Bm6+geWLPCyPJ9MAJxDH7P94T/hB7fca+Wnnk/ZIL15xQx2tYnp4ryttfcv93+Tj/z31TavUXvq+z8f8b///l+H+iyeWG0mCyntGNfoo4/8eHx+MVOQtT1L9e8oX7QqQ5EqH6Pys+XNdLbFoefVJBdWNzJOs78mV3RJH83yc/ooDgMvL/T9r/LZLLUyThbSL1MaXrZ5pxpfDdko//X/RkDFw8/78lIUoVukt9oejL5yn+nw/n9f9i/dvfdf/PjQQHLtunS+gXMaXzj1t6fUcX1PSSdPsGGFbF/9bnXwIKRuwPRYKND11Kodv5pZnDN0/NYMzI4tEQ/4d6eJrZkUqb61/y308ntvk/Hf/X8IEGpbX3f8H79ED+z4X66fgfzF/c9//9akrr+f+s+G+tsFZ+j7jQBP+XwdfOZpji//0ZJ4Xr3xfzf1vb2lb/b/X/v1r/v2knX+b938DvR66b/W/2f99+//P07/8W79Ous/8jqsb8cLxU/M4/dYHZf4//AZvxm2c=",
+  "base64"
+));
+
+// clients/plugins/cursor/hooks/scripts/lib/query.js
+var NOISE_TAGS7 = [
+  "system-reminder",
+  "ide_selection",
+  "command-name",
+  "command-message",
+  "command-args",
+  "local-command-stdout",
+  "local-command-caveat",
+  "everos_memory",
+  "attachment",
+  "function_results",
+  "tool_result",
+  // The host wraps these in a user entry that carries promptSource, so they
+  // look exactly like something the user typed.
+  "task-notification",
+  "ide_opened_file",
+  // AMUX appends where its terminals run to the end of the prompt, for the agent;
+  // over a thousand characters, it would fill the query and be clipped mid-block.
+  "amux_terminal_context",
+  "amux_output_style",
+  // Codex may append this to a command's user message in its rollout.
+  "environment_context"
+];
+var PAIRED_NOISE7 = new RegExp(`<(${NOISE_TAGS7.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
+var STRAY_NOISE7 = new RegExp(`<\\/?(${NOISE_TAGS7.join("|")})\\b[^>]*>`, "gi");
 
 // clients/plugins/cursor/hooks/scripts/lib/agent-memory.js
 var AGENT_TYPE_SET7 = new Set(AGENT_MEMORY_TYPES7);
@@ -15986,6 +16856,7 @@ function noteProject7(dataDir, hostSessionId, projectId, mode) {
     return {
       ...state,
       project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      autoConfirmed: state.destination === "auto" && projectId !== void 0 && state.initialProject === projectId,
       personalConfirmed: state.destination === "personal" && projectId === null,
       ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
     };
@@ -16024,6 +16895,9 @@ async function openSession7(client, { hostSessionId, dataDir, cwd, memory, signa
   };
   const checkLatest = (session) => {
     const latest = currentBinding();
+    if (resolved && session?.project_id !== (project ?? null)) {
+      throw new EverosError7(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+    }
     if (personal || latest.destination === "personal") return requirePersonal(session);
     if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
       throw new EverosError7(409, "conflict", "session destination changed while opening; refusing to write to a different project");
@@ -16040,21 +16914,36 @@ async function openSession7(client, { hostSessionId, dataDir, cwd, memory, signa
       return session;
     } catch (error) {
       const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
+      if (error.modeReverifyFailed || error.code === "DESTINATION_CHANGED") throw error;
       if (error.status === 409 && nowPersonal) {
         const existing = requirePersonal(await client.getSession(id, signal));
         saveIdentity(true);
         return existing;
       }
-      if (error.status === 409) saveIdentity();
+      if (error.status === 409 && resolved && destination2 === "auto") {
+        const existing = checkLatest(await client.getSession(id, signal));
+        saveIdentity();
+        return existing;
+      }
+      if (error.status === 409 && !resolved) saveIdentity();
       if (error.status !== 410 || probes === 16) throw error;
       id = nextEngineSessionId7(base, attempt++);
+      if (resolved && destination2 === "auto" && !binding.autoConfirmed && !binding.hasEngineTurns && !binding.wrote) {
+        const replacement = await client.getSession(id, signal).catch((probe) => {
+          if (probe.status === 404 || probe.status === 410) return null;
+          throw probe;
+        });
+        if (!replacement || replacement.project_id !== (project ?? null)) throw error;
+      }
     }
   }
 }
-async function ensureSessionDetail7(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+async function ensureSessionDetail7(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination7(client, { hostSessionId, dataDir, cwd, signal });
-  if (!allowed) throw new EverosError7(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  if (!allowed) {
+    if (!replayingHistory) recordTurnAuth7(dataDir, hostSessionId, null, { denied: true });
+    throw new EverosError7(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  }
   let project;
   let lastSeq = 1;
   try {
@@ -16076,7 +16965,13 @@ async function ensureSessionDetail7(client, { hostSessionId, dataDir, cwd, memor
     noteProject7(dataDir, hostSessionId, project, session?.mode);
     debug(`session ${session.id}: project ${project ?? "none"}`);
   } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState7(dataDir, hostSessionId).destination !== "auto") throw error;
+    if (!allowed.unrestricted && (error.status === 410 || error.code === "DESTINATION_CHANGED")) {
+      mutateState7(dataDir, hostSessionId, (state) => {
+        if (state.destination !== "auto" || state.initialProject !== (allowed.project?.id ?? null) || state.connKey !== allowed.connKey || state.privacyGen !== allowed.privacyGen) return null;
+        return { ...state, autoPaused: true };
+      });
+    }
+    if (!allowed.unrestricted || error.status !== 409 || error.modeReverifyFailed || readState7(dataDir, hostSessionId).destination !== "auto") throw error;
     try {
       const existing = await client.getSession(engineSessionIdFor7(dataDir, hostSessionId), signal);
       project = existing.project_id;
@@ -16090,9 +16985,6 @@ async function ensureSessionDetail7(client, { hostSessionId, dataDir, cwd, memor
     noteProject7(dataDir, hostSessionId, project);
     debug(`session ${engineSessionIdFor7(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
   }
-  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
-    throw new EverosError7(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
-  }
   return { id: engineSessionIdFor7(dataDir, hostSessionId), project, lastSeq };
 }
 function spelled7(kind, value) {
@@ -16102,7 +16994,10 @@ function spelled7(kind, value) {
   return `${kind}=${text}`;
 }
 async function sessionLocation7(client, { hostSessionId, dataDir, cwd, me, signal }) {
-  const { destination: destination2, boundProject, writeMode, initialProject } = readState7(dataDir, hostSessionId);
+  const state = readState7(dataDir, hostSessionId);
+  const { destination: destination2, boundProject, writeMode } = state;
+  const initialProject = state.initialProject !== void 0 ? state.initialProject : state.project === null ? null : state.project?.id;
+  if (state.autoPaused) return { project: void 0, writeMode };
   if (destination2 === "personal") return { project: null, writeMode };
   if (destination2 === "project") return { project: boundProject, writeMode };
   const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
@@ -16110,56 +17005,82 @@ async function sessionLocation7(client, { hostSessionId, dataDir, cwd, me, signa
     const existing = await client.getSession(engineSessionIdFor7(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
     const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    if (initialProject !== void 0 && initialProject !== existing.project_id) return { project: void 0, writeMode };
     return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== void 0)) return { project: void 0, writeMode };
   }
+  if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+    return { project: void 0, writeMode };
+  }
   if (initialProject !== void 0) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors7(cwd);
-  const mine = (me?.projects ?? []).filter(writable7);
-  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  const mine = me?.projects;
+  if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
   let held;
   try {
     held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+    if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
+      return { project: void 0, writeMode };
+    }
   } catch {
     return { project: void 0, writeMode };
   }
+  const hitsFor = (attempt) => new Set(attempt.map((a) => spelled7(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
   const hits = (attempt) => {
-    const wanted = new Set(attempt.map((a) => spelled7(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled7(a.kind, a.value))));
   };
-  for (const attempt of [anchors, anchors.slice(0, 1)]) {
-    const found = hits(attempt);
-    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  const all = hits(anchors);
+  if (!all.length) {
+    const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash24("sha256").update(anchor).digest("hex"));
+    return { project: null, writeMode, personalCheck };
   }
-  return { project: void 0, writeMode };
-}
-function writable7(p) {
-  return !p.archived_at && (p.access === "member" || p.access === "admin");
+  const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
+  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0, writeMode };
 }
 async function automaticDestination7(client, options) {
+  return (await automaticDecision7(client, options)).destination;
+}
+async function automaticDecision7(client, options) {
+  const paused = (reason2) => ({ destination: null, reason: reason2 });
   const { hostSessionId, dataDir, signal } = options;
   const start2 = readStateDetail7(dataDir, hostSessionId);
-  if (!start2.ok || !start2.state.upload) return null;
+  if (!start2.ok || !start2.state.upload) return paused("local");
   const scope = await assistantScope7(client, signal);
-  if (!scope) return null;
-  if (scope.outside_projects && scope.project_ids === null && start2.state.initialProject === void 0) {
-    return { unrestricted: true };
-  }
+  if (!scope) return paused("scope");
   const me = options.me ?? await client.me(signal);
-  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  if (!sameIdentity7({}, me) || !Array.isArray(me.projects)) return paused("identity");
   const where = await sessionLocation7(client, { ...options, me });
-  if (where.project === void 0) return null;
+  if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
   const saved = mutateState7(dataDir, hostSessionId, (state) => {
     if (state.connKey !== start2.state.connKey || !state.upload) return null;
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck };
   });
-  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return null;
-  if (id === null) return scope.outside_projects ? where : null;
-  if (!me.projects.some((p) => p.id === id && writable7(p))) return null;
-  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
+  const check = saved.state.personalCheck;
+  if (check === "blocked") return paused("former_project");
+  const reason = recordingBlock7(scope, me.projects, id);
+  if (reason) return paused(reason);
+  if (Array.isArray(check)) {
+    let stop;
+    try {
+      stop = await client.recordingCheck(check, signal);
+    } catch (error) {
+      return paused(error.status === 404 ? "check_unavailable" : "scope");
+    }
+    if (typeof stop !== "boolean") return paused("scope");
+    const verified = mutateState7(dataDir, hostSessionId, (state) => {
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || !Array.isArray(state.personalCheck) || state.personalCheck.join() !== check.join()) return null;
+      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+    });
+    if (!verified.written) return paused("changed");
+    if (stop) return paused("former_project");
+  }
+  const { personalCheck: _private, ...destination2 } = where;
+  return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 function authStillValid7(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
   const detail = readStateDetail7(dataDir, hostSessionId);
@@ -16311,7 +17232,7 @@ function ensureMessageId7(message) {
       type: tc.type ?? "function"
     }))
   });
-  const message_id = "gen_msg_" + createHash18("md5").update(canonical, "utf8").digest("hex");
+  const message_id = "gen_msg_" + createHash25("md5").update(canonical, "utf8").digest("hex");
   return { ...message, message_id };
 }
 function forCurrentConnection7(rows2, state, key) {
@@ -16372,6 +17293,7 @@ async function syncHistory7(client, hostSessionId, input, { config, debug, snaps
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
     const info = await ensureSessionDetail7(client, {
+      replayingHistory: true,
       hostSessionId,
       dataDir: config.dataDir,
       cwd: input.cwd ?? process.cwd(),
@@ -16517,15 +17439,15 @@ async function syncHistory7(client, hostSessionId, input, { config, debug, snaps
 }
 
 // clients/plugins/scripts/history/hermes-sync.mjs
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash26 } from "node:crypto";
 var AGENT_NAME8 = "hermes";
 var HERMES_MAX_CONTENT_CHARS = 25e4;
 function hermesStableId(prefix, seed) {
-  const digest = createHash19("sha256").update(`${prefix}:${seed}`, "utf8").digest("hex").slice(0, 32);
-  return `${prefix}_${digest}`;
+  const digest2 = createHash26("sha256").update(`${prefix}:${seed}`, "utf8").digest("hex").slice(0, 32);
+  return `${prefix}_${digest2}`;
 }
 function hermesContentFingerprint(role, content, calls) {
-  const h = createHash19("sha256");
+  const h = createHash26("sha256");
   h.update(role, "utf8");
   h.update("\0", "utf8");
   h.update(content, "utf8");
@@ -16763,7 +17685,7 @@ import { fileURLToPath } from "node:url";
 import zlib2 from "node:zlib";
 
 // clients/plugins/scripts/history/sources.mjs
-import { createHash as createHash20 } from "node:crypto";
+import { createHash as createHash27 } from "node:crypto";
 import fs14 from "node:fs";
 import os from "node:os";
 import path9 from "node:path";
@@ -17141,7 +18063,7 @@ function opencodeStamp(item) {
       part.u,
       part.m
     ]);
-    return "opencode:" + createHash20("sha256").update(raw).digest("hex");
+    return "opencode:" + createHash27("sha256").update(raw).digest("hex");
   } finally {
     db.close();
   }
@@ -17587,7 +18509,7 @@ function hermesStamp(item) {
       inactiveStats.n,
       inactiveStats.m
     ]);
-    return "hermes:" + createHash20("sha256").update(raw).digest("hex");
+    return "hermes:" + createHash27("sha256").update(raw).digest("hex");
   } finally {
     db.close();
   }
@@ -17848,7 +18770,7 @@ function readHermesControlState(item, config, allowProject) {
     stateDirs.add(path9.join(base, "hermes-session-state"));
     stateDirs.add(path9.join(base, "assistants", "hermes", "hermes-session-state"));
   }
-  const hermesConn = config?.url && config?.key ? createHash20("sha256").update(JSON.stringify([config.url, config.key])).digest("hex") : null;
+  const hermesConn = config?.url && config?.key ? createHash27("sha256").update(JSON.stringify([config.url, config.key])).digest("hex") : null;
   let hasPersonal = false;
   let projectId = null;
   let tipEngineId = null;
@@ -17857,7 +18779,7 @@ function readHermesControlState(item, config, allowProject) {
   for (const stateDir8 of stateDirs) {
     if (!fs14.existsSync(stateDir8)) continue;
     for (const sid of allChainIds) {
-      const file = path9.join(stateDir8, createHash20("sha256").update(String(sid)).digest("hex") + ".json");
+      const file = path9.join(stateDir8, createHash27("sha256").update(String(sid)).digest("hex") + ".json");
       if (!fs14.existsSync(file)) continue;
       let parsed;
       try {
@@ -17926,7 +18848,7 @@ function readHermesControlState(item, config, allowProject) {
   } else if (tipEngineId) {
     bound = { engineSessionId: tipEngineId };
   }
-  const controlStamp = createHash20("sha256").update(JSON.stringify(fingerprints)).digest("hex");
+  const controlStamp = createHash27("sha256").update(JSON.stringify(fingerprints)).digest("hex");
   return { bound, controlStamp, lineage, descendants, aliases: tipAliases };
 }
 function cursorStamp(item) {
@@ -18457,7 +19379,7 @@ function domainHints(workspace) {
 // clients/plugins/scripts/history/tasks.mjs
 import fs19 from "node:fs";
 import path14 from "node:path";
-import { createHash as createHash21, randomUUID } from "node:crypto";
+import { createHash as createHash29, randomUUID as randomUUID2 } from "node:crypto";
 import { execFileSync as execFileSync9 } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
 
@@ -18647,6 +19569,8 @@ function loadConfig(env = process.env, { independent = false, assistant = AGENT_
   let selected, profileError;
   try {
     if (explicit && (envKey || envUrl)) throw new Error("Choose EVEROS_PROFILE or a URL and key.");
+    if (envKey && !envUrl) throw new Error("Set EVEROS_URL and EVEROS_KEY together to change service.");
+    if (envUrl && !normalizeUrl(envUrl)) throw new Error("Invalid service URL.");
     selected = import_profile_store.default.select(file, assistant, env, independent, useDefault);
   } catch (err) {
     profileError = err.message;
@@ -18754,10 +19678,10 @@ async function verifyDestination(config) {
     ...config,
     fetchImpl: (url, options) => fetch(url, { ...options, redirect: "error" })
   });
-  const me = await client.me(deadline(1e4)).catch((error) => {
+  const me = await client.identity(deadline(1e4)).catch((error) => {
     throw new Error("Could not verify your EverOS identity. " + describeError(error));
   });
-  if (!me?.subject?.id || config.subject && me.subject.id !== config.subject) {
+  if (!sameIdentity(config, me)) {
     throw new Error("The engine did not confirm this profile's personal identity. Check your connection.");
   }
   return me;
@@ -18918,43 +19842,55 @@ function cloudSettings(config, env = process.env) {
   const web = endpoint(env.EVEROS_CLOUD_WEB_URL?.trim() || prefs.cloud_web_url || (gateway === PRODUCTION_GATEWAY ? PRODUCTION_WEB : null));
   return { gateway, web };
 }
+function connectionEntry(config, env = process.env) {
+  const { gateway, web } = cloudSettings(config, env);
+  if (config.url && config.url !== gateway) {
+    return { canPair: false, hint: "Use the invitation or one-time personal connection code from the selected EverOS service. Do not start a different sign-in or request an API key." };
+  }
+  if (!gateway || !web) {
+    return { canPair: false, hint: "Sign-in is unavailable for the configured service. Check the service address or use a personal connection code." };
+  }
+  return { canPair: true, hint: "Without an invitation, call everos_join with code connect to start sign-in. Show only the private link returned by the tool and the matching code to the user. The configured web entry is " + web + "." };
+}
 
 // clients/plugins/claude-code/hooks/scripts/lib/connection.js
 function onboarding(config, env = process.env) {
   if (config.profileError) return "EverOS: " + config.profileError + " Memory is off.";
   if (config.needsApproval) {
-    const prefix = { pi: "/everos ", dsh: "/everos-", opencode: "/everos:" }[config.assistant] ?? "everos ";
-    const confirm = prefix + "confirm " + config.needsApproval.slice(0, 8);
-    const list = prefix + "profile list";
     const locale = env.LC_ALL || env.LC_MESSAGES || env.LANG || "";
     const zh = config.lang === "zh" || config.lang === "auto" && /^zh(?:[-_.]|$)/i.test(locale);
     return (zh ? [
       `\u81EA\u52A8\u8BB0\u5FC6\u5DF2\u6682\u505C\u3002\u8FDE\u63A5\u5DF2\u53D8\u66F4\u4E3A\u300C${config.profile}\u300D\uFF08${config.url}\uFF09\u3002`,
-      `\u8BF7\u7528 ${list} \u6838\u5BF9\u8EAB\u4EFD\uFF0C\u518D\u9009\u300C\u4EC5\u5F53\u524D\u52A9\u624B\u300D\u300C\u5168\u5C40\u9ED8\u8BA4\u300D\u6216\u300C\u53D6\u6D88\u300D\u3002`,
+      "\u8BF7\u8BA9\u52A9\u624B\u6253\u5F00\u5DF2\u4FDD\u5B58\u7684\u8FDE\u63A5\u3002\u6838\u5BF9\u8EAB\u4EFD\u540E\u9009\u62E9\u300C\u4EC5\u5F53\u524D\u52A9\u624B\u300D\u300C\u5168\u5C40\u9ED8\u8BA4\u300D\u6216\u300C\u53D6\u6D88\u300D\u3002",
       "\u590D\u7528\u540C\u4E00\u8FDE\u63A5\u7684\u52A9\u624B\u5171\u7528\u8BB0\u5FC6\u8BBE\u7F6E\uFF0C\u64A4\u9500\u540E\u90FD\u4F1A\u65AD\u5F00\u3002\u72EC\u7ACB\u8FDE\u63A5\u53EF\u4EE5\u53EA\u65AD\u5F00\u5F53\u524D\u52A9\u624B\u3002",
-      "\u786E\u8BA4\u662F\u540C\u4E00 EverOS \u8EAB\u4EFD\u4E14\u8981\u590D\u7528\u65F6\uFF0C\u8BF7\u672C\u4EBA\u8F93\u5165",
-      confirm
+      "\u8BF7\u672C\u4EBA\u6838\u5BF9\u662F\u5426\u4E3A\u540C\u4E00 EverOS \u8EAB\u4EFD\uFF0C\u518D\u51B3\u5B9A\u662F\u5426\u590D\u7528\u3002"
     ] : [
       `Automatic memory is paused. Your target changed to "${config.profile}" (${config.url}).`,
-      `Check the identity with ${list}. Choose this assistant only, shared default, or cancel.`,
+      "Ask your assistant to open saved connections. Check the identity. Choose this assistant only, shared default, or cancel.",
       "Reuse shares memory settings. Revoking the connection disconnects all assistants using it. Connect separately to disconnect just this assistant later.",
-      "Only if you recognize this identity and want to reuse the connection, type",
-      confirm
+      "Choose only an identity you recognize."
     ]).join("\n");
   }
-  const { web } = cloudSettings(config, env);
-  return "EverOS is not connected. Use everos_join with the original invitation or connection code. For a new connection without an invitation, use connect to sign in" + (web ? " at " + web : "") + ". Open the private review link for the user. Only the user may choose whether to include personal memory and confirm. For local entry, run node hooks/scripts/lib/join.js --stdin in the plugin directory. Never ask for an API key.";
+  return "EverOS is not connected. Use everos_join with the original invitation or connection code. " + connectionEntry(config, env).hint + " Only the user can choose the memory scope and authorize the connection. Never ask for an API key.";
+}
+
+// clients/plugins/claude-code/hooks/scripts/lib/history-owner.js
+import { createHash as createHash28, randomUUID } from "node:crypto";
+var digest = (value) => createHash28("sha256").update(value).digest("hex");
+function historyOwner(url, me) {
+  if (!url || !sameIdentity({}, me)) throw new Error("Unable to verify the import owner.");
+  return digest(JSON.stringify([url, me.space_id ?? null, me.subject.id]));
 }
 
 // clients/plugins/scripts/history/tasks.mjs
-var hash = (value) => createHash21("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
+var hash = (value) => createHash29("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
 var safeLabel = (value) => {
   const text = stripVTControlCharacters(String(value ?? "")).replace(/[\p{Cc}\p{Cf}]/gu, " ");
   return /evr-|evk[_-]|sk-|bearer|password|api[_-]?key|secret|token/i.test(text) ? "Workspace" : text.slice(0, 160);
 };
 function atomicJson(file, value) {
   fs19.mkdirSync(path14.dirname(file), { recursive: true, mode: 448 });
-  const temporary = file + "." + randomUUID() + ".tmp";
+  const temporary = file + "." + randomUUID2() + ".tmp";
   let fd;
   try {
     fd = fs19.openSync(temporary, "wx", 384);
@@ -19164,11 +20100,12 @@ async function preview(context, workspacePath, days, { agentReview = false, appr
     if (entry.blocked) entry.prescreen = { group: "exclude", reason: "blocked" };
     entries.push(entry);
   }
-  const id = randomUUID();
+  const id = randomUUID2();
   const value = {
     id,
     host: context.host,
     fingerprint: context.fingerprint,
+    owner: historyOwner(context.config.url, me),
     workspace,
     workspace_name: safeLabel(path14.basename(workspace)),
     days,
@@ -19245,6 +20182,8 @@ async function start(context, previewId, choices) {
     selected.push({ ...item, destination: choice.destination, project_id: projectId });
   }
   if (!selected.length) return { state: "empty", message: "No sessions selected; no import task created." };
+  const owner = historyOwner(context.config.url, await verifyDestination(context.config));
+  if (prepared.owner && prepared.owner !== owner) throw new Error("The import destination changed. Preview again.");
   const file = manifestPath(context, "tasks", previewId);
   let task;
   if (fs19.existsSync(file)) {
@@ -19252,9 +20191,10 @@ async function start(context, previewId, choices) {
     if (task.choices_digest !== hash(choices)) throw new Error("This preview was already confirmed differently; create a new preview.");
   } else {
     const deviceFile = path14.join(context.dir, "device.json");
-    if (!fs19.existsSync(deviceFile)) atomicJson(deviceFile, { id: randomUUID() });
+    if (!fs19.existsSync(deviceFile)) atomicJson(deviceFile, { id: randomUUID2() });
     task = {
       ...prepared,
+      owner,
       entries: selected,
       choices_digest: hash(choices),
       request_id: previewId,
@@ -19296,16 +20236,42 @@ function localTasks(context) {
   return fs19.existsSync(dir) ? fs19.readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => ({ file: path14.join(dir, name), task: readJson(path14.join(dir, name)) })) : [];
 }
 async function status(context, id) {
+  await verifyDestination(context.config);
   const client = createClient(context.config);
   return id ? client.getImport(id, deadline(1e4)) : client.listImports(deadline(1e4));
 }
+function previousCheckpoint(context, remote, owner) {
+  const root = path14.dirname(context.dir);
+  if (!fs19.existsSync(root)) return null;
+  for (const entry of fs19.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[0-9a-f]{64}$/.test(entry.name) || entry.name === context.fingerprint) continue;
+    const dir = path14.join(root, entry.name);
+    const file = manifestPath({ dir }, "tasks", remote.request_id);
+    if (!fs19.existsSync(file) || fs19.existsSync(path14.join(dir, "worker.lock")) || !fs19.lstatSync(path14.dirname(file)).isDirectory() || !fs19.lstatSync(file).isFile()) continue;
+    const task = readJson(file);
+    if (task.owner !== owner || task.host !== context.host || task.fingerprint !== entry.name || task.request_id !== remote.request_id || task.batch_id !== remote.id) continue;
+    const target = manifestPath(context, "tasks", remote.request_id);
+    fs19.mkdirSync(path14.dirname(target), { recursive: true, mode: 448 });
+    if (fs19.existsSync(target)) throw new Error("Another worker already restored this checkpoint.");
+    fs19.renameSync(file, target);
+    return { file: target, task };
+  }
+  return null;
+}
 async function resume(context, id) {
+  if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error("Invalid import ID.");
+  const owner = historyOwner(context.config.url, await verifyDestination(context.config));
   const remote = await createClient(context.config).getImport(id, deadline(1e4));
-  const found = localTasks(context).find(({ task }) => task.batch_id === id || task.request_id === remote.request_id);
-  if (!found) throw new Error("Resume from the original device and plugin connection; this device has no upload checkpoint.");
-  found.task.state = "queued";
-  found.task.batch_id = id;
-  found.task.retry = true;
+  if (remote.id !== id || !remote.request_id) throw new Error("Cannot verify the original import.");
+  const found = localTasks(context).find(({ task }) => task.request_id === remote.request_id) ?? previousCheckpoint(context, remote, owner);
+  if (!found || found.task.host !== context.host || found.task.owner && found.task.owner !== owner || found.task.batch_id && found.task.batch_id !== id) {
+    throw new Error("Resume from the original device and plugin connection. No verified upload checkpoint was found.");
+  }
+  if (found.task.fingerprint !== context.fingerprint) {
+    if (found.task.owner !== owner) throw new Error("The previous import identity was not verified. Preview again.");
+    found.task.previous_fingerprint = found.task.fingerprint;
+  }
+  Object.assign(found.task, { owner, fingerprint: context.fingerprint, state: "queued", batch_id: id, retry: true });
   atomicJson(found.file, found.task);
   return { id, state: "queued" };
 }
@@ -19647,7 +20613,7 @@ var alive = (pid) => {
 function acquire(context) {
   fs20.mkdirSync(context.dir, { recursive: true, mode: 448 });
   const lock = path15.join(context.dir, "worker.lock");
-  const token = randomUUID2();
+  const token = randomUUID3();
   try {
     const fd = fs20.openSync(lock, "wx", 384);
     fs20.writeFileSync(fd, JSON.stringify({ pid: process.pid, token }));
@@ -19689,7 +20655,21 @@ function launch(context) {
     fs20.closeSync(fd);
   }
 }
+function restoreBinding(context, item, previous) {
+  if (!previous) return;
+  const current = connectionKey(context.config);
+  const detail = readStateDetail(item.dataDir, item.id);
+  if (!detail.ok || !detail.state.connKey || detail.state.connKey === current) return;
+  const saved = mutateState(item.dataDir, item.id, (state) => {
+    if (!state.upload || state.hadOffGap || !state.connKey || hash(state.connKey) !== previous || (state.privacyGen ?? 0) !== item.privacyGen || Object.keys(state.savedConnections ?? {}).length || Object.values(state.turnAuth ?? {}).some((turn) => turn.connKey && turn.connKey !== state.connKey)) return null;
+    const turnAuth = Object.fromEntries(Object.entries(state.turnAuth ?? {}).filter(([, turn]) => turn.denied).map(([id, turn]) => [id, { ...turn, connKey: current }]));
+    return { ...state, connKey: current, turnAuth };
+  });
+  if (!saved.ok || !saved.written) throw new Error("Session settings changed. Review this history again.");
+}
 async function uploadTask(context, file, task, lifetime) {
+  const owner = historyOwner(context.config.url, await verifyDestination(context.config));
+  if (task.host !== context.host || task.fingerprint !== context.fingerprint || task.owner && task.owner !== owner) throw new Error("The verified import destination changed.");
   const client = createClient(context.config);
   let stopped;
   let chain = Promise.resolve();
@@ -19702,7 +20682,7 @@ async function uploadTask(context, file, task, lifetime) {
         generation: task.generation,
         revision: task.revision + 1,
         worker_id: task.worker_id,
-        report_id: randomUUID2(),
+        report_id: randomUUID3(),
         ...fields
       };
       task.pending_report = input;
@@ -19719,6 +20699,10 @@ async function uploadTask(context, file, task, lifetime) {
     });
     return next;
   };
+  const original = await client.getImport(task.batch_id, deadline(1e4));
+  if (original.id !== task.batch_id || original.request_id !== task.request_id) {
+    throw new Error("The server did not confirm this import.");
+  }
   if (task.pending_report) {
     try {
       const ack = await client.updateImport(task.batch_id, task.pending_report, deadline(6e4));
@@ -19731,7 +20715,7 @@ async function uploadTask(context, file, task, lifetime) {
     save();
   }
   const current = await client.getImport(task.batch_id, deadline(1e4));
-  task.worker_id = randomUUID2();
+  task.worker_id = randomUUID3();
   task.generation = current.generation;
   task.revision = 0;
   await send("claim", { revision: 0 });
@@ -19773,8 +20757,9 @@ async function uploadTask(context, file, task, lifetime) {
           if (gen !== item.privacyGen) throw new Error("Session upload switch changed; preview again.");
           return local.state;
         };
-        let state = check();
         if (Date.now() - activityMtime(item) < 1e4) throw new Error("Session is still active; resume after it becomes quiet.");
+        restoreBinding(context, item, task.previous_fingerprint);
+        let state = check();
         const snapshotItem = { ...item, stamp: stamp(item) };
         const scan = await readSnapshot(snapshotItem, task.workspace, adapters[item.host].transcript);
         if (!scan) throw new Error("Session contains an off command.");

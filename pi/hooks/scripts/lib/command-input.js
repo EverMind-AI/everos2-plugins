@@ -1,6 +1,4 @@
 /** Shared by command dispatch and transcript filtering in all JavaScript hosts. */
-import { stripHostWrappers } from "./query.js";
-
 const COMMAND = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 // Codex Desktop / IDE serializes a picked $ skill chip as a Markdown link:
 //   [$everos:off](/path/to/skills/off/SKILL.md)
@@ -9,10 +7,35 @@ const COMMAND = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S
 // validate the command name and any trailing arguments (e.g. sync <project>).
 const SKILL_LINK = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
 
+// Only complete, peripheral IDE metadata can surround a literal instruction.
+// General query cleanup also drops tool results and quoted data. It cannot
+// be used to decide whether to approve a login or send an invitation.
+const IDE_TAG = /<(\/?)(ide_opened_file|ide_selection|amux_terminal_context|environment_context)>/g;
+export function literalInput(prompt) {
+  const text = String(prompt ?? "").trim();
+  if (!text.includes("<")) return text;
+  let end = 0, literal = "", open = null;
+  for (const match of text.matchAll(IDE_TAG)) {
+    if (open) {
+      if (!match[1] || match[2] !== open) return "";
+      open = null;
+      end = match.index + match[0].length;
+      continue;
+    }
+    if (match[1]) return "";
+    const before = text.slice(end, match.index).trim();
+    if (before && literal) return "";
+    literal ||= before;
+    open = match[2];
+  }
+  const after = text.slice(end).trim();
+  if (open || (literal && after)) return "";
+  const value = literal || after;
+  return /<\/?[a-z_][\w-]*(?:\s[^>]*)?>/i.test(value) ? "" : value;
+}
+
 export function parseCommand(prompt) {
-  // Authorization is opt-in. Never strip quotes, code blocks or tool output
-  // to turn a piece of conversation into a sign-in confirmation.
-  const raw = String(prompt ?? "").trim();
+  const raw = literalInput(prompt);
   const profile = /^(?:[/$]everos:|\/everos-|\/?everos +)profile(?: +([^\r\n]*))?$/i.exec(raw);
   if (profile) return { name: "profile", input: profile[1]?.trim() ?? "list" };
   const consent = /^(?:[/$]everos:|\/everos-|\/?everos +)confirm +([a-f0-9]{8})$/i.exec(raw);
@@ -27,7 +50,7 @@ export function parseCommand(prompt) {
     if (!web[1]) return { name: "web" };
     return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
   }
-  const text = stripHostWrappers(String(prompt ?? "")).trim().replace(SKILL_LINK, "$1");
+  const text = raw.replace(SKILL_LINK, "$1");
   const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
   if (sync) {
     let project = sync[1]?.trim();

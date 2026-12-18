@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
 import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
+import { literalInput } from "./hooks/scripts/lib/command-input.js";
+import { privateInput } from "./hooks/scripts/lib/private-input.js";
 import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
 import {
   compactionMessage,
@@ -315,10 +317,24 @@ export function apply(ctx) {
 
       // Legacy plain-text forms use the same human registry and never need a model reply.
       const command = parseCommand(prompt);
+      const privateMessage = privateInput(prompt);
+      if ((privateMessage || ["profile", "confirm", "web"].includes(command?.name)) &&
+          (!ctx.commands?.execute || userMsgs.length !== 1 || userMsgs[0].source?.kind !== "human")) {
+        return { kind: "reject" };
+      }
+      if (privateMessage && !command) {
+        // Pre-step is too late to submit an invitation as a new command:
+        // doing so would copy the raw credential into the command ledger.
+        return { kind: "reject" };
+      }
       if (command && ctx.commands?.execute) {
         // Preserve the exact suffix, including invalid sync options, for registry validation.
-        const line = command.name === "web" ? (command.error ? "/everos-web invalid" : ("/everos-web " + (command.code ?? "")).trim()) : prompt.replace(/^(?:[/$]everos:|\/?everos\s+)(off|on|personal|status|sync|confirm|profile)/i, "/everos-$1");
-        await ctx.commands.execute(payload.agent, line, [], payload.signal ?? new AbortController().signal);
+        const line = command.name === "web" ? (command.error ? "/everos-web invalid" : ("/everos-web " + (command.code ?? "")).trim()) : literalInput(prompt).replace(/^(?:[/$]everos:|\/?everos\s+)(off|on|personal|status|sync|confirm|profile)/i, "/everos-$1");
+        try {
+          await ctx.commands.execute(payload.agent, line, [], payload.signal ?? new AbortController().signal);
+        } catch {
+          return { kind: "reject" };
+        }
         return { kind: "reject" };
       }
 

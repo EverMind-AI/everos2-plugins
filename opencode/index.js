@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
 import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
+import { consumePrivateInput, privateInput } from "./hooks/scripts/lib/private-input.js";
 import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
 import {
   compactionMessage,
@@ -228,8 +229,12 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         if (!text) return;
         const mem = getCtx(sessionId);
         const cmd = parseCommand(text);
+        if (privateInput(text) && !["profile", "confirm", "web"].includes(cmd?.name)) {
+          return await finishControl(await consumePrivateInput({ session_id: sessionId, cwd: baseCwd, prompt: text }, config));
+        }
         if (cmd) {
-          const res = await executeControl(cmd, input.sessionID ?? input.sessionId, text);
+          const res = await executeControl(cmd, input.sessionID ?? input.sessionId, text)
+            .catch(() => ({ stop: "EverOS: check the connection status before trying again." }));
           return await finishControl(res.stop);
         }
         mem.msgSeq += 1;

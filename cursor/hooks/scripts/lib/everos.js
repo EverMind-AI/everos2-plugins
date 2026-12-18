@@ -7,6 +7,7 @@
  */
 
 import { includesCredential } from "./credentials.js";
+import { sameIdentity } from "./connection-policy.js";
 import { reviewNotice } from "./agent-memory.js";
 
 export class EverosError extends Error {
@@ -51,11 +52,12 @@ export function createClient(config) {
     try {
       res = await fetchImpl(`${url}/api/v3${path}`, {
         method,
-        ...(identity || path === "/web-login/approve" ? { redirect: "error" } : {}),
+        redirect: "error",
         signal,
         headers: {
           authorization: `Bearer ${key}`,
           ...(path === "/memories/search" ? { "x-source": "hook" } : {}),
+          ...(path === "/me/assistant-scope" && method === "GET" ? { "X-EverOS-Recording-Check": "1" } : {}),
           // a form sets its own type, with the boundary
           ...(body === undefined || form ? {} : { "content-type": "application/json" }),
         },
@@ -95,7 +97,20 @@ export function createClient(config) {
     // Only local, typed tools construct routes. No raw HTTP operation is exposed to a host.
     workspace(method, path, body, signal) { return call(method, path, body, signal); },
     assistantScope(signal) { return call("GET", "/me/assistant-scope", undefined, signal, true); },
-    me(signal) { return call("GET", "/me", undefined, signal); },
+    async recordingCheck(hashes, signal) {
+      const result = await call("POST", "/me/recording-check", { anchor_hashes: hashes }, signal);
+      if (typeof result?.pause !== "boolean") {
+        throw new EverosError(0, "INVALID_CHECK", "Could not verify the recording destination.");
+      }
+      return result.pause;
+    },
+    async me(signal) {
+      const me = await call("GET", "/me", undefined, signal, true);
+      if ((config.subject || config.spaceId) && !sameIdentity(config, me)) {
+        throw new EverosError(403, "IDENTITY_MISMATCH", "Could not verify the saved connection.");
+      }
+      return me;
+    },
     status(signal) { return call("GET", "/status", undefined, signal); },
     openSession(body, signal) { return call("POST", "/sessions", body, signal); },
     getSession(id, signal) { return call("GET", `/sessions/${encodeURIComponent(id)}`, undefined, signal); },

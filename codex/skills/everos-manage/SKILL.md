@@ -1,22 +1,37 @@
 ---
 name: everos-manage
-description: Manage EverOS memory, sessions, rules, and workspace setup. Use when moving or syncing a personal or unmatched session into a project, auditing, correcting, or purging memories, listing, setting, or revoking memory rules, setting up a connection, project, or connector, or checking EverOS session controls.
+description: Connect to EverOS 2.0, sign in, join a project, or verify an existing connection. Use for "帮我连上 EverOS2.0". Manage memory, sessions, rules, and workspace setup. Use when moving or syncing a personal or unmatched session into a project, auditing, correcting, or purging memories, listing, setting, or revoking memory rules, setting up a connection, project, or connector, or checking EverOS session controls.
 ---
 
 # Manage EverOS memory, sessions, and setup
 
 Use this skill for EverOS administration and memory maintenance. Keep destructive actions explicit and never invent tool outputs or bypass a denied tool.
 
+For personal conversations, preferences or facts the user told you, use
+`memory_search(query=..., track="chat")` without `project_id`. A personal lookup
+leaves the session mode and connection unchanged. If the default work track
+misses, check chat once unless the user specified a track.
+
+## Connect to EverOS
+
+- A request to connect means sign in or reuse access. It is never a request to resume uploads, run an "on" command, import history, or change profiles.
+- Call `everos_status` silently first. Keep a verified connection unless the user asks to change it. Describe the permitted scope, and any outstanding hook approval. Do not claim that a conversation was saved. If hook status is unknown, offer a short check in a new conversation. Do not infer that hooks need to be installed.
+- With no connection, follow the tool's next step. When browser sign-in is offered and no invitation was supplied, call `everos_join` with `code="connect"` yourself. If an invitation was supplied, use it instead. Do not send it to search or repeat it in chat. For a selected service that needs a personal code, explain where to get one. Never ask for an API key.
+- Show the private link and matching characters to the user only. Let the user decide and authorize. Check `everos_status` again when they return. Do not restart sign-in while waiting, or claim that approval is complete without verification.
+- If the user wants to review, switch or remove saved connections, use `everos_join` with `code="connections"`. Only the person can choose in the private host form or one-time page. Never pass a target or consent in a tool call. A shared default affects assistants following it. Local removal leaves the credential valid on the service.
+- Project recording applies to new conversations started in the linked Git repository or folder of a project the user can edit, including projects joined later. Keep any previous connection limits until the person accepts the new rule in connection settings. A read-only or uncertain project pauses automatic recording. Personal memory applies only outside projects.
+- If the plugin is unavailable, offer to help the user enable the installed plugin in this assistant. Do not search the disk for credentials.
+
 ## 1. Move or upload a non-project or personal session to a project
 
 A session cannot change `project_id` in place once created on the engine, and a session manually locked to personal mode (with the `personal` control) cannot switch to a project — tell the user to start a new session and run `sync <project>` there.
 
 - **If this session has not been uploaded yet** (for example upload was `off` from the start, or nothing has been saved yet): tell the user to run their host's `sync <project name or id>` command directly.
-- **If this session was already uploaded to personal space (auto destination, not manually locked)**:
+- **If this session was already uploaded to personal memory (auto destination, not manually locked)**:
   1. Find and confirm this conversation's `session_id` via `memory_audit(contains="<distinctive phrase from this session>")` (or `query=`, which also searches raw conversation turns including unextracted turns in `sources[]`). Verify the session belongs to this conversation and is not already in another project.
   2. Preview permanent removal first: call `memory_purge(targets=[{"kind": "session", "session_id": "<id>"}], dry_run=true)`. Report the exact counts and affected items to the user and ask for explicit confirmation.
   3. Only after explicit user confirmation, call `memory_purge(targets=[{"kind": "session", "session_id": "<id>"}], dry_run=false, confirm_token="<token>", said="<user's confirmation words>")`.
-  4. Immediately tell the user to run their host's `sync <project name or id>` command on the **very next turn** with **no ordinary chat turn in between**. The plugin will detect the purged session, open a fresh replacement session (`-r2`) bound to the target project, and backfill the local conversation history. (Sending an ordinary message first causes automatic capture to reopen `-r2` in personal space.)
+  4. Immediately tell the user to run their host's `sync <project name or id>` command on the **very next turn** with **no ordinary chat turn in between**. The plugin will detect the purged session, open a fresh replacement session (`-r2`) bound to the target project, and backfill the local conversation history. (Sending an ordinary message first causes automatic capture to reopen `-r2` in personal memory.)
 - Note: in manually locked `personal` mode, `memory_audit` and `memory_purge` are blocked by the tool guard and `sync <project>` is refused; instruct the user to start a new session.
 
 ## 2. Memory governance (audit, correct, purge, rules)
@@ -33,12 +48,11 @@ For importing recent local workspace sessions (typically 1-7 days), checking imp
 
 ## 4. Connection, workspace setup, and session controls
 
-- **Connection**: call `everos_status` to check connection and routing. When the user supplies a Cloud setup URL, `cloud`, or an invite code (`evr-inv-...`), pass it intact to `everos_join` (never search or echo invite secrets, and never approve browser/shared consent on the user's behalf).
 - **Project & connectors**: use `everos_project_init` to bind or initialize a workspace project and `everos_connector` to inspect or manage project connectors.
 - **User-only session controls** (typed by the user, handled before model inference):
   - `off` / `on`: pause or resume recall, capture, and memory tools for this session (without backfilling the off gap).
-  - `personal`: lock an unbound session to personal space and disable project/team tools.
+  - `personal`: lock an unbound session to personal memory and disable project/team tools.
   - `status`: show local upload and destination state.
-  - `sync [project | --personal]`: turn upload on and backfill local conversation history into the current destination, a named project, or personal space.
+  - `sync [project | --personal]`: turn upload on and backfill local conversation history into the current destination, a named project, or personal memory.
   - `web [6-digit code]`: open the EverOS web console or confirm a browser login.
   - Host entry syntax: Claude Code `/everos:<cmd>`, Codex `$everos:<cmd>`, Antigravity `/everos-<cmd>`, Cursor `everos <cmd>`.

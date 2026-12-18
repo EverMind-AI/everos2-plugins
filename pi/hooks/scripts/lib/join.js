@@ -1,11 +1,13 @@
 import { createClient } from "./everos.js";
 import { afterJoin, useChinese } from "./connection-summary.js";
+import { connectionAction } from "./connection-policy.js";
+import { markOlderImports } from "./history-owner.js";
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import fs from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { onboarding } from "./connection.js";
-import { cloudSettings, usesBrowserIdentity, resolveAccess, credentialStatus, ownerHint, envHint, keyLimit } from "./service.js";
+import { connectionEntry, usesBrowserIdentity, resolveAccess, credentialStatus, ownerHint, envHint, keyLimit } from "./service.js";
 import { startPairing } from "./pairing.js";
 import { includesCredential } from "./credentials.js";
 import os from "node:os";
@@ -177,8 +179,8 @@ function deviceReceipt(key, code) {
   return createHmac("sha256", key).update(code).digest("hex");
 }
 
-const bootstrapChoice = "EverOS: this invitation may change your current identity. Nothing was redeemed. Keep this connection or type everos profile add here followed by the invitation to make an independent connection for this assistant.";
-const rejectedKey = "EverOS: your saved key was rejected. Nothing was redeemed. Reconnect with a fresh personal connection code for the original identity, then retry the invitation. To switch, type everos profile list.";
+const bootstrapChoice = "EverOS: this invitation may change your current identity. Nothing was redeemed. Keep this connection or choose a separate connection for this assistant.";
+const rejectedKey = "EverOS: your saved key was rejected. Nothing was redeemed. Reconnect with a fresh personal connection code for the original identity, then retry the invitation. To switch, ask to open saved connections.";
 const pendingApproval = "EverOS: waiting for admin approval. Your existing request is still pending. This code was not redeemed.";
 
 async function checkSavedIdentity(config, target, fetchImpl, signal) {
@@ -227,35 +229,53 @@ export async function redeemInvite({
   activation,
 }) {
   if (config.profileError || (config.needsApproval && !switchPrompt)) return { ok: false, message: onboarding(config, env) };
+  if (review && rawCode === "connections") {
+    const { chooseSaved } = await import("./profile-choice.js");
+    return chooseSaved(config, env, switchPrompt);
+  }
   const access = resolveAccess(rawCode, config, url, env, { decodeInvitePayload, decodeInviteEngine, extractInviteCode });
   if (access.ok === false) return access;
   if (config.envKey) return { ok: false, message: envHint };
-  if (String(rawCode).trim() === "connect" && config.key && config.url) {
-    let me;
-    const auth = await credentialStatus(config, normalizeUrl(config.url), fetchImpl, signal, value => { me = value; });
-    if (auth === "verified") {
-      const { message } = await afterJoin({ ...config, fetchImpl }, signal, me, { reused: true, zh: useChinese(config, env) });
-      return { ok: true, message };
-    }
-    if (auth !== "rejected") return { ok: false, message: auth === "management" ? ownerHint :
-      auth === "pending_approval" ? "Waiting for administrator approval." : "Check your service address and VPN. The saved connection was kept." };
-  }
   // An explicit host interaction is required before using an invitation for
   // a different service. Never carry the old credentials to the new one.
   const interactive = review && switchPrompt && !config.independent && !force &&
     !["EVEROS_URL", "EVEROS_PROFILE", "EVEROS_AUTH__CLIENT_CONFIG"].some(k => env[k]?.trim());
-  const next = access.targetUrl ?? cloudSettings(config, env).gateway;
+  const next = access.targetUrl;
+  const facts = {
+    saved: force ? null : config.url, target: next, hasKey: Boolean(config.key),
+    pending: config.needsApproval, canChoose: Boolean(interactive),
+    invitation: !access.reuseSelected, browserPair: Boolean(access.pair),
+    requiresReview: review && access.service?.acceptsForm && !access.device && !force,
+  };
+  let action = connectionAction(facts), me, credential;
+  if (action === "verify") {
+    credential = await credentialStatus(config, next, fetchImpl, signal, value => { me = value; });
+    action = connectionAction({ ...facts, credential });
+  }
+  if (action === "reuse") {
+    const { message } = await afterJoin({ ...config, fetchImpl }, signal, me, { reused: true, zh: useChinese(config, env) });
+    return { ok: true, message };
+  }
   const choose = async () => {
     const { chooseConnection } = await import("./join-switch.js");
     return chooseConnection({ config, target: next, rawCode, env, switchPrompt });
   };
-  if (interactive && next && config.url && next !== config.url && access.pair !== "cloud") return choose();
-  if (config.needsApproval) return { ok: false, message: onboarding(config, env) };
-  if (access.pair) return startPairing(access.pair, config, env, fetchImpl, signal);
+  if (action === "choose") return choose();
+  if (action === "blocked") {
+    if (config.needsApproval) return { ok: false, message: onboarding(config, env) };
+    if (!credential) return { ok: false, message: `EverOS: this request is for a different service. Your saved connection to ${config.url} is unchanged. Check any local connection overrides before asking your assistant to switch.` };
+    return { ok: false, message: credential === "management" ? ownerHint :
+      credential === "pending_approval" ? "Waiting for administrator approval." : "Check your service address and VPN. The saved connection was kept." };
+  }
+  if (action === "pair") {
+    const entry = connectionEntry(config, env);
+    if (!entry.canPair) return { ok: false, message: entry.hint };
+    return startPairing(access.pair, config, env, fetchImpl, signal);
+  }
   const { service, targetUrl, device, source, code, route, invitation } = access;
   // The user-facing tools require a browser review for first-time applicants.
   // Personal codes and authenticated additions keep their existing protocol.
-  if (review && service.acceptsForm && !device && !config.key && !force) {
+  if (action === "review") {
     const { requestReview } = await import("./join-review.js");
     return requestReview(config, targetUrl, code, source?.s ?? code, env);
   }
@@ -269,7 +289,7 @@ export async function redeemInvite({
       if (now.needsApproval || now.profileError) return { ok: false, message: onboarding(now, env) };
       if (now.clientConfig !== config.clientConfig || now.profileSnapshot !== config.profileSnapshot ||
           now.key !== config.key || now.url !== config.url || now.profile !== config.profile) {
-        return { ok: false, message: "EverOS: your connection changed. Nothing was redeemed. Check everos status and retry." };
+        return { ok: false, message: "EverOS: your connection changed. Nothing was redeemed. Ask your assistant to check the connection before retrying." };
       }
       return redeem();
     });
@@ -277,7 +297,7 @@ export async function redeemInvite({
     if (interactive && result.switchRequired) return choose();
     return result;
   } catch {
-    return { ok: false, message: "EverOS: could not finish connecting. Check everos status before retrying." };
+    return { ok: false, message: "EverOS: could not finish connecting. Ask your assistant to check the connection before retrying." };
   }
 }
 
@@ -288,7 +308,7 @@ async function redeemCode({ recovering = false, targetUrl, activation, decision,
   if (savedUrl && savedProfile?.key && savedUrl !== targetUrl && !force) {
     return {
       ok: false,
-      message: `EverOS: already connected to ${savedUrl}. This invitation is for ${targetUrl}. Refusing to overwrite silently. Type everos profile list to choose an existing connection or everos profile add here followed by the invitation. You can make it the default after verification.`,
+      message: `EverOS: already connected to ${savedUrl}. This invitation is for ${targetUrl}. Refusing to overwrite silently. Ask your assistant to open saved connections or start a separate connection. You can make it the default after verification.`,
     };
   }
   if (service.acceptsForm && !device && config.key && normalizeUrl(config.url) === targetUrl) {
@@ -312,6 +332,7 @@ async function redeemCode({ recovering = false, targetUrl, activation, decision,
     // when the person already reviewed a form.
     if (decision.display_name) body.display_name = decision.display_name;
     if (decision.outside_projects === true) body.outside_projects = true;
+    if (decision.use_all_writable_projects === true) body.use_all_writable_projects = true;
   } else if (service.acceptsForm && !device) {
     const displayName = (name && String(name).trim()) || gitUserName(cwd, env);
     const resolvedEmail = (email && String(email).trim()) || gitUserEmail(cwd, env);
@@ -348,6 +369,9 @@ async function redeemCode({ recovering = false, targetUrl, activation, decision,
     });
     if (res.status === 401 && sentAuth) {
       if (invitation && service.requiresPairing(device)) return startPairing(invitation, config, env, fetchImpl, signal);
+      if (device && await credentialStatus(config, targetUrl, fetchImpl, signal) !== "rejected") {
+        return { ok: false, message: "The service could not confirm that your original credential expired. Nothing was replaced." };
+      }
       recover = device;
       // Only a personal code identifies its owner. Anonymous retry of a
       // multi-use invitation would create a second person.
@@ -376,7 +400,7 @@ async function redeemCode({ recovering = false, targetUrl, activation, decision,
     if (reasonCode === "key_limit") return { ok: false, message: keyLimit };
     if (device && sentAuth && res.status === 403 && payload?.error?.message === "this connect code belongs to another person") {
       return { ok: false, switchRequired: true, message: "This connection code belongs to another person on " + targetUrl +
-        ". The current identity is unchanged. Type everos profile list to review saved connections. Only if this is your other identity, type everos profile add here followed by its code." };
+        ". The current identity is unchanged. Choose a separate connection for this assistant only if you recognize the other identity." };
     }
     if (sentAuth && service.browserLogin && device && reasonCode === "target_mismatch" &&
         await credentialStatus(config, targetUrl, fetchImpl, signal) === "rejected") {
@@ -384,7 +408,7 @@ async function redeemCode({ recovering = false, targetUrl, activation, decision,
         config: { ...config, key: null }, env, force, name, email, cwd, fetchImpl, signal, recovering: true });
     }
     if (sentAuth && service.browserLogin && device && payload?.error?.code === "target_mismatch") {
-      return { ok: false, switchRequired: true, message: "EverOS: the saved connection is unavailable or belongs to another identity or service. Check the target. To reconnect only this assistant, type everos profile add here followed by the code. Your original connection was kept." };
+      return { ok: false, switchRequired: true, message: "EverOS: the saved connection is unavailable or belongs to another identity or service. Check the target. Choose whether to reconnect this assistant only. Your original connection was kept." };
     }
     if (sentAuth && service.browserLogin && device && payload?.error?.code === "code_invalid") {
       return { ok: false, message: "EverOS: this code is no longer valid. Your saved connection was not changed." };
@@ -463,7 +487,11 @@ async function redeemCode({ recovering = false, targetUrl, activation, decision,
     }
   }
   if (recover && savedName && savedName !== config.profile) {
-    return { ok: false, message: "EverOS: verified a different identity. Your old default was kept. Type everos profile list to review the new connection and choose where to use it." };
+    return { ok: false, message: "EverOS: verified a different identity. Your old default was kept. Ask your assistant to open saved connections and choose where to use this one." };
+  }
+  if (recover && savedName && verified && savedProfile?.key) {
+    try { markOlderImports({ ...config, key: savedProfile.key }, verified); }
+    catch { /* An unreadable old checkpoint stays unavailable for this key. */ }
   }
   const envOverrideNote = (env.EVEROS_URL || env.EVEROS_KEY)
     ? " Note: EVEROS_URL/EVEROS_KEY in your environment overrides client.json until unset."
@@ -482,13 +510,16 @@ async function redeemCode({ recovering = false, targetUrl, activation, decision,
         `EverOS: request sent${hasProject ? " for the project" : ""}. Waiting for admin approval. No need to resubmit. `) + note + envOverrideNote,
     };
   }
-  const { scope, message } = await afterJoin({
+  const { verified: confirmed, scope, message } = await afterJoin({
     url: targetUrl, key: data.key_reused ? config.key : data.key, fetchImpl,
     subject: data.subject_id, spaceId: data.space_id,
   }, signal, verified, { zh, reused: data.key_reused, joinedProject: data.project_id });
+  // Legacy invitation endpoints issue a credential before the first identity
+  // check. Keep it for recovery, but never tell the review page it is ready.
+  if (!confirmed) return { ok: false, message };
   const recovery = savedName && (config.independent || (savedName !== config.profile && savedProfile))
-    ? (zh ? " 仅此助手使用。若要设为默认连接，请输入 everos profile default " + savedName
-      : " Only this assistant changed. To share this connection, type everos profile default " + savedName + ".") : "";
+    ? (zh ? " 仅此助手使用。若要设为默认，请让助手打开已保存的连接。"
+      : " Only this assistant changed. Ask to open saved connections to make it the default.") : "";
   const hint = zh ? "要批量筛选当前工作区最近 5 天的会话吗？本助手的模型可能在云端运行，将看到项目简介、标题、预览和每条会话最多 4 段过滤后的提问。导入前会另行确认。"
     : "Review the last 5 days of workspace history in one batch? This agent’s model may run in the cloud and see project context, titles, previews and up to four filtered questions per session. Import requires separate confirmation.";
   return {

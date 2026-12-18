@@ -126,11 +126,16 @@ Each gives its host memory backed by an EverOS 2.0 engine:
 ## Upload, per session
 
 Automatic recall and capture follow the selected connection's permissions.
-When only projects are enabled, the plugin needs a matching writable project
-within the approved scope. A new invitation adds only the invited project.
-Outside a matching project, the plugin skips automatic recall and upload
-unless the user has enabled personal memory there. A running session keeps
-its initial destination. A session-level control cannot expand that grant.
+With the current rule, start a conversation in a linked repository or
+folder to record it in the corresponding project. This applies to projects
+you can edit now or later. A read-only or unresolved project pauses automatic
+memory, even if personal memory is on. The personal setting applies only
+outside projects. A running session keeps its original destination.
+
+Older connections may have a narrower list. They keep that limit unless
+you accept the new rule in connection settings. This affects all assistants
+using the same credential. It never changes the personal setting or imports
+past conversations. Ask your assistant to check your connection if unsure.
 
 For a new connection or invitation, follow the [agent guide](CONNECT.md).
 
@@ -249,9 +254,11 @@ still defaults to that directory's project.
 
 ## Collab tools
 
-For a self-contained question, skip memory search. For personal history or
-preferences use `memory_search(query=...)`. A repository alone does not imply
-that team information is needed.
+For a self-contained question, skip memory search. For personal conversations,
+preferences or previously shared facts, use `memory_search(query=..., track="chat")`
+and omit `project_id`, even in a repository. If a personal lookup on the default
+work track misses, check chat once. Respect the user's requested track and scope.
+Looking up a fact leaves the session mode unchanged.
 
 For project history, decisions, rules or incidents use
 `memory_search(project_id=id, track="work", top_k=5, query=...)`, where `id`
@@ -284,8 +291,14 @@ these tools. Check `tools/list` for the current input schemas.
 | `task_deliver` | Submit work for review |
 
 For coding handoffs in Codex, use `$everos:handoff` with the task ID or name
-and say whether to preview, continue or transfer it. A transfer shares the
-task brief. Push the relevant branch separately so a teammate can check out
+and say whether to preview, continue or transfer it. A named transfer sends
+the first 200 characters of the summary to the recipient's next project
+session. All eight adapters ask the agent to explain the impact, decisions,
+verified results and remaining risks described in the notice. The agent
+waits for the user before investigating or claiming work. Hermes
+checks at the first eligible primary prefetch with time left. Opening the
+notice on one client consumes it for that account. No IM forwarding is needed.
+Push the relevant branch separately so a teammate can check out
 the same code. See [在 Codex 里交接编程任务](handoff.zh-CN.md).
 
 When a member asks for a detailed topic, call `wiki_create` with the project's

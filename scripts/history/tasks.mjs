@@ -17,6 +17,7 @@ import { normalizeRemote } from "../../claude-code/hooks/scripts/lib/anchors.js"
 import { syncCompactionPolicy } from "../../claude-code/hooks/scripts/lib/compaction.js";
 import { ensureMessageId } from "../../claude-code/hooks/scripts/lib/sync-history.js";
 import { parseCommand } from "../../claude-code/hooks/scripts/lib/command-input.js";
+import { historyOwner } from "../../claude-code/hooks/scripts/lib/history-owner.js";
 
 export const hash = value => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
 export const safeLabel = value => {
@@ -222,7 +223,7 @@ export async function preview(context, workspacePath, days, { agentReview = fals
     entries.push(entry);
   }
   const id = randomUUID();
-  const value = { id, host: context.host, fingerprint: context.fingerprint, workspace,
+  const value = { id, host: context.host, fingerprint: context.fingerprint, owner: historyOwner(context.config.url, me), workspace,
     workspace_name: safeLabel(path.basename(workspace)), days, scanned_at: new Date(scanned).toISOString(),
     entries, warnings: found.warnings };
   atomicJson(manifestPath(context, "previews", id), value);
@@ -278,6 +279,8 @@ export async function start(context, previewId, choices) {
     selected.push({ ...item, destination: choice.destination, project_id: projectId });
   }
   if (!selected.length) return { state: "empty", message: "No sessions selected; no import task created." };
+  const owner = historyOwner(context.config.url, await verifyDestination(context.config));
+  if (prepared.owner && prepared.owner !== owner) throw new Error("The import destination changed. Preview again.");
   // The preview identity is also the idempotency key. A repeated start cannot
   // silently turn a previous confirmation into a different upload.
   const file = manifestPath(context, "tasks", previewId);
@@ -288,7 +291,7 @@ export async function start(context, previewId, choices) {
   } else {
     const deviceFile = path.join(context.dir, "device.json");
     if (!fs.existsSync(deviceFile)) atomicJson(deviceFile, { id: randomUUID() });
-    task = { ...prepared, entries: selected, choices_digest: hash(choices),
+    task = { ...prepared, owner, entries: selected, choices_digest: hash(choices),
       request_id: previewId, device_id: readJson(deviceFile).id,
       state: "registering", generation: 0, revision: 0, worker_id: null, batch_id: null };
     atomicJson(file, task);
@@ -313,17 +316,50 @@ export function localTasks(context) {
 }
 
 export async function status(context, id) {
+  await verifyDestination(context.config);
   const client = createClient(context.config);
   return id ? client.getImport(id, deadline(10000)) : client.listImports(deadline(10000));
 }
 
+function previousCheckpoint(context, remote, owner) {
+  // Look up only the server-confirmed request. Never import a directory,
+  // reauthorize a preview or automatically claim an old worker's queue.
+  const root = path.dirname(context.dir);
+  if (!fs.existsSync(root)) return null;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[0-9a-f]{64}$/.test(entry.name) || entry.name === context.fingerprint) continue;
+    const dir = path.join(root, entry.name);
+    const file = manifestPath({ dir }, "tasks", remote.request_id);
+    if (!fs.existsSync(file) || fs.existsSync(path.join(dir, "worker.lock")) ||
+        !fs.lstatSync(path.dirname(file)).isDirectory() || !fs.lstatSync(file).isFile()) continue;
+    const task = readJson(file);
+    if (task.owner !== owner || task.host !== context.host || task.fingerprint !== entry.name ||
+        task.request_id !== remote.request_id || task.batch_id !== remote.id) continue;
+    const target = manifestPath(context, "tasks", remote.request_id);
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    if (fs.existsSync(target)) throw new Error("Another worker already restored this checkpoint.");
+    fs.renameSync(file, target);
+    return { file: target, task };
+  }
+  return null;
+}
+
 export async function resume(context, id) {
+  if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error("Invalid import ID.");
+  const owner = historyOwner(context.config.url, await verifyDestination(context.config));
   const remote = await createClient(context.config).getImport(id, deadline(10000));
-  const found = localTasks(context).find(({ task }) => task.batch_id === id || task.request_id === remote.request_id);
-  if (!found) throw new Error("Resume from the original device and plugin connection; this device has no upload checkpoint.");
-  found.task.state = "queued";
-  found.task.batch_id = id;
-  found.task.retry = true;
+  if (remote.id !== id || !remote.request_id) throw new Error("Cannot verify the original import.");
+  const found = localTasks(context).find(({ task }) => task.request_id === remote.request_id) ??
+    previousCheckpoint(context, remote, owner);
+  if (!found || found.task.host !== context.host || (found.task.owner && found.task.owner !== owner) ||
+      (found.task.batch_id && found.task.batch_id !== id)) {
+    throw new Error("Resume from the original device and plugin connection. No verified upload checkpoint was found.");
+  }
+  if (found.task.fingerprint !== context.fingerprint) {
+    if (found.task.owner !== owner) throw new Error("The previous import identity was not verified. Preview again.");
+    found.task.previous_fingerprint = found.task.fingerprint;
+  }
+  Object.assign(found.task, { owner, fingerprint: context.fingerprint, state: "queued", batch_id: id, retry: true });
   atomicJson(found.file, found.task);
   return { id, state: "queued" };
 }

@@ -33,21 +33,27 @@ export function switchPrompts(send) {
       }
       if (message.method !== undefined || typeof message.id !== "string" || !message.id.startsWith(prefix)) return false;
       if (active?.id === message.id) {
+        const content = message.result?.content;
         const accepted = message.jsonrpc === "2.0" && !message.error &&
-          message.result?.action === "accept" && message.result.content?.onlyHere === true &&
-          Object.keys(message.result.content).length === 1;
-        finish(accepted ? "here" : message.error?.code === -32601 ? "browser" : "cancel");
+          message.result?.action === "accept" && content && Object.keys(content).length === 1;
+        if (accepted && active.choices) {
+          const index = active.choices.indexOf(content.selection);
+          finish(index < 0 ? "cancel" : index);
+        } else finish(accepted && content.onlyHere === true ? "here" : message.error?.code === -32601 ? "browser" : "cancel");
       }
       return true;
     },
-    ask(parent, { question, label }) {
+    ask(parent, { question, label, choices }) {
       if (!enabled) return "browser";
       if (active) return "busy";
       return new Promise(resolve => {
         const id = prefix + randomUUID();
-        active = { id, parent, resolve, timer: setTimeout(() => finish("cancel"), 90000) };
+        active = { id, parent, choices, resolve, timer: setTimeout(() => finish("cancel"), 90000) };
         send({ jsonrpc: "2.0", id, method: "elicitation/create", params: {
-          message: question, requestedSchema: {
+          message: question, requestedSchema: choices ? {
+            type: "object", properties: { selection: { type: "string", title: label, enum: choices } },
+            required: ["selection"],
+          } : {
             type: "object", properties: { onlyHere: { type: "boolean", title: label } },
             required: ["onlyHere"],
           },

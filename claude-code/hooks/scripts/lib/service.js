@@ -1,6 +1,7 @@
 // Deployment policy belongs here. Only a locally configured endpoint can
 // receive browser claims. An invitation cannot grant that capability.
 import { normalizeUrl, readJsonObject, isLoopback } from "./config.js";
+import { sameIdentity } from "./connection-policy.js";
 
 const PRODUCTION_GATEWAY = "https://evermemos-gateway-v2.aws.evermind.ai";
 const PRODUCTION_WEB = "https://everos.evermind.ai/everos2";
@@ -61,7 +62,7 @@ export async function verifyConnection({ target, data, device, cloud, key, fetch
     if (!response.ok) return false;
     const me = (await response.json())?.data;
     const space = response.headers?.get?.("x-everos-space-id");
-    if (me?.subject?.id !== data.subject_id || (data.space_id && space !== data.space_id)) return false;
+    if (!sameIdentity({ subject: data.subject_id, spaceId: data.space_id }, { ...me, space_id: space })) return false;
     onVerified?.({ ...me, space_id: space });
     return true;
   } catch {
@@ -104,9 +105,8 @@ export async function credentialStatus(config, target, fetchImpl, signal, onVeri
     const result = await res.json();
     if (res.status === 403 && result?.error?.code === "pending_approval") return "pending_approval";
     if (res.ok && result?.data?.management) return "management";
-    const id = result?.data?.subject?.id;
     const space = res.headers?.get?.("x-everos-space-id");
-    if (res.ok && id && (!config.subject || id === config.subject) && (!config.spaceId || space === config.spaceId)) {
+    if (res.ok && sameIdentity(config, { ...result.data, space_id: space })) {
       onVerified?.({ ...result.data, space_id: space });
       return "verified";
     }
@@ -116,7 +116,7 @@ export async function credentialStatus(config, target, fetchImpl, signal, onVeri
 
 export function inputProblem(raw) {
   const text = String(raw ?? "");
-  if (/evk_[a-z0-9_-]{8,}/i.test(text)) {
+  if (/evk_[a-z0-9_-]{8,}|evr-key-[a-z0-9_-]{24,}/i.test(text)) {
     return "EverOS: do not paste a permanent key. Open Agent tools in EverOS and create a one-time personal connection code. Revoke any exposed key.";
   }
   const tokens = [...(text.match(/evr-inv-[a-z2-7]+/gi) ?? []),
@@ -126,9 +126,22 @@ export function inputProblem(raw) {
   }
 }
 
-export const keyLimit = "Key limit reached. Reuse a saved connection with everos profile list, or remove an unused key in EverOS and try again.";
+export const keyLimit = "Key limit reached. Ask to open saved connections, or remove an unused key in EverOS and try again.";
 export const ownerHint = "A management key cannot identify you. Sign in to EverOS and use Agent tools to create a personal connection code.";
 export const envHint = "EVEROS_KEY overrides saved connections. Unset it before joining or switching. No credentials were changed.";
+
+// The generic "connect" intent must stay on the selected service. Only a
+// user-provided invitation or an explicit service change may pick a new one.
+export function connectionEntry(config, env = process.env) {
+  const { gateway, web } = cloudSettings(config, env);
+  if (config.url && config.url !== gateway) {
+    return { canPair: false, hint: "Use the invitation or one-time personal connection code from the selected EverOS service. Do not start a different sign-in or request an API key." };
+  }
+  if (!gateway || !web) {
+    return { canPair: false, hint: "Sign-in is unavailable for the configured service. Check the service address or use a personal connection code." };
+  }
+  return { canPair: true, hint: "Without an invitation, call everos_join with code connect to start sign-in. Show only the private link returned by the tool and the matching code to the user. The configured web entry is " + web + "." };
+}
 
 export function resolveAccess(rawCode, config, url, env, { decodeInvitePayload, decodeInviteEngine, extractInviteCode }) {
   const problem = inputProblem(rawCode);
@@ -138,7 +151,13 @@ export function resolveAccess(rawCode, config, url, env, { decodeInvitePayload, 
   if (invitation === false || (invitation && url && normalizeUrl(url) !== cloudSettings(config, env).gateway)) {
     return { ok: false, message: "EverOS: use the original invitation for the configured EverOS service. No credentials were sent." };
   }
-  if (invitation === "cloud" || invitation?.length === 26) return { pair: invitation };
+  if (invitation === "cloud" || invitation?.length === 26) {
+    // Generic sign-in first checks the selected service. A dedicated sign-in
+    // or an invitation always targets its configured service instead.
+    const reuseSelected = String(rawCode).trim() === "connect";
+    const targetUrl = reuseSelected && config.url ? config.url : cloudSettings(config, env).gateway;
+    return { pair: invitation, targetUrl, reuseSelected };
+  }
   const code = invitation || extractInviteCode(rawCode);
   if (!code) {
     return {
@@ -161,7 +180,7 @@ export function resolveAccess(rawCode, config, url, env, { decodeInvitePayload, 
   if (!targetUrl) {
     return {
       ok: false,
-      message: "EverOS: this invite code does not carry an engine address; ask your admin for an invite code that includes the engine URL.",
+      message: "EverOS: this invitation is missing the EverOS service address. Ask the sender for the complete invitation.",
     };
   }
   const device = source?.k === "device";
@@ -173,5 +192,5 @@ export function resolveAccess(rawCode, config, url, env, { decodeInvitePayload, 
 
 // A browser invitation must never be enriched with a local Git identity.
 export function usesBrowserIdentity(raw) {
-  return /^(?:cloud|connect|[a-z2-7]{26})$/i.test(String(raw || "").trim()) || /\/join\//.test(raw);
+  return /^(?:cloud|connect|connections|[a-z2-7]{26})$/i.test(String(raw || "").trim()) || /\/join\//.test(raw);
 }

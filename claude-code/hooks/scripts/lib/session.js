@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { normalizeRemote, resolveAnchors } from "./anchors.js";
 import { maybeConsolidate, scheduleIdleConsolidation } from "./consolidate.js";
 import { ADD_MAX_MESSAGES, AGENT_NAME, COMMAND_PREFIX } from "./constants.js";
 import { assistantScope, EverosError } from "./everos.js";
-import { applyConnectionScope, connectionKey, engineSessionIdFor, mutateState, nextEngineSessionId, readState, readStateDetail, replaceEngineIdentity, sessionIdFor } from "./state.js";
+import { recordingBlock, sameIdentity } from "./connection-policy.js";
+import { applyConnectionScope, connectionKey, engineSessionIdFor, mutateState, nextEngineSessionId, readState, readStateDetail, recordTurnAuth, replaceEngineIdentity, sessionIdFor } from "./state.js";
 
 /** Desired engine session write mode for a plugin memory setting (`undefined` lets the engine default to `auto`). */
 export function wantedWriteMode(memory) {
@@ -60,6 +62,7 @@ function noteProject(dataDir, hostSessionId, projectId, mode) {
     return { ...state,
       project: projectId === undefined ? undefined
         : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      autoConfirmed: state.destination === "auto" && projectId !== undefined && state.initialProject === projectId,
       personalConfirmed: state.destination === "personal" && projectId === null,
       ...(["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}),
     };
@@ -102,6 +105,9 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
   };
   const checkLatest = (session) => {
     const latest = currentBinding();
+    if (resolved && session?.project_id !== (project ?? null)) {
+      throw new EverosError(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+    }
     if (personal || latest.destination === "personal") return requirePersonal(session);
     if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
       throw new EverosError(409, "conflict", "session destination changed while opening; refusing to write to a different project");
@@ -122,15 +128,30 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
       // A host id is not proof of destination. This also checks a conflicting
       // replacement after 410, before its identity can be used for any writes.
       const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed) throw error;
+      if (error.modeReverifyFailed || error.code === "DESTINATION_CHANGED") throw error;
       if (error.status === 409 && nowPersonal) {
         const existing = requirePersonal(await client.getSession(id, signal));
         saveIdentity(true);
         return existing;
       }
-      if (error.status === 409) saveIdentity();
+      if (error.status === 409 && resolved && destination === "auto") {
+        // Do not let a conflicting replacement rebind later tools or status.
+        const existing = checkLatest(await client.getSession(id, signal));
+        saveIdentity();
+        return existing;
+      }
+      if (error.status === 409 && !resolved) saveIdentity();
       if (error.status !== 410 || probes === 16) throw error;
       id = nextEngineSessionId(base, attempt++);
+      if (resolved && destination === "auto" && !binding.autoConfirmed && !binding.hasEngineTurns && !binding.wrote) {
+        // A fresh checkout match cannot prove the destination of a purged
+        // conversation. Resume only an existing, same-target replacement.
+        const replacement = await client.getSession(id, signal).catch(probe => {
+          if (probe.status === 404 || probe.status === 410) return null;
+          throw probe;
+        });
+        if (!replacement || replacement.project_id !== (project ?? null)) throw error;
+      }
     }
   }
 }
@@ -144,9 +165,14 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
  * Auto mode keeps an existing session's destination on 409. Explicit locks
  * refuse conflicts; personal mode verifies the engine binding in openSession.
  */
-export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission }) {
+export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
   const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal });
-  if (!allowed) throw new EverosError(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  if (!allowed) {
+    // Stop may be the only live hook. A failed replay did not observe a new
+    // private turn, so it must neither create nor clear a privacy gap.
+    if (!replayingHistory) recordTurnAuth(dataDir, hostSessionId, null, { denied: true });
+    throw new EverosError(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+  }
   let project;
   let lastSeq = 1;
   try {
@@ -160,7 +186,14 @@ export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd,
     noteProject(dataDir, hostSessionId, project, session?.mode);
     debug(`session ${session.id}: project ${project ?? "none"}`);
   } catch (error) {
-    if (error.status !== 409 || error.modeReverifyFailed || readState(dataDir, hostSessionId).destination !== "auto") throw error;
+    if (!allowed.unrestricted && (error.status === 410 || error.code === "DESTINATION_CHANGED")) {
+      mutateState(dataDir, hostSessionId, (state) => {
+        if (state.destination !== "auto" || state.initialProject !== (allowed.project?.id ?? null) ||
+            state.connKey !== allowed.connKey || state.privacyGen !== allowed.privacyGen) return null;
+        return { ...state, autoPaused: true };
+      });
+    }
+    if (!allowed.unrestricted || error.status !== 409 || error.modeReverifyFailed || readState(dataDir, hostSessionId).destination !== "auto") throw error;
     try {
       const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
       project = existing.project_id;
@@ -173,9 +206,6 @@ export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd,
     // Unknown is not personal, and must not reuse an earlier cached project.
     noteProject(dataDir, hostSessionId, project);
     debug(`session ${engineSessionIdFor(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
-  }
-  if (!allowed.unrestricted && project !== (allowed.project?.id ?? null)) {
-    throw new EverosError(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
   }
   return { id: engineSessionIdFor(dataDir, hostSessionId), project, lastSeq };
 }
@@ -203,12 +233,9 @@ function spelled(kind, value) {
  * the one its first turn will open it in. Nothing is opened here: a session is
  * opened before the first recall or capture.
  *
- * Which project a first turn lands in is the engine's call (`resolve_project`):
- * its anchors against those of the caller's projects it may add to, with the
- * fallback of `openWithAnchors`. This reads the same anchors (`GET /me`'s
- * projects, `GET /projects/{id}`) and makes the same call.
- * ponytail: mirrors the engine's matching; an engine route that resolves anchors
- * without opening a session would replace it.
+ * Match before checking write access. Filtering out a viewer's project first
+ * could send a conversation in its repository to personal memory instead.
+ * For multiple matches prefer the Git origin, otherwise pause.
  *
  * Returns {id, name}, null (no project), or undefined (the engine could not say).
  */
@@ -217,7 +244,13 @@ export async function whereSessionGoes(client, opts) {
 }
 
 export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal }) {
-  const { destination, boundProject, writeMode, initialProject } = readState(dataDir, hostSessionId);
+  const state = readState(dataDir, hostSessionId);
+  const { destination, boundProject, writeMode } = state;
+  // Earlier plugins stored the confirmed session destination in project.
+  // Losing access to that session must not turn it into a personal one.
+  const initialProject = state.initialProject !== undefined ? state.initialProject
+    : state.project === null ? null : state.project?.id;
+  if (state.autoPaused) return { project: undefined, writeMode };
   if (destination === "personal") return { project: null, writeMode };
   if (destination === "project") return { project: boundProject, writeMode };
   const named = (id) => (id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null);
@@ -225,64 +258,102 @@ export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me,
     const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
     const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    if (initialProject !== undefined && initialProject !== existing.project_id) return { project: undefined, writeMode };
     return { project: existing.project_id === undefined ? undefined : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
     if (error.status !== 404 && !(error.status === 410 && initialProject !== undefined)) return { project: undefined, writeMode };
   }
+  // An older hook pinned null even when it never opened a session. With no
+  // original checkout or server record, a later directory cannot prove that
+  // this conversation started outside a project.
+  if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+    return { project: undefined, writeMode };
+  }
   if (initialProject !== undefined) return { project: named(initialProject), writeMode };
   const anchors = resolveAnchors(cwd);
-  const mine = (me?.projects ?? []).filter(writable);
-  if (anchors.length === 0 || mine.length === 0) return { project: null, writeMode };
+  const mine = me?.projects;
+  if (!Array.isArray(mine) || !anchors.length) return { project: undefined, writeMode };
+
   let held;
   try {
     held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+    if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
+      return { project: undefined, writeMode };
+    }
   } catch {
     return { project: undefined, writeMode };
   }
+  const hitsFor = (attempt) => new Set(attempt.map((a) => spelled(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
   const hits = (attempt) => {
-    const wanted = new Set(attempt.map((a) => spelled(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+    const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled(a.kind, a.value))));
   };
-  for (const attempt of [anchors, anchors.slice(0, 1)]) {
-    const found = hits(attempt);
-    if (found.length <= 1) return { project: found[0] ? { id: found[0].id, name: found[0].name } : null, writeMode };
+  const all = hits(anchors);
+  if (!all.length) {
+    // /me no longer lists a project after removal. Do not send a path, Git
+    // remote, or conversation to find out if this fallback is safe.
+    const personalCheck = [...hitsFor(anchors)].map(anchor => createHash("sha256").update(anchor).digest("hex"));
+    return { project: null, writeMode, personalCheck };
   }
-  return { project: undefined, writeMode };
-}
-
-function writable(p) {
-  return !p.archived_at && (p.access === "member" || p.access === "admin");
+  const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
+  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : undefined, writeMode };
 }
 
 export async function automaticDestination(client, options) {
+  return (await automaticDecision(client, options)).destination;
+}
+
+// Hooks and the session-start notice must use the same decision. A blocked
+// destination is always null, even when we know which project was refused.
+export async function automaticDecision(client, options) {
+  const paused = (reason) => ({ destination: null, reason });
   const { hostSessionId, dataDir, signal } = options;
   const start = readStateDetail(dataDir, hostSessionId);
-  if (!start.ok || !start.state.upload) return null;
+  if (!start.ok || !start.state.upload) return paused("local");
   const scope = await assistantScope(client, signal);
-  if (!scope) return null;
-  // A personal space or explicit full consent keeps the existing engine-side
-  // resolution and recovery protocol. Never discard a previously pinned target.
-  if (scope.outside_projects && scope.project_ids === null && start.state.initialProject === undefined) {
-    return { unrestricted: true };
-  }
+  if (!scope) return paused("scope");
   const me = options.me ?? await client.me(signal);
-  if (!me?.subject || !Array.isArray(me.projects)) return null;
+  if (!sameIdentity({}, me) || !Array.isArray(me.projects)) return paused("identity");
   const where = await sessionLocation(client, { ...options, me });
-  if (where.project === undefined) return null;
+  if (where.project === undefined) return paused("unresolved");
   const id = where.project?.id ?? null;
   // A blocked session has no server record. Pin it locally too so moving
   // to a different checkout cannot enable capture of its earlier turns.
   const saved = mutateState(dataDir, hostSessionId, (state) => {
     if (state.connKey !== start.state.connKey || !state.upload) return null;
     if (state.destination !== "auto" || state.initialProject !== undefined) return null;
-    return { ...state, initialProject: id };
+    return { ...state, initialProject: id, personalCheck: where.personalCheck };
   });
   if (!saved.ok || saved.state.connKey !== start.state.connKey || !saved.state.upload ||
+      saved.state.privacyGen !== start.state.privacyGen ||
       saved.state.destination !== start.state.destination ||
-      (saved.state.destination === "auto" && saved.state.initialProject !== id)) return null;
-  if (id === null) return scope.outside_projects ? where : null;
-  if (!me.projects.some((p) => p.id === id && writable(p))) return null;
-  return scope.project_ids === null || scope.project_ids.includes(id) ? where : null;
+      (saved.state.destination === "auto" && saved.state.initialProject !== id)) return paused("changed");
+  const check = saved.state.personalCheck;
+  if (check === "blocked") return paused("former_project");
+  const reason = recordingBlock(scope, me.projects, id);
+  if (reason) return paused(reason);
+  if (Array.isArray(check)) {
+    // The first location is pinned before I/O. Timeouts and process restarts
+    // retry those hashes, even if the assistant has since changed directory.
+    let stop;
+    try {
+      stop = await client.recordingCheck(check, signal);
+    } catch (error) {
+      return paused(error.status === 404 ? "check_unavailable" : "scope");
+    }
+    if (typeof stop !== "boolean") return paused("scope");
+    const verified = mutateState(dataDir, hostSessionId, (state) => {
+      if (!state.upload || state.connKey !== saved.state.connKey ||
+          state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" ||
+          state.initialProject !== null || !Array.isArray(state.personalCheck) ||
+          state.personalCheck.join() !== check.join()) return null;
+      return { ...state, personalCheck: stop ? "blocked" : "verified" };
+    });
+    if (!verified.written) return paused("changed");
+    if (stop) return paused("former_project");
+  }
+  const { personalCheck: _private, ...destination } = where;
+  return { destination: { ...destination, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
 }
 
 function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {

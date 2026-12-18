@@ -13,6 +13,7 @@ import {
   readPiSnapshot,
 } from "./sources.mjs";
 import { loadConfig } from "../../claude-code/hooks/scripts/lib/config.js";
+import { sameIdentity } from "../../claude-code/hooks/scripts/lib/connection-policy.js";
 import { createClient, deadline, describeError } from "../../claude-code/hooks/scripts/lib/everos.js";
 import { parseCommand } from "../../claude-code/hooks/scripts/lib/command-input.js";
 import { applyConnectionScope, connectionKey, readStateDetail } from "../../claude-code/hooks/scripts/lib/state.js";
@@ -34,10 +35,10 @@ export async function verifyDestination(config) {
     ...config,
     fetchImpl: (url, options) => fetch(url, { ...options, redirect: "error" }),
   });
-  const me = await client.me(deadline(10000)).catch(error => {
+  const me = await client.identity(deadline(10000)).catch(error => {
     throw new Error("Could not verify your EverOS identity. " + describeError(error));
   });
-  if (!me?.subject?.id || (config.subject && me.subject.id !== config.subject)) {
+  if (!sameIdentity(config, me)) {
     throw new Error("The engine did not confirm this profile's personal identity. Check your connection.");
   }
   return me;

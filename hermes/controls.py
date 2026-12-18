@@ -16,7 +16,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .client import ClientConfig, EverosError, load_client_config, session_id_for
+from .client import (
+    ClientConfig,
+    EverosError,
+    load_client_config,
+    session_id_for,
+    valid_anchor_hashes,
+)
 
 
 class ControlBlockedError(EverosError):
@@ -73,11 +79,33 @@ class SessionControls:
             and type(state.get("privacy_gen")) is int
             and state["privacy_gen"] >= 0
             and state.get("destination") in {"auto", "personal", "project"}
+            and (
+                "recording_hashes" not in state
+                or valid_anchor_hashes(state["recording_hashes"])
+            )
+            and (
+                "recording_pause" not in state
+                or state["recording_pause"] in ("paused", "unknown")
+                or (
+                    state["recording_pause"] in ("upgrade", "unverified")
+                    and "recording_hashes" in state
+                )
+            )
+            and all(
+                state.get(key) is None
+                or (isinstance(state[key], str) and state[key].strip())
+                for key in ("initial_project", "project_id")
+            )
             and isinstance(state.get("sent"), dict)
             and isinstance(state.get("pending"), dict)
             and isinstance(state.get("connection"), str)
             and isinstance(state.get("engine_id"), str)
             and isinstance(state.get("aliases", {}), dict)
+            and all(
+                type(state[k]) in (int, float) and 0 < state[k] < 253402300800000
+                for k in ("resume_at", "connection_since")
+                if k in state
+            )
         ):
             raise ControlBlockedError(
                 "EverOS: session state is unreadable; run /everos:off or /everos:on to reset it."
@@ -95,6 +123,16 @@ class SessionControls:
             }
             # Keep a stable lower bound even if this first read is a status check.
             self.save(state)
+        elif (
+            state["destination"] == "auto"
+            and "project_id" in state
+            and "initial_project" not in state
+        ):
+            # Legacy Hermes only stored project_id after a successful session
+            # open. A confirmed personal destination (null) differs from absence.
+            state["initial_project"] = state["project_id"]
+            # The old version did not persist which turns it had declined.
+            state["rebaseline"] = True
         return state
 
     def save(self, state: dict[str, Any]) -> None:
@@ -184,6 +222,10 @@ class SessionControls:
                 "upload",
                 "destination",
                 "project_id",
+                "initial_project",
+                "recording_hashes",
+                "recording_pause",
+                "rebaseline",
                 "resume_at",
                 "connection_since",
                 "await_next",
@@ -217,6 +259,55 @@ class GuardedClient:
         self._generation = generation
         self.url, self.key = client.url, client.key
 
+    def capture_state(self, session_id: str) -> dict[str, Any]:
+        state = self._controls.read()
+        if (
+            self._controls.session_id != session_id
+            or not state["upload"]
+            or state["privacy_gen"] != self._generation
+        ):
+            raise ControlBlockedError("Session privacy settings changed.")
+        return state
+
+    def pin_destination(
+        self, project: str | None, *, recording_hashes: list[str] | None = None
+    ) -> str | None:
+        """Keep the first decision across restarts, even for a blocked turn."""
+        with self._controls.locked() as state:
+            if not state["upload"] or state["privacy_gen"] != self._generation:
+                raise ControlBlockedError("Session privacy settings changed.")
+            if "initial_project" not in state:
+                state["initial_project"] = project
+                if recording_hashes is not None:
+                    state["recording_hashes"] = recording_hashes
+                self._controls.save(state)
+            return state["initial_project"]
+
+    def require_confirmed_target(self, project: str | None) -> None:
+        """A fresh anchor match cannot establish an old session's destination."""
+        with self._controls.locked() as state:
+            if not state["upload"] or state["privacy_gen"] != self._generation:
+                raise ControlBlockedError("Session privacy settings changed.")
+            if state["destination"] != "auto":
+                return
+            # Only a confirmed open saved project_id. An initial_project guessed
+            # on this turn is not proof, even when its value is None.
+            if "project_id" in state and state["project_id"] == project:
+                return
+            state["recording_pause"] = "unknown"
+            state.pop("recording_hashes", None)
+            self._controls.save(state)
+            raise ControlBlockedError("Cannot verify the original session destination.")
+
+    def skip_blocked_history(self) -> None:
+        """A later process must not replay a turn refused by this one."""
+        with self._controls.locked() as state:
+            if not state["upload"] or state["privacy_gen"] != self._generation:
+                raise ControlBlockedError("Session privacy settings changed.")
+            if state["destination"] == "auto" and not state.get("rebaseline"):
+                state["rebaseline"] = True
+                self._controls.save(state)
+
     def __getattr__(self, name: str):
         method = getattr(self._client, name)
         if not callable(method):
@@ -236,6 +327,11 @@ class GuardedClient:
                         raise ControlBlockedError(
                             "EverOS: request cancelled because this session's privacy settings changed."
                         )
+                    if name == "recording_check":
+                        # The first requester may have finished while we waited.
+                        if "recording_hashes" not in state:
+                            return state.get("recording_pause")
+                        kwargs["anchor_hashes"] = state["recording_hashes"]
                     if name == "open_session":
                         if state["destination"] == "personal":
                             kwargs["anchors"] = []
@@ -291,6 +387,16 @@ class GuardedClient:
                         raise ControlBlockedError(
                             "EverOS: request completed after privacy settings changed; no further requests will run."
                         )
+                    if name == "recording_check":
+                        # Retry failures only with the original anchors. A definite
+                        # denial stays with this session and its continuations.
+                        if result in (None, "paused"):
+                            current.pop("recording_hashes", None)
+                        if result is None:
+                            current.pop("recording_pause", None)
+                        else:
+                            current["recording_pause"] = result
+                        self._controls.save(current)
                     if name in {"open_session", "get_session"}:
                         if "project_id" not in result:
                             raise ControlBlockedError(

@@ -1,6 +1,7 @@
 import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
 import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
+import { consumePrivateInput, privateInput } from "./hooks/scripts/lib/private-input.js";
 import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
 import { readLegacyAliases } from "./hooks/scripts/lib/history-ids.js";
 import {
@@ -85,8 +86,13 @@ export default function everosPiExtension(pi) {
           cwd: cwdOf(ctx),
           hostSessionId: sessionIdOf(ctx),
           signal,
-          switchPrompt: async ({ question, label }) => {
+          switchPrompt: async ({ question, label, choices }) => {
             if (!ctx?.hasUI || typeof ctx.ui?.confirm !== "function") return "browser";
+            if (choices) {
+              if (typeof ctx.ui.select !== "function") return "browser";
+              const answer = await ctx.ui.select(question, choices);
+              return choices.includes(answer) && !signal?.aborted ? choices.indexOf(answer) : "cancel";
+            }
             return await ctx.ui.confirm(label, question) === true && !signal?.aborted ? "here" : "cancel";
           },
         });
@@ -134,12 +140,39 @@ export default function everosPiExtension(pi) {
     });
   }
 
+  // Before expansion, Pi can consume a user's literal input without making a
+  // model turn. A message injected by another extension is not user consent.
+  pi.on("input", async (event = {}, ctx = {}) => {
+    const text = String(event.text ?? "").trim();
+    const cmd = parseCommand(text);
+    if (!["profile", "confirm", "web"].includes(cmd?.name) && !privateInput(text)) return;
+    const notify = message => ctx.ui?.notify?.(message, "info");
+    try {
+      if (event.source !== "interactive" || event.images?.length) {
+        notify("EverOS: use the original invitation or command directly in the interactive assistant.");
+      } else {
+        const input = { session_id: sessionIdOf(ctx), cwd: cwdOf(ctx), prompt: text };
+        const config = loadConfig();
+        if (["profile", "confirm", "web"].includes(cmd?.name)) {
+          notify((await runCommand(cmd, input, { config, debug })).stop);
+        } else {
+          notify(await consumePrivateInput(input, config));
+        }
+      }
+    } catch {
+      notify("EverOS: check the connection status before trying again.");
+    }
+    return { action: "handled" };
+  });
+
   pi.on("before_agent_start", async (event = {}, ctx = {}) => {
     try {
       const config = loadConfig();
       const sessionId = sessionIdOf(ctx);
       const cwd = cwdOf(ctx);
       const prompt = String(event.prompt ?? "").trim();
+      // Never approve a command synthesized after input expansion.
+      if (privateInput(prompt) || ["profile", "confirm", "web"].includes(parseCommand(prompt)?.name)) return;
       const parts = [];
       if (typeof ctx.sessionManager?.getBranch === "function") loadHostHistory(ctx);
 

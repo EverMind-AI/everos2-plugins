@@ -5,9 +5,15 @@ import re
 import unicodedata
 from dataclasses import replace
 
-from . import client
-from . import profile_store as store
-from .connection_summary import use_chinese
+if __package__:
+    from . import client
+    from . import profile_store as store
+    from .connection_summary import use_chinese
+else:
+    # Launched by the standalone local confirmation page.
+    import client
+    import profile_store as store
+    from connection_summary import use_chinese
 
 USAGE = "Type /everos:profile list to see connections. Use /everos:profile add here followed by the invitation or connect to add one for Hermes. Use /everos:profile cancel to cancel."
 
@@ -63,7 +69,7 @@ def _verify_default(cfg: client.ClientConfig, target: dict) -> str:
     return client.credential_status(check, url, client.SHORT_TIMEOUT_S)
 
 
-def manage_profiles(raw: str) -> str:
+def manage_profiles(raw: str, *, expected: dict | None = None) -> str:
     if not isinstance(raw, str) or (raw and not raw.isprintable()):
         return USAGE
     verb, sep, name = raw.partition(" ")
@@ -143,6 +149,8 @@ def manage_profiles(raw: str) -> str:
                 return usage
             name = name[:-8].strip()
         pool = store.load(path)
+        if expected is not None and pool != expected:
+            return "Connection changed. Check your saved connections again."
         target = pool["profiles"].get(name)
         if not target or client.includes_credential(name):
             return ("没有找到这个连接。" if zh else "No matching connection. ") + usage
@@ -153,19 +161,19 @@ def manage_profiles(raw: str) -> str:
             return f"Remove {label} from this computer? This does not revoke its key. Type /everos:profile forget {name} confirm or /everos:profile cancel."
         # Verify before taking the write lock. A different target must not
         # inherit a successful verification if another client edits the file.
-        if action == "default" and pool["default"] != name:
+        if action in ("here", "default"):
             status = _verify_default(cfg, target)
             if status == "pending_approval":
                 return (
-                    "请等审批通过再设为默认。原默认连接不变。"
+                    "请等审批通过后再选择这条连接。原设置不变。"
                     if zh
-                    else "Wait for approval before setting the default. Your current default is unchanged."
+                    else "Wait for approval before switching. Your settings are unchanged."
                 )
             if status != "verified":
                 return (
                     "无法核验此连接的身份，原默认连接不变。请先在 Hermes 中检查连接。"
                     if zh
-                    else "Could not verify this connection. Check its identity before making it the default. The default is unchanged."
+                    else "Could not verify the identity for this connection. Your settings are unchanged."
                 )
         with store.locked(path) as data:
             if data != pool:

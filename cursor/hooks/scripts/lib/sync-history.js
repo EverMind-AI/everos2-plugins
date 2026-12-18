@@ -115,6 +115,7 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
     const info = await ensureSessionDetail(client, {
+      replayingHistory: true,
       hostSessionId, dataDir: config.dataDir, cwd: input.cwd ?? process.cwd(), memory: config.memory, signal, debug,
     });
     engineLastSeq = info.lastSeq;

@@ -3,7 +3,6 @@ and workspace git anchor resolver for the Hermes Agent memory provider."""
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import http.client
@@ -19,10 +18,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 if __package__:
     from . import connection_summary as summary
@@ -53,8 +53,8 @@ else:
     _spec.loader.exec_module(summary)
 
 AGENT_NAME = "hermes"
-OWNER_HINT = "This management key has no personal identity. Sign in to EverOS and use Agent tools to get a personal connection code."
-SELECTION = "Verified a new identity. Your saved connection has not changed. Type /everos:profile list to choose only this assistant, set a default, or cancel."
+OWNER_HINT = "This management key has no personal identity. Use a personal connection code from your EverOS service."
+SELECTION = "Verified a new identity. Your saved connection has not changed. Ask to choose a connection for Hermes only, change the default, or cancel."
 ADD_HERE = "Keep the current connection, or type /everos:profile add here followed by the invitation or connect. You can make it the default after verification."
 ADD_MAX_MESSAGES = 500
 DEFAULT_TIMEOUT_S = 15.0
@@ -80,11 +80,7 @@ _CREDENTIAL = re.compile(
 _BARE_TEAM_CODE = re.compile(
     r"(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])"
 )
-_INVITE_PREFIX = "evr-inv-"
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_CODE_LOWER_RE = re.compile(r"evr-inv-[a-z2-7]+")
-_CODE_ANY_RE = re.compile(r"evr-inv-[a-z2-7]+", re.I)
-_BARE_SECRET_RE = re.compile(r"^[0-9a-f]{16,128}$", re.I)
 _SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 _SCP_GIT_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(.+)$")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -284,11 +280,11 @@ def onboarding(cfg: ClientConfig | None = None) -> str:
             "Connect separately to disconnect just this assistant later.\n"
             f"Only if you recognize this identity and want to reuse the connection, type\n{confirm}"
         )
+    _, hint = service.connection_entry(cfg.url, *_cloud_settings(os.environ))
     return (
         "Use everos_join with the original invitation or connection code. "
-        "With no invitation, use connect to sign in. Open the private review link for the user. "
-        "Only the user may choose whether to include personal memory and confirm. "
-        "For local entry, run python client.py --stdin in the plugin directory. Never ask for an API key."
+        f"{hint} Only the user may choose whether to include personal memory and confirm. "
+        "Never ask for an API key."
     )
 
 
@@ -380,6 +376,10 @@ def load_client_config(
     profile_name = env_profile or "default"
     entry = {}
     try:
+        if env_key and not env_url:
+            raise ValueError(
+                "Set EVEROS_URL with EVEROS_KEY. Saved addresses are not used for a new key."
+            )
         if env_profile and (env_url or env_key):
             raise ValueError("Choose EVEROS_PROFILE or a URL and key.")
         data = store.load(cfg_path)
@@ -631,7 +631,10 @@ def write_client_config(
             entry["device_receipt"] = device_receipt
         if space_id:
             entry["space_id"] = space_id
+        if not subject:
+            entry.pop("subject", None)
         store.update(data, name, entry)
+        entry = data["profiles"][name]
         store.save(dest, data)
     if replacing and previous:
         store.rotate_targets(dest, name, previous, entry)
@@ -640,7 +643,9 @@ def write_client_config(
     return name
 
 
-def confirm_shared(cfg: ClientConfig, code: str) -> str:
+def confirm_shared(
+    cfg: ClientConfig, code: str, before_approval: Callable[[ClientConfig], None]
+) -> str:
     """Only called from the user command handler, never a model tool."""
     changed = "EverOS: no matching confirmation. Check status and retry."
     digest = cfg.needs_approval
@@ -681,46 +686,19 @@ def confirm_shared(cfg: ClientConfig, code: str) -> str:
             != cfg.profile_snapshot
         ):
             return changed
+        # Fence queued turns for the verified key before making it visible.
+        before_approval(replace(cfg, key=entry["key"], needs_approval=None))
         store.approve(cfg.client_config, AGENT_NAME, digest)
         return f"EverOS: confirmed {cfg.profile} for Hermes. Only future messages within the existing memory scope can be saved."
     except (AttributeError, EverosError, OSError, ValueError):
         return "EverOS: verification failed. Memory stays off. Check the service and retry."
 
 
-def _decode_invite_payload(code: str) -> dict[str, Any] | None:
-    c = (code or "").strip()
-    if not c.lower().startswith(_INVITE_PREFIX):
-        return None
-    body = c[len(_INVITE_PREFIX) :].upper()
-    pad = "=" * ((8 - len(body) % 8) % 8)
-    try:
-        raw = base64.b32decode(body + pad, casefold=True)
-        parsed = json.loads(raw.decode("utf-8"))
-        return parsed if isinstance(parsed, dict) else None
-    except Exception:
-        return None
-
-
-def extract_invite_code(text: str | None) -> str | None:
-    raw = (text or "").strip()
-    if not raw:
-        return None
-    for regex in (_CODE_LOWER_RE, _CODE_ANY_RE):
-        for match in regex.finditer(raw):
-            candidate = match.group(0).lower()
-            payload = _decode_invite_payload(candidate)
-            if payload and payload.get("s"):
-                return candidate
-    m = _CODE_ANY_RE.search(raw)
-    if m:
-        return m.group(0).lower()
-    if _BARE_SECRET_RE.fullmatch(raw):
-        return raw
-    return None
+extract_invite_code = service.extract_invite_code
 
 
 def decode_invite_engine(code: str) -> str | None:
-    payload = _decode_invite_payload(code)
+    payload = service.decode_invite_payload(code)
     if not payload or not isinstance(payload.get("u"), str):
         return None
     return normalize_url(payload["u"])
@@ -810,6 +788,25 @@ def resolve_anchors(cwd: str | None) -> list[str]:
     else:
         anchors.append(f"path={target}")
     return anchors
+
+
+def valid_anchor_hashes(values: object) -> bool:
+    return (
+        isinstance(values, list)
+        and 1 <= len(values) <= 2
+        and all(isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v) for v in values)
+    )
+
+
+def recording_pause(data: object) -> Literal["paused", "unverified"] | None:
+    """Only a literal false from a well-formed check permits personal fallback."""
+    if not (
+        isinstance(data, dict)
+        and set(data) == {"pause"}
+        and type(data["pause"]) is bool
+    ):
+        return "unverified"
+    return "paused" if data["pause"] else None
 
 
 def git_user_name(cwd: str | None) -> str | None:
@@ -1065,16 +1062,25 @@ def pairing_status(cfg: ClientConfig) -> dict[str, str] | None:
     return None
 
 
-def cancel_pairing():
-    for independent in (False, True):
+def _pair_modes() -> tuple[bool, ...]:
+    return (False,) if _pinned(os.environ) else (False, True)
+
+
+def cancel_pairing() -> None:
+    for independent in _pair_modes():
         cfg = load_client_config(independent=independent)
         if _pair_state(cfg):
             _pair_path(cfg).unlink(missing_ok=True)
 
 
+def _unexpired(state: dict[str, Any]) -> bool:
+    until = state.get("until")
+    return type(until) in (int, float) and time.time() < until < 253402300800
+
+
 def _pair_state(cfg):
     state = _read_json_dict(_pair_path(cfg))
-    if state.get("baseline") != _baseline(cfg) or state.get("until", 0) <= time.time():
+    if state.get("baseline") != _baseline(cfg) or not _unexpired(state):
         return None
     if state.get("review") and _worker_alive(state):
         return {
@@ -1085,6 +1091,11 @@ def _pair_state(cfg):
         return {
             "connection": "pending",
             "message": "Complete browser authorization or wait for approval.",
+        }
+    if state.get("failure") == "interrupted":
+        return {
+            "connection": "not_authorized",
+            "message": "Sign-in was interrupted. Check your saved connection before retrying.",
         }
     if state.get("failure") == "select":
         return {"connection": "needs_confirmation", "message": SELECTION}
@@ -1139,7 +1150,7 @@ def _pair_post(
 
 def _worker_alive(state):
     pid = state.get("pid")
-    return isinstance(pid, int) and pid > 0 and not store._owner_gone(pid)
+    return type(pid) is int and pid > 0 and not store._owner_gone(pid)
 
 
 def _launch_pair(file, state, independent, env):
@@ -1161,14 +1172,14 @@ def _launch_pair(file, state, independent, env):
         worker.stdin.close()
 
 
-def resume_pairing():
-    for independent in (False, True):
+def resume_pairing() -> None:
+    for independent in _pair_modes():
         cfg = load_client_config(independent=independent)
         file = _pair_path(cfg)
         state = _read_json_dict(file)
         if (
             state.get("verifier")
-            and state.get("until", 0) > time.time()
+            and _unexpired(state)
             and state.get("baseline") == _baseline(cfg)
             and (state.get("gateway"), state.get("web")) == _cloud_settings(os.environ)
             and not _worker_alive(state)
@@ -1231,7 +1242,7 @@ def _begin_pair(code: str, cfg: ClientConfig, env: dict[str, str]) -> dict[str, 
     state = _read_json_dict(file)
     if (
         state.get("context") != _hash(code)
-        or state.get("until", 0) <= time.time()
+        or not _unexpired(state)
         or state.get("gateway") != gateway
         or state.get("web") != web
         or state.get("baseline") != _baseline(cfg)
@@ -1267,16 +1278,52 @@ def _watch_pair(independent: bool) -> None:
     if not gateway or not web or not state.get("verifier"):
         return
 
+    def owned() -> bool:
+        current = _read_json_dict(file)
+        return (
+            current.get("pid") == os.getpid()
+            and current.get("verifier") == state["verifier"]
+        )
+
+    try:
+        _poll_pair(cfg, independent, gateway, web, state, file)
+    except (OSError, ValueError, OverflowError):
+        # Never leave an orphaned worker looking like a pending application.
+        if owned():
+            _save_pair(
+                file,
+                {
+                    "baseline": _baseline(cfg),
+                    "until": time.time() + 600,
+                    "failure": "interrupted",
+                },
+            )
+    finally:
+        if owned():
+            file.unlink(missing_ok=True)
+
+
+def _poll_pair(
+    cfg: ClientConfig,
+    independent: bool,
+    gateway: str,
+    web: str,
+    state: dict[str, Any],
+    file: Path,
+) -> None:
+    if not _unexpired(state) or not isinstance(state.get("context"), str):
+        return
+
     def same() -> bool:
         snapshot = _read_json_dict(file)
         return (
             snapshot.get("pid") == os.getpid()
             and state["verifier"] == snapshot.get("verifier")
             and (gateway, web)
-            == (state["gateway"], state["web"])
+            == (state.get("gateway"), state.get("web"))
             == _cloud_settings(os.environ)
             and _baseline(load_client_config(independent=independent))
-            == state["baseline"]
+            == state.get("baseline")
         )
 
     delay = 1.3
@@ -1298,7 +1345,11 @@ def _watch_pair(independent: bool) -> None:
                 )
             except EverosError:
                 status, result = 503, {}
-            data = result.get("data") or {}
+            data = result.get("data")
+            if not isinstance(data, dict):
+                if status == 200:
+                    raise ValueError("Invalid sign-in response.")
+                data = {}
             if (
                 not rejected
                 and cfg.key
@@ -1377,9 +1428,13 @@ def _watch_pair(independent: bool) -> None:
                         return
                 break
             if data.get("status") in ("pending_approval", "confirming"):
-                expiry = datetime.fromisoformat(
-                    data["expires_at"].replace("Z", "+00:00")
-                ).timestamp()
+                raw_expiry = data.get("expires_at")
+                if not isinstance(raw_expiry, str):
+                    raise ValueError("Missing sign-in expiry.")
+                parsed = datetime.fromisoformat(raw_expiry.replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    raise ValueError("Missing sign-in expiry timezone.")
+                expiry = parsed.timestamp()
                 if state["until"] != expiry and same():
                     state["until"] = expiry
                     _save_pair(file, state)
@@ -1387,8 +1442,6 @@ def _watch_pair(independent: bool) -> None:
             elif status != 200:
                 delay = min(delay * 2, 30)
         time.sleep(delay)
-    if _read_json_dict(file).get("pid") == os.getpid():
-        file.unlink(missing_ok=True)
 
 
 def _device_receipt(key: str, code: str) -> str:
@@ -1482,6 +1535,7 @@ def _request_review(
     env: dict[str, str],
     *,
     switching: str | None = None,
+    choose: bool = False,
 ) -> dict[str, Any]:
     """Send the invitation over a private pipe. It never enters process arguments."""
     args = [sys.executable, str(Path(__file__).with_name("join_review.py"))]
@@ -1503,6 +1557,7 @@ def _request_review(
                     invitation=_hash(secret),
                     target=target,
                     switching=switching,
+                    choose=choose,
                     endpoints=_cloud_settings(env),
                     independent=cfg.independent,
                     baseline=_baseline(cfg),
@@ -1513,7 +1568,11 @@ def _request_review(
             # JSON escapes non-ASCII characters in both displayed service URLs.
             message = worker.stdout.readline(65536).strip()
         if message:
-            return {"ok": True, "pending": True, "message": json.loads(message)}
+            response = json.loads(message)
+            if isinstance(response, str):
+                return {"ok": True, "pending": True, "message": response}
+            if isinstance(response, dict) and response.get("ok") is False:
+                return response
     except (ValueError, OSError):
         pass
     return {
@@ -1544,6 +1603,13 @@ def redeem_invite(
     interactive = (
         offer_switch and review and not cfg.independent and not force and not _pinned(e)
     )
+    if raw_code.strip() == "connections":
+        if not interactive or cfg.profile_error or pairing_status(cfg):
+            return {
+                "ok": False,
+                "message": "Finish any pending request or check your current connection first. Nothing changed.",
+            }
+        return _request_review(cfg, "", "", "", e, choose=True)
     if cfg.profile_error or (cfg.needs_approval and not interactive):
         return {"ok": False, "message": onboarding(cfg)}
     if (e.get("EVEROS_KEY") or "").strip():
@@ -1551,18 +1617,18 @@ def redeem_invite(
             "ok": False,
             "message": "EVEROS_KEY overrides your saved connections. Unset it before joining. Nothing changed.",
         }
-    problem = service.input_problem(raw_code or "")
-    if problem:
-        return {"ok": False, "message": problem}
+    endpoints = _cloud_settings(e)
     try:
-        invite = _cloud_invite(raw_code or "", e, cfg.url)
-    except ValueError:
-        return {
-            "ok": False,
-            "message": "EverOS: use the original invitation from the configured EverOS service.",
-        }
-    if invite and url and normalize_url(url) != _cloud_settings(e)[0]:
-        return {"ok": False, "message": "EverOS: service addresses do not match."}
+        request = service.resolve_access(
+            raw_code,
+            endpoints,
+            current=cfg.url,
+            explicit=url,
+            pinned=e.get("EVEROS_URL"),
+            normalize_url=normalize_url,
+        )
+    except service.InvitationError as error:
+        return {"ok": False, "message": str(error)}
     if raw_code.strip() == "connect" and cfg.connected:
         verified: dict[str, Any] = {}
         status = credential_status(cfg, cfg.url, timeout, verified=verified)
@@ -1584,70 +1650,18 @@ def redeem_invite(
                     "Check the service address and VPN before retrying. Your connection is unchanged.",
                 ),
             }
-    if invite and (invite == "cloud" or len(invite) == 26):
-        gateway, _ = _cloud_settings(e)
-        if (
-            interactive
-            and invite != "cloud"
-            and gateway
-            and cfg.url
-            and cfg.url != gateway
-        ):
-            return _offer_switch(cfg, gateway, invite, e)
-        if cfg.needs_approval:
-            return {"ok": False, "message": onboarding(cfg)}
-        return _begin_pair(invite, cfg, e)
-    code = invite or extract_invite_code(raw_code)
-    if not code:
-        return {
-            "ok": False,
-            "message": "EverOS: no invite code (evr-inv-...) found. Paste the invite code or the full invitation message.",
-        }
-    source = _decode_invite_payload(code) or {}
-    embedded = decode_invite_engine(code)
-    if invite and (
-        source.get("k") != "project"
-        or not embedded
-        or embedded != _cloud_settings(e)[0]
-    ):
-        return {
-            "ok": False,
-            "message": "EverOS: project invitation does not match the configured EverOS service.",
-        }
-    explicit = normalize_url(url)
-    target_url = explicit or embedded or cfg.url
-    if (
-        (url and not explicit)
-        or (source.get("u") and not embedded)
-        or (embedded and explicit and embedded != explicit)
-        or (
-            (e.get("EVEROS_URL") or "").strip()
-            and normalize_url(e["EVEROS_URL"]) != target_url
-        )
-        or ((e.get("EVEROS_KEY") or "").strip() and cfg.url != target_url)
-    ):
-        return {
-            "ok": False,
-            "message": "EverOS: service addresses do not match. Existing credentials were kept.",
-        }
-    if not target_url:
-        return {
-            "ok": False,
-            "message": "EverOS: this invite code does not carry an engine address; ask your admin for an invite code that includes the engine URL.",
-        }
-    gateway, _ = _cloud_settings(e)
-    if not service.valid_gateway(gateway, target_url):
-        return {
-            "ok": False,
-            "message": "EverOS: check your EverOS address before connecting.",
-        }
-    access = service.Access(target_url, gateway, source.get("k"))
-    if interactive and cfg.url and cfg.url != target_url:
-        return _offer_switch(cfg, target_url, code, e)
+    if interactive and cfg.url and request.target and cfg.url != request.target:
+        return _offer_switch(cfg, request.target, request.code, e)
     if cfg.needs_approval:
         return {"ok": False, "message": onboarding(cfg)}
-    if access.project_claim and not invite and source.get("k") == "project":
-        invite = code
+    if isinstance(request, service.BrowserLogin):
+        if request.sign_in:
+            can_pair, hint = service.connection_entry(cfg.url, *endpoints)
+            if not can_pair:
+                return {"ok": False, "message": hint}
+        return _begin_pair(request.code, cfg, e)
+
+    target_url, code, access, invite, source = request
     if review and access.accepts_form and not cfg.key and not force:
         secret = source.get("s") or code
         if not isinstance(secret, str):
@@ -1776,6 +1790,8 @@ def _redeem_code(
             body["display_name"] = decision["display_name"]
         if decision.get("outside_projects") is True:
             body["outside_projects"] = True
+        if decision.get("use_all_writable_projects") is True:
+            body["use_all_writable_projects"] = True
     elif access.accepts_form:
         display_name = (name or "").strip() or git_user_name(cwd)
         resolved_email = (email or "").strip() or git_user_email(cwd)
@@ -1812,7 +1828,9 @@ def _redeem_code(
         mismatch = (
             access.browser_login
             and device
-            and (payload.get("error") or {}).get("code") == "target_mismatch"
+            and isinstance(payload, dict)
+            and isinstance(payload.get("error"), dict)
+            and payload["error"].get("code") == "target_mismatch"
         )
         if sent_auth and (
             status == 401
@@ -2122,6 +2140,7 @@ class Everos2Client:
         body: Any = None,
         timeout: float = DEFAULT_TIMEOUT_S,
         identity_headers: dict[str, str] | None = None,
+        require_data: bool = False,
     ) -> Any:
         if body and includes_credential(body):
             raise EverosError(
@@ -2129,12 +2148,15 @@ class Everos2Client:
                 status=400,
                 code="CREDENTIAL_IN_INPUT",
             )
+        headers = self._headers(
+            {"X-Source": "hook"} if path == "/memories/search" else None
+        )
+        if method == "GET" and path == "/me/assistant-scope":
+            headers["X-EverOS-Recording-Check"] = "1"
         status, payload = _http_json(
             method,
             f"{self.url}/api/v3{path}",
-            headers=self._headers(
-                {"X-Source": "hook"} if path == "/memories/search" else None
-            ),
+            headers=headers,
             body=body,
             timeout=timeout,
             identity_headers=identity_headers,
@@ -2152,6 +2174,13 @@ class Everos2Client:
                 else f"HTTP_{status}"
             )
             raise EverosError(str(msg), status=status, code=str(code))
+        if require_data and (
+            status != 200
+            or not isinstance(payload, dict)
+            or "data" not in payload
+            or payload.get("error") is not None
+        ):
+            raise EverosError("Invalid EverOS response data")
         if isinstance(payload, dict) and "data" in payload:
             return payload["data"]
         return payload
@@ -2215,21 +2244,26 @@ class Everos2Client:
         raise EverosError("Could not verify automatic memory settings")
 
     def resolve_automatic_project(
-        self, session: str, anchors: list[str], writable: set[str], timeout: float
-    ) -> str | None:
-        """Read the existing destination, or match origin before the checkout path."""
+        self, session: str, anchors: list[str], visible: set[str], timeout: float
+    ) -> tuple[str | None, list[str] | None]:
+        """Only a new, unmatched session needs to check its original anchors."""
         try:
             existing = self.get_session(session, timeout=timeout)
         except EverosError as error:
             if error.status != 404:
                 raise
         else:
-            return existing["project_id"]
+            return existing["project_id"], None
+        if not anchors:
+            raise EverosError("The current folder is unknown")
+        # Include read-only projects. They must never fall through to personal memory.
         matches: dict[str, set[str]] = {a: set() for a in anchors}
-        for pid in writable:
+        for pid in visible:
             project = self._api(
                 "GET", "/projects/" + urllib.parse.quote(pid, safe=""), timeout=timeout
             )
+            if project.get("id") != pid or not isinstance(project.get("anchors"), list):
+                raise EverosError("Could not verify the project's anchors")
             for anchor in project["anchors"]:
                 kind, value = anchor["kind"], anchor["value"]
                 if kind == "git_remote":
@@ -2244,8 +2278,27 @@ class Everos2Client:
             if ids:
                 if len(ids) != 1:
                     raise EverosError("Ambiguous project anchors")
-                return next(iter(ids))
-        return None
+                return next(iter(ids)), None
+        return None, [hashlib.sha256(a.encode("utf-8")).hexdigest() for a in anchors]
+
+    def recording_check(
+        self, *, anchor_hashes: list[str], timeout: float
+    ) -> Literal["paused", "upgrade", "unverified"] | None:
+        """Never send the directory or repository URL to check revoked access."""
+        if not valid_anchor_hashes(anchor_hashes):
+            raise EverosError("Could not verify the original project anchors")
+        try:
+            data = self._api(
+                "POST",
+                "/me/recording-check",
+                body={"anchor_hashes": anchor_hashes},
+                timeout=timeout,
+                identity_headers={},
+                require_data=True,
+            )
+        except EverosError as error:
+            return "upgrade" if error.status == 404 else "unverified"
+        return recording_pause(data)
 
     def status(self, *, timeout: float = SHORT_TIMEOUT_S) -> dict[str, Any]:
         res = self._api("GET", "/status", timeout=timeout)
@@ -2450,6 +2503,16 @@ class Everos2Client:
         if end_of_session:
             body["end_of_session"] = True
         res = self._api("POST", "/memories/add", body=body, timeout=timeout)
+        return res if isinstance(res, dict) else {}
+
+    def navigation(
+        self, project_id: str, session_id: str, *, timeout: float
+    ) -> dict[str, Any]:
+        project = urllib.parse.quote(project_id, safe="")
+        query = urllib.parse.urlencode({"session": session_id_for(session_id)})
+        res = self._api(
+            "GET", f"/collab/projects/{project}/navigation?{query}", timeout=timeout
+        )
         return res if isinstance(res, dict) else {}
 
     def end_activity(

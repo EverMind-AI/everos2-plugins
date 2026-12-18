@@ -116,6 +116,10 @@ export function loadConfig(env = process.env, { independent = false, assistant =
   let selected, profileError;
   try {
     if (explicit && (envKey || envUrl)) throw new Error("Choose EVEROS_PROFILE or a URL and key.");
+    // Reject an incomplete override before selection can migrate a legacy
+    // installation or remember any host binding.
+    if (envKey && !envUrl) throw new Error("Set EVEROS_URL and EVEROS_KEY together to change service.");
+    if (envUrl && !normalizeUrl(envUrl)) throw new Error("Invalid service URL.");
     selected = store.select(file, assistant, env, independent, useDefault);
   } catch (err) {
     profileError = err.message;

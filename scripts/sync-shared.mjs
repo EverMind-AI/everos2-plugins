@@ -12,22 +12,23 @@ const lib = "hooks/scripts/lib";
 const local = new Set(["hook-io.js", "transcript.js", "native-memory.js", "history-ids.js", "zod-schema.js"]);
 const common = [
   "activity.js", "agent-memory.js", "agent-query.js", "anchors.js", "command-input.js",
-  "commands.js", "compaction.js", "config.js", "profile-store.cjs", "consolidate.js", "credentials.js", "connection.js", "service.js", "profiles.js", "constants.js",
+  "commands.js", "compaction.js", "config.js", "profile-store.cjs", "consolidate.js", "credentials.js", "connection.js", "connection-policy.js", "service.js", "profiles.js", "profile-choice.js", "constants.js",
   "engine-status.js", "everos.js", "join-review.js", "join-switch.js", "switch-prompt.js", "connection-summary.js", "workspace.js", "project-init.js", "connectors.js", "join.js", "pairing.js", "notice.js", "progress.js", "project-tools.js", "query.js",
-  "recall.js", "render.js", "search.js", "session.js", "state-data.js", "state.js", "sync-history.js",
+  "history-owner.js", "private-input.js", "recall.js", "render.js", "search.js", "session.js", "state-data.js", "state.js", "sync-history.js",
   "tokens.js", "web-login.js",
 ];
 const extras = [
   "generic-capture.js", "generic-transcript.js", "generic-turn.js", "native-tools.js", "tool-guard-core.js",
 ];
 const nativeTools = ["opencode", "pi", "dsh"];
+const nativeSkills = [...nativeTools, "hermes"];
 const mcpTools = hosts.filter((host) => !nativeTools.includes(host));
 const groups = new Map([
   ...common.map((name) => [name, [hosts]]),
   ...extras.map((name) => [name, [generic]]),
-  ["skills/everos-manage/SKILL.md", [nativeTools, mcpTools]],
-  ["skills/handoff/SKILL.md", [nativeTools, mcpTools]],
-  ["skills/project-memory/SKILL.md", [nativeTools, mcpTools]],
+  ["skills/everos-manage/SKILL.md", [nativeSkills, mcpTools]],
+  ["skills/handoff/SKILL.md", [nativeSkills, mcpTools]],
+  ["skills/project-memory/SKILL.md", [nativeSkills, mcpTools]],
   ["join.html", [[...hosts, "hermes"]]],
   ["mcp.js", [external]],
   ["hooks/node.sh", [external]],

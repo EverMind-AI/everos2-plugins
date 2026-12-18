@@ -9,7 +9,8 @@ import { parseArgs } from "node:util";
 import { briefs, previewDetails, reviewHistory, reviewPlan, reviewTitles } from "./review.mjs";
 import { adapters } from "./adapters.mjs";
 import { atomicJson, hash, localTasks, preview, readJson, resume, start, status, taskContext } from "./tasks.mjs";
-import { localState, readSnapshot } from "./transfer.mjs";
+import { localState, readSnapshot, verifyDestination } from "./transfer.mjs";
+import { historyOwner } from "../../claude-code/hooks/scripts/lib/history-owner.js";
 import { activityMtime, stamp } from "./catalog.mjs";
 import { createClient, deadline, describeError } from "../../claude-code/hooks/scripts/lib/everos.js";
 import { applyConnectionScope, connectionKey, mutateState, readStateDetail, sessionIdFor } from "../../claude-code/hooks/scripts/lib/state.js";
@@ -54,7 +55,30 @@ export function launch(context) {
   } finally { fs.closeSync(fd); }
 }
 
+// Only after explicit resume of the same server batch, with the same owner.
+// Retain privacy generations, paused turns and local transcript checkpoints.
+function restoreBinding(context, item, previous) {
+  if (!previous) return;
+  const current = connectionKey(context.config);
+  const detail = readStateDetail(item.dataDir, item.id);
+  if (!detail.ok || !detail.state.connKey || detail.state.connKey === current) return;
+  const saved = mutateState(item.dataDir, item.id, state => {
+    if (!state.upload || state.hadOffGap || !state.connKey || hash(state.connKey) !== previous ||
+        (state.privacyGen ?? 0) !== item.privacyGen || Object.keys(state.savedConnections ?? {}).length ||
+        Object.values(state.turnAuth ?? {}).some(turn => turn.connKey && turn.connKey !== state.connKey)) return null;
+    // Turn permissions are specific to their original credential. Preserve
+    // denials and drop old grants instead of reauthorizing a queued live turn.
+    const turnAuth = Object.fromEntries(Object.entries(state.turnAuth ?? {}).filter(([, turn]) => turn.denied)
+      .map(([id, turn]) => [id, { ...turn, connKey: current }]));
+    return { ...state, connKey: current, turnAuth };
+  });
+  if (!saved.ok || !saved.written) throw new Error("Session settings changed. Review this history again.");
+}
+
 async function uploadTask(context, file, task, lifetime) {
+  const owner = historyOwner(context.config.url, await verifyDestination(context.config));
+  if (task.host !== context.host || task.fingerprint !== context.fingerprint ||
+      (task.owner && task.owner !== owner)) throw new Error("The verified import destination changed.");
   const client = createClient(context.config);
   let stopped;
   let chain = Promise.resolve();
@@ -75,6 +99,10 @@ async function uploadTask(context, file, task, lifetime) {
     chain = next.catch(error => { stopped = error; });
     return next;
   };
+  const original = await client.getImport(task.batch_id, deadline(10000));
+  if (original.id !== task.batch_id || original.request_id !== task.request_id) {
+    throw new Error("The server did not confirm this import.");
+  }
   // Recover a lost acknowledgement before claiming a new generation. A new
   // worker cannot overwrite the still-unacknowledged report's identity.
   if (task.pending_report) {
@@ -119,8 +147,9 @@ async function uploadTask(context, file, task, lifetime) {
           if (gen !== item.privacyGen) throw new Error("Session upload switch changed; preview again.");
           return local.state;
         };
-        let state = check();
         if (Date.now() - activityMtime(item) < 10000) throw new Error("Session is still active; resume after it becomes quiet.");
+        restoreBinding(context, item, task.previous_fingerprint);
+        let state = check();
         const snapshotItem = { ...item, stamp: stamp(item) };
         const scan = await readSnapshot(snapshotItem, task.workspace, adapters[item.host].transcript);
         if (!scan) throw new Error("Session contains an off command.");

@@ -12,7 +12,7 @@ header{display:flex;align-items:center;gap:10px;font:22px Georgia,serif}svg{colo
 p{margin:6px 0 16px;color:#54625f}#target{font-size:13px;overflow-wrap:anywhere}#details{padding:16px;background:#f1f6f4;border-radius:12px;margin:18px 0}
 #number{font:600 23px ui-monospace,monospace;letter-spacing:3px;display:block;margin-bottom:10px}
 label{display:flex;align-items:flex-start;gap:10px;cursor:pointer}input[type=checkbox]{width:17px;height:17px;margin:3px 0;flex:none;accent-color:#15594e}
-#name{display:block;width:100%;font:inherit;padding:9px 12px;border-radius:8px;border:1px solid #bdccc7;margin:6px 0 18px}
+#name,select{display:block;width:100%;font:inherit;padding:9px 12px;border-radius:8px;border:1px solid #bdccc7;margin:6px 0 18px}
 small{display:block;color:#5e6e68;line-height:1.5;margin-top:3px;font-size:13px}button{padding:11px;text-align:center;cursor:pointer;font:600 15px system-ui;width:100%;border:0;border-radius:10px;background:#15594e;color:white}button:disabled{opacity:.45;cursor:default}
 #cancel{background:white;color:#46504d;margin-top:5px}#result{margin-top:16px}#result:empty{display:none}[hidden]{display:none!important}
 .targets{display:grid;gap:10px;margin:20px 0}.targets div{border:1px solid #dce6e2;padding:12px 15px;border-radius:12px;overflow-wrap:anywhere}
@@ -33,6 +33,12 @@ small{display:block;color:#5e6e68;line-height:1.5;margin-top:3px;font-size:13px}
 <p id="switchNote"></p>
 </section>
 <form hidden autocomplete="off">
+<section id="chooser" hidden>
+<label for="selection" id="selectorLabel"></label>
+<select id="selection"></select>
+<p id="selectedTarget"></p>
+<label id="removeWarning" hidden><input type="checkbox" id="removeConfirmed"><span id="warningText"></span></label>
+</section>
 <label id="nameLabel" for="name">Your display name</label>
 <input id="name" type="text" maxlength="256" autocomplete="off">
 <div id="details">
@@ -40,12 +46,13 @@ small{display:block;color:#5e6e68;line-height:1.5;margin-top:3px;font-size:13px}
 <label><input type="checkbox" id="match" required><span><strong id="allow"></strong><small id="checkNote">Check this code in your own assistant. Never use a code someone sent you.</small></span></label>
 </div>
 <p id="scope"></p>
-<label id="option"><input type="checkbox" id="personal"><span><strong>Also use personal memory</strong> (optional)<small>Automatically save and recall conversations outside projects on this connection. This adds no other projects.</small></span></label>
+<label id="option"><input type="checkbox" id="personal"><span><strong>Also use personal memory outside projects</strong> (optional)<small>Automatically save and recall conversations that do not belong to a project.</small></span></label>
 <p id="note"></p>
 <button id="submit" disabled>Submit request</button>
 <button id="cancel" type="button">Cancel</button>
 </form>
 <p id="result" role="status">Checking this request…</p>
+<button id="retry" type="button" hidden>Check request status</button>
 <a id="continue" hidden rel="noreferrer noopener">Review invitation</a>
 </main>
 <script>
@@ -55,15 +62,50 @@ const form = document.querySelector("form");
 const link = /^#pair=([a-z-]+)\.([a-f0-9]{64})$/.exec(location.hash);
 const names = {codex:"Codex",cursor:"Cursor","claude-code":"Claude Code",hermes:"Hermes",opencode:"OpenCode",antigravity:"Antigravity",dsh:"DSH",pi:"Pi"};
 const result = byId("result"), match = byId("match"), personal = byId("personal"), nameField = byId("name");
-const error = "This request is unavailable. Check your connection in the assistant before trying again.";
+const error = "We couldn't verify this request. Check your connection in the assistant before trying again.";
+const checkConnection = "Ask your assistant to check your connection. If you aren't connected, ask the inviter to check for an existing request before sending another invitation.";
 const statusText = {
   confirmed:"Sending your choice to your assistant…", submitting:"Submitting your request…",
-  joined:"You're connected. Return to your assistant to start working.",
-  pending_approval:"Request submitted. Memory stays off until approval. Your assistant will use your choice once approved.",
-  cancelled:"Cancelled. No application was submitted.", failed:error
+  joined:"Ask your assistant “Which project is this folder linked to, and which conversations can you remember?”",
+  pending_approval:"This page confirms submission only. Memory starts only after approval. Ask your assistant to check the current result.",
+  cancelled:"Cancelled. No application was submitted.",
+  failed:"Your assistant couldn't finish connecting. " + checkConnection
 };
 const switching = location.pathname === "/plugins/switch";
-const zh = switching && /^zh/i.test(navigator.language || "");
+const choosing = location.pathname === "/plugins/connections";
+const zh = (switching || choosing) && /^zh/i.test(navigator.language || "");
+const selection = byId("selection"), removeConfirmed = byId("removeConfirmed");
+function choosePage(info, assistant) {
+  if (!Array.isArray(info.choices) || !info.choices.length || info.choices.length!==info.remove?.length) throw Error();
+  const chinese=info.zh || zh;
+  if (chinese) document.documentElement.lang="zh-CN";
+  document.title=byId("heading").textContent=assistant+" · "+info.label;
+  byId("target").textContent=info.question;
+  byId("nameLabel").hidden=nameField.hidden=byId("option").hidden=true;
+  byId("chooser").hidden=false;
+  byId("selectorLabel").textContent=chinese ? "选择目标和操作" : "Choose a destination and action";
+  selection.add(new Option(chinese ? "请选择" : "Choose…", ""));
+  info.choices.forEach((title,index)=>selection.add(new Option(title,String(index))));
+  selection.required=true;
+  selection.onchange=()=>{
+    byId("selectedTarget").textContent=info.choices[selection.value] || "";
+    removeConfirmed.required=!!info.remove[selection.value];
+    byId("removeWarning").hidden=!removeConfirmed.required;
+    removeConfirmed.checked=match.checked=false;
+    check();
+  };
+  byId("warningText").textContent=chinese ? "确认从本机移除这条连接。使用它的其他助手可能断开。" :
+    "Remove this connection from this computer. Other assistants using it may disconnect.";
+  byId("allow").textContent=chinese ? "字符与我的 "+assistant+" 中一致，确认以上操作" : "These characters match my request in "+assistant+". Confirm this choice.";
+  if (chinese) byId("checkNote").textContent="只确认自己发起的请求。";
+  byId("submit").textContent=chinese ? "保存选择" : "Save my choice";
+  byId("cancel").textContent=chinese ? "取消，保留原设置" : "Cancel and keep current settings";
+  selection.value="";
+  selection.onchange();
+  form.hidden=false;
+  result.textContent="";
+  waiting=true;
+}
 function switchingPage(info, assistant) {
   if (!info.current || !info.target) throw Error();
   const same = info.current === info.target;
@@ -112,27 +154,62 @@ function switchOutcome(receipt) {
   byId("heading").textContent=zh ? "切换结果" : "Connection update";
   result.textContent=text[receipt.status] || text.failed;
 }
-let waiting = false;
+const retry = byId("retry");
+let waiting = false, checkingSince;
 async function post(action, extra = {}) {
   const response = await fetch(location.pathname + "/" + action, {
     method:"POST",headers:{"content-type":"application/json"},redirect:"error",credentials:"omit",cache:"no-store",
+    signal:AbortSignal.timeout(15000),
     body:JSON.stringify({challenge:link[2],...extra})
   });
-  if (!response.ok) throw Error();
+  if (!response.ok) throw Object.assign(Error(), {status:response.status});
   return (await response.json()).data;
 }
-function fail() { form.hidden=true; result.textContent=error; }
+function fail(reason) {
+  form.hidden=true;
+  const status=reason.status;
+  if (!link || !Object.hasOwn(names,link[1]) || switching || choosing) {
+    result.textContent=zh ? "无法核对这次请求。请回到助手查看当前连接。" : error;
+  } else if (status===410) {
+    result.textContent="This link is no longer active. " + checkConnection;
+  } else if (status===403) {
+    result.textContent="Review is unavailable here. Open the original link in your browser. If it still won't open, ask your administrator to check the service address and authentication.";
+  } else {
+    result.textContent="We couldn't check the result. Check the status before starting a new request. This won't resubmit your choice.";
+    retry.hidden=false;
+  }
+}
 function outcome(state) {
   form.hidden=true;
+  if (state==="joined") byId("heading").textContent=names[link[1]]+" is connected";
+  if (state==="pending_approval") byId("heading").textContent="Request submitted";
+  if (state==="cancelled") byId("heading").textContent="Request cancelled";
+  if (state==="failed") byId("heading").textContent="Connection interrupted";
   result.textContent=statusText[state] || error;
-  if (state==="confirmed" || state==="submitting") setTimeout(() => review().catch(fail),900);
+  if (state!=="confirmed" && state!=="submitting") return;
+  checkingSince ??= Date.now();
+  if (Date.now()-checkingSince<30000) setTimeout(() => review().catch(fail),900);
+  else {
+    result.textContent="Still waiting for your assistant. Check its connection or check this request again. You don't need to apply twice.";
+    retry.hidden=false;
+  }
 }
+// Reading the review cannot accept an invitation. Never replay a confirmation
+// after a lost response, even when the user clicks the retry button.
+retry.onclick=()=>{
+  retry.hidden=true;
+  result.textContent="Checking this request…";
+  checkingSince=undefined;
+  review().catch(fail);
+};
+let useWritableProjects = false;
 async function review() {
   if (!link || !Object.hasOwn(names,link[1])) throw Error();
   const info=await post("review");
   if (info.assistant!==link[1]) throw Error();
   byId("number").textContent=(link[2].slice(0,4)+" "+link[2].slice(4,8)).toUpperCase();
   if (switching) return switchingPage(info,names[info.assistant]);
+  if (choosing) return choosePage(info,names[info.assistant]);
   if (info.status!=="waiting") return outcome(info.status);
   const assistant=names[info.assistant];
   byId("heading").textContent=info.project ? "Join "+info.project : "Connect "+assistant;
@@ -140,7 +217,16 @@ async function review() {
   byId("allow").textContent="The code matches "+assistant+". Allow it to read and write as me.";
   byId("nameLabel").hidden=nameField.hidden=!info.needs_name;
   nameField.required=info.needs_name;
-  byId("scope").textContent=info.project ? "By default, this connection uses memory only in this project, and only if you can write to it." : "By default, memory is used only in matching projects you can write to.";
+  useWritableProjects=info.supports_all_writable_projects===true;
+  byId("scope").textContent=useWritableProjects ?
+    "Conversations started in a linked repository or folder are automatically recorded in the matching project if you can edit it. This includes projects you join later." :
+    info.project ? "This connection uses memory only in this project, and only if you can write to it." :
+    "Your service determines which matching projects you can record. Check your connection after joining.";
+  if (useWritableProjects && info.project) {
+    const legacy=document.createElement("small");
+    legacy.textContent="Older plugins may limit this connection to the invited project. After joining, review or expand your scope in Agent tools → Automatic memory.";
+    byId("scope").append(legacy);
+  }
   byId("option").hidden=!!info.legacy;
   byId("note").textContent=info.legacy ? "This service does not support personal memory settings. Only matching projects will be used. You may need admin approval." : info.approval ? "An admin must approve your request before memory starts." : "";
   byId("submit").textContent=info.approval ? "Request access and connect after approval" : info.legacy ? "Submit and connect" : "Join and connect "+assistant;
@@ -150,7 +236,8 @@ async function review() {
   result.textContent="";
   waiting=true;
 }
-function check() {byId("submit").disabled=!match.checked || (nameField.required && !nameField.value.trim());}
+function check() {byId("submit").disabled=!match.checked || (nameField.required && !nameField.value.trim()) ||
+  (choosing && (selection.value==="" || (removeConfirmed.required && !removeConfirmed.checked)));}
 form.oninput=check;
 async function decide(accept) {
   if(!waiting || (accept && byId("submit").disabled)) return;
@@ -158,10 +245,30 @@ async function decide(accept) {
   form.hidden=true;
   result.textContent="Sending…";
   const choice={accept};
+  if(accept && choosing) {choice.index=Number(selection.value);choice.remove=removeConfirmed.checked;}
+  if(accept && useWritableProjects) choice.use_all_writable_projects=true;
   if(accept && nameField.required) choice.display_name=nameField.value.trim();
   if(accept && !byId("option").hidden) choice.outside_projects=personal.checked;
-  const receipt=await post("confirm", choice);
+  let receipt;
+  try {
+    receipt=await post("confirm", choice);
+  } catch (reason) {
+    if (!switching && reason.status===409) return review();
+    if (!switching && reason.status===422 && nameField.required) {
+      waiting=true;
+      form.hidden=false;
+      nameField.focus();
+      result.textContent="Check your display name and try again.";
+      return;
+    }
+    throw reason;
+  }
   if (switching) return switchOutcome(receipt);
+  if (choosing) {
+    byId("target").textContent="";
+    result.textContent=receipt.message || (zh ? "已取消，原设置不变。" : "Cancelled. Your settings are unchanged.");
+    return;
+  }
   outcome(receipt.status);
 }
 form.onsubmit=e=>{e.preventDefault();decide(true).catch(fail);};

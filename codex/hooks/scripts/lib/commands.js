@@ -1,12 +1,12 @@
 import { webLogin } from "./web-login.js";
 import { isConnected } from "./config.js";
 import { confirmShared, onboarding } from "./connection.js";
-import { connectionDetails, connectionSummary, displayName, useChinese } from "./connection-summary.js";
+import { connectionDetails, connectionSummary, displayName, pauseMessage, useChinese } from "./connection-summary.js";
 import { pairingStatus } from "./pairing.js";
 import { syncHistory } from "./sync-history.js";
 import { capabilityLine, probeEngineStatus } from "./engine-status.js";
-import { createClient, deadline, describeError } from "./everos.js";
-import { lockPersonal, openSession, seal, wantedWriteMode } from "./session.js";
+import { assistantScope, createClient, deadline, describeError } from "./everos.js";
+import { lockPersonal, openSession, seal, sessionLocation, wantedWriteMode } from "./session.js";
 import {
   applyConnectionScope,
   connectionKey,
@@ -160,6 +160,14 @@ async function status(hostSessionId, { config, debug, env }) {
     return statusLine(local, config);
   }
   const pair = pairingStatus(config, env);
+  // Keep the original literal status command useful on remote machines that
+  // cannot reach the private selector. Ordinary onboarding shows no commands.
+  if (config.needsApproval && !pair) {
+    const prefix = {pi: "/everos ", dsh: "/everos-", opencode: "/everos:"}[config.assistant] ?? "everos ";
+    const hint = useChinese(config, env) ? "仅当选择页无法打开且本人确认要复用时，可发送 " :
+      "Only if the chooser is unreachable and you want to reuse this identity, send ";
+    return onboarding(config, env) + "\n" + hint + prefix + "confirm " + config.needsApproval.slice(0, 8);
+  }
   if (!isConnected(config)) return pair?.next ?? onboarding(config, env);
   const bound = ensureConnectionScope(config.dataDir, hostSessionId, config);
   if (!bound.ok || !bound.state.upload) return "EverOS: session settings changed. Check status again.";
@@ -190,7 +198,24 @@ async function status(hostSessionId, { config, debug, env }) {
     : updated.initialProject !== undefined ? updated.initialProject
     : updated.project === null ? null : updated.project?.id;
   const zh = useChinese(config, env);
-  const summary = connectionSummary(result.me, result.scope, { key: config.key, zh, sessionProject });
+  const pending = updated.personalCheck !== "verified" && updated.personalCheck;
+  let missingOrigin = updated.autoPaused || (updated.destination === "auto" && sessionProject === null &&
+    !updated.personalCheck && !updated.autoConfirmed && !updated.hasEngineTurns && !updated.wrote);
+  // A cached project pins the original destination, but cannot prove the
+  // session still belongs there. Ask the same read-only resolver as capture.
+  if (updated.destination === "auto" && sessionProject !== undefined && !pending && !missingOrigin && result.scope) {
+    const location = await sessionLocation(client, { hostSessionId, dataDir: config.dataDir, me: result.me, signal });
+    if (!isCurrent()) return "EverOS: the connection or session settings changed. Check status again.";
+    missingOrigin = location.project === undefined || (location.project?.id ?? null) !== sessionProject;
+  }
+  const summary = connectionSummary(result.me, result.scope, {
+    key: config.key, zh, sessionProject: pending || missingOrigin ? undefined : sessionProject,
+  });
+  if (missingOrigin) return [summary, pair?.next, pauseMessage("unresolved", zh)].filter(Boolean).join("\n");
+  if (pending) {
+    const reason = pending === "blocked" ? "former_project" : result.scope?.outside_projects ? "scope" : "outside";
+    return [summary, pair?.next, pauseMessage(reason, zh)].filter(Boolean).join("\n");
+  }
   // The local switch alone cannot tell whether this session is eligible.
   const mode = updated.destination === "auto" ? "" : zh ? "本次对话的记录位置由你指定。" : "You chose this conversation’s destination.";
   const local = zh ? `本机会话的上传开关已开启，可用 ${typed("off")} 暂停。`
@@ -205,16 +230,17 @@ async function personal(hostSessionId, input, { config, debug }) {
     const pre = readStateDetail(config.dataDir, hostSessionId);
     const transcriptPath = input?.transcript_path ?? (pre.ok ? pre.state.transcriptPath : null);
     const floor = await transcriptFloor(transcriptPath);
-    const refused = await lockPersonal(
-      createClient(config),
-      hostSessionId,
-      config,
-      deadline(COMMAND_DEADLINE_MS),
-      undefined,
-      floor,
-    );
+    const client = createClient(config);
+    const signal = deadline(COMMAND_DEADLINE_MS);
+    const refused = await lockPersonal(client, hostSessionId, config, signal, undefined, floor);
     if (refused) return refused;
+    const scope = readState(config.dataDir, hostSessionId).upload
+      ? await assistantScope(client, signal).catch(() => null) : null;
     const state = readState(config.dataDir, hostSessionId);
+    if (state.upload && (!scope?.outside_projects || (config.isCurrent && !config.isCurrent()))) {
+      const why = scope?.outside_projects === false ? "personal memory outside projects is off" : "the memory settings could not be verified";
+      return `EverOS: personal mode is active. Automatic recall and capture are paused because ${why}. No history was backfilled. ${PERSONAL_GUIDANCE}`;
+    }
     return `EverOS: personal mode is active for this session; upload remains ${state.upload ? "on" : "off"}. No history was backfilled. ${PERSONAL_GUIDANCE}`;
   } catch (error) {
     debug(`personal: verification failed: ${error.message}`);

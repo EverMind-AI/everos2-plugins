@@ -11,11 +11,12 @@ import { loadConfig, normalizeUrl, readJsonObject } from "./config.js";
 import { cloudSettings, keyLimit, credentialStatus, verifyConnection } from "./service.js";
 import { deviceName, writeClientConfig } from "./join.js";
 import { afterJoin, useChinese } from "./connection-summary.js";
+import { markOlderImports } from "./history-owner.js";
 
 const hash = value => createHash("sha256").update(value).digest("hex");
 const claimPath = "/console/everos2/assistant-claims";
 const failure = message => ({ ok: false, message: "EverOS: " + message });
-const paused = "Existing credentials were kept. Type everos profile list or everos profile add here followed by the invitation or connect.";
+const paused = "Existing credentials were kept. Ask your assistant to open saved connections or connect separately.";
 const fileFor = cfg => cfg.clientConfig + "." + AGENT_NAME + "." + hash(cfg.profile).slice(0, 12) + ".pair";
 const baseline = cfg => hash(JSON.stringify([cfg.clientConfig, cfg.profile, cfg.url, cfg.key, cfg.profileSnapshot]));
 const fixed = env => ["EVEROS_AUTH__CLIENT_CONFIG", "EVEROS_PROFILE", "EVEROS_KEY", "EVEROS_URL"].some(k => env[k]?.trim());
@@ -76,9 +77,9 @@ export function pairingStatus(config, env = process.env) {
 function statusFor(config) {
   const state = readJsonObject(fileFor(config));
   if (state.baseline !== baseline(config) || !(state.until > Date.now())) return null;
-  if (state.review && running(state.pid)) return { connection: "pending", next: "Review the invitation in your browser. Only you can confirm it." };
+  if (state.review && running(state.pid)) return { connection: "pending", next: "Finish the pending request in your browser. Only you can confirm it." };
   if (state.verifier) return { connection: "pending", next: "Finish the existing browser request or wait for approval. Do not start a second request." };
-  if (state.failure === "select") return { connection: "needs_confirmation", next: "Verified a different identity. Type everos profile list to choose it or keep the current target." };
+  if (state.failure === "select") return { connection: "needs_confirmation", next: "Verified a different identity. Open saved connections to choose it or keep the current target." };
   if (state.failure === "key_limit") return { connection: "key_limit", next: keyLimit };
   if (state.failure) return { connection: "not_authorized", next: "The request could not be completed. Check the identity and service before starting again." };
   return null;
@@ -189,8 +190,9 @@ async function watch() {
       const switched = !rejected && data.switched === true && cfg.key && !fixed(process.env);
       const key = data.key_reused ? (!rejected && cfg.key) : data.key;
       if ((cfg.key && !data.key_reused && !switched && !rejected) || (data.key_reused && data.key) || !key || !mine()) return "done";
+      let identity;
       const valid = await verifyConnection({ target: gateway, data, device: true, cloud: true, key,
-        fetchImpl: fetch, signal: AbortSignal.timeout(15000) });
+        fetchImpl: fetch, signal: AbortSignal.timeout(15000), onVerified: value => { identity = value; } });
       if (!valid || !mine()) return "done";
       if (!data.key_reused) {
         const name = writeClientConfig(cfg.clientConfig, { url: gateway, key, subject: data.subject_id,
@@ -199,6 +201,10 @@ async function watch() {
         if (rejected && name !== cfg.profile) {
           save(file, { baseline: baseline(current()), until: Date.now() + 600000, failure: "select" });
           return "done";
+        }
+        if (rejected) {
+          try { markOlderImports(cfg, identity); }
+          catch { /* Leave unverifiable history on the old connection. */ }
         }
       }
       return "done";

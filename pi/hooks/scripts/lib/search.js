@@ -1,5 +1,10 @@
 import { SEARCH_TIERS, SEARCH_TRACKS } from "./constants.js";
 
+export const PERSONAL_SEARCH_GUIDANCE =
+  "For personal conversations, preferences or facts the user previously told you, set track='chat' and omit project_id, even in a repository. " +
+  "If a personal lookup on the default work track misses, check chat once without project_id. " +
+  "Respect an explicitly requested track and scope. Do not switch modes or add projects to retry.";
+
 export const PROJECT_ID_OR_LIST = {
   anyOf: [
     { type: "string" },
@@ -18,7 +23,7 @@ export const SEARCH_SCHEMA = {
       description:
         "Omit for personal memories only; pass 'current', a project ID, or a list of project IDs for personal plus team knowledge and group chats; pass '*' for all readable projects.",
     },
-    track: { type: "string", enum: SEARCH_TRACKS, default: "work", description: "Recall track (default work)." },
+    track: { type: "string", enum: SEARCH_TRACKS, default: "work", description: "Use chat for personal conversations, preferences and previously shared facts. Use work for work records (default)." },
     types: {
       type: "array",
       items: { type: "string" },

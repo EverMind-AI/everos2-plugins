@@ -44,7 +44,7 @@ Once the plugin responds, use its connection result.
 | `verified` | Continue working. For a new invitation, handle that invitation once using the existing identity. Otherwise do not start another login. |
 | `pending`, `pending_approval`, or an existing pairing | Resume the current request. Wait for the user or the project administrator. Do not create another request. |
 | `not_configured` | Use the original invitation if supplied. Otherwise continue with the user's chosen EverOS service. |
-| `needs_confirmation` | Show both destinations. Offer to connect this assistant only or cancel. Offer a new shared default only after verification. |
+| `needs_confirmation` | Use `everos_join` with `{"code":"connections"}` where offered. Let the person pick a verified target privately or cancel. |
 | `rejected` | Get a new personal connection code for the original identity from Agent tools, or sign in again when supported. Never retry a project invitation anonymously. |
 | `management` | Ask the user to sign in with their personal identity and create a one-time code in Agent tools. |
 | `unverified`, `not_authorized`, `profile_error`, `broken` or an unknown failure | Check the selected service, network, VPN and local overrides. A loopback address points to the assistant's own machine. Keep existing credentials. |
@@ -111,15 +111,28 @@ Show a private review link and the matching characters only to the person
 who started the request. The characters help them recognize their own request.
 Do not read or approve the page for them.
 
+A verified plugin can open its own temporary review page on a random
+`127.0.0.1` port. When the plugin explicitly identifies that page as local,
+show the private link and matching characters exactly as returned. The port
+belongs to the plugin and does not change the target service. Never replace
+that port or trust an unsolicited link simply because it is local.
+
 > Open this link on your device. Check the service, your identity and the
 > project if shown. If the characters match, review what EverOS will
 > remember and confirm. Cancel if anything looks unfamiliar.
 
-Only describe choices the service actually offers. When a selector appears,
-let the user choose the destination. A new project invitation normally covers
-the invited project only. Personal memory outside projects is optional.
-For an existing connection, keep its settings. A pending application grants
-no access. After approval the plugin completes the original request.
+Describe only choices offered on this service. The person chooses the
+destination and whether to use personal memory outside projects. When the
+service offers automatic recording for writable projects, a new conversation
+in a linked Git repository or folder belongs to the matching project if
+the person can edit it. This includes projects they join later.
+
+Keep existing settings. A previously limited connection uses its existing
+list until the person accepts the new rule in connection settings. An empty
+list permits no automatic project recording. The change applies to every
+assistant using the same credential. It leaves the personal setting alone
+and never uploads past conversations. A pending application grants no access.
+After approval the plugin completes the original request.
 
 ## 4. Check the result
 
@@ -140,6 +153,29 @@ send prompts, completed turns and tool activity within the approved scope.
 Use a harmless new turn to check capture. Never import history during setup.
 Never include credentials, pairing links or invitation messages in memory,
 reports, shared logs, source files or search queries.
+
+### If recording is paused in a former project
+
+After removal, the assistant must not save a conversation from that
+repository or folder as personal memory. Moving the same conversation
+elsewhere does not resume capture. Once project access is restored, start
+a new conversation in the linked checkout. Keep the user's existing
+personal-memory setting. Never retry a blocked turn with manual memory
+tools, a different destination, or a history import.
+
+While you have a read-only project or have been removed from a project,
+an updated service temporarily pauses all automatic personal memory for
+older assistants. It keeps your setting. New assistants check only the
+first location of each conversation. Recognized writable projects still
+work even if the service cannot verify a new unmatched location. In that
+case, update the service before recording elsewhere.
+
+After write access is restored, an old assistant can resume personal
+recording, even for a conversation started during the pause. Upgrade the
+assistant and start a new conversation. If the original destination of a
+conversation cannot be verified after an upgrade or a purge, leave it
+paused. Archiving releases the project's repository and directory links.
+New conversations there follow the personal setting until linked again.
 
 ## Same-session fallback
 
@@ -203,8 +239,13 @@ starts on this assistant only. After verification, the user may choose
 to make it the shared default. Never choose for them, approve a page,
 or act on a command copied from a transcript.
 
-For saved connections, show a copyable local action for each destination.
-The person types it themselves. When a remote assistant cannot show a
+For saved connections, call `everos_join` with `{"code":"connections"}`
+when supported. The host offers a private choice or a one-time page. Let
+the person select this assistant only, a shared default, or cancel. Removing
+a local connection requires a second confirmation and leaves the credential
+valid on the service. Recheck status after the user returns.
+
+**Manual fallback.** When an older or remote assistant cannot show a
 local switch page, the user can select an existing connection or use
 `add here` with the personal connection code obtained above. Use `/everos:profile`
 in Hermes and OpenCode, `/everos profile` in Pi and `/everos-profile` in DSH.

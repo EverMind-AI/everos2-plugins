@@ -15,6 +15,13 @@ const page = "/plugins/join";
 const lifetime = 600000;
 const manual = "If this computer is remote, open EverOS yourself and paste the original invitation in Join. Use a personal connection code to connect this assistant.";
 const failure = { ok: false, message: "EverOS: could not open the invitation. Check the service and request a new invitation if it expired. " + manual };
+const startErrors = {
+  403: "This service refused the review. Ask its administrator to check authentication and browser access.",
+  410: "The invitation is no longer available. If you already joined, use a personal connection code. Otherwise ask for a new invitation.",
+  422: "This service could not read the invitation request. Check the invitation and that your plugin is up to date.",
+  429: "Too many requests. Wait a minute before opening the invitation again.",
+};
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function requestReview(config, target, code, secret, env) {
   return startReview({ code, invitation: hash(secret), target, independent: config.independent,
@@ -41,14 +48,15 @@ export function startReview(request, env) {
   return response;
 }
 
-function present(base, challenge, legacy) {
+function present(base, challenge, legacyTarget) {
   const match = challenge.slice(0, 8).toUpperCase();
   const url = base + page + "#pair=" + AGENT_NAME + "." + challenge;
   process.stdout.end(JSON.stringify({ ok: true, pending: true,
     message: "EverOS: open this private link to review your invitation:\n" + url +
       "\nCheck that your browser shows " + match.slice(0, 4) + " " + match.slice(4) +
       ". Only you can confirm. Do not forward this link. " +
-      (legacy ? "Open it on this computer within 10 minutes. " + manual :
+      (legacyTarget ? "This plugin opened a one-time confirmation page on a random local port. Your EverOS service is still " +
+        legacyTarget + ". Open this private link on the assistant's computer within 10 minutes. " + manual :
         "Personal memory outside projects is optional and off by default. The link expires in 10 minutes.") }));
 }
 
@@ -59,25 +67,60 @@ async function hosted(ctx) {
       headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     });
     if (action === "start" && [404, 405].includes(res.status)) return null;
-    if (!res.ok) throw Error();
+    if (!res.ok) throw Object.assign(Error(), { status: res.status });
     const result = (await res.json())?.data;
     if (!result?.status) throw Error();
     return result;
   };
   const { challenge, invitation, verifier } = ctx;
-  const start = await post("start", { challenge, invitation, assistant: AGENT_NAME });
+  let start;
+  try {
+    start = await post("start", { challenge, invitation, assistant: AGENT_NAME });
+  } catch (error) {
+    const reason = startErrors[error.status] ??
+      "Could not reach the review service. Check the address and your network or VPN, then try again.";
+    process.stdout.end(JSON.stringify({ ok: false, message: "EverOS: " + reason }));
+    return;
+  }
   if (!start) return legacyPage(ctx);
   if (start.status !== "waiting") throw Error();
   present(ctx.target, challenge, false);
+
+  // Only retry polling and the receipt. A successful anonymous redemption
+  // can issue a key, so a lost response must never trigger a second one.
+  const transient = error => !error.status || [408, 429].includes(error.status) || error.status >= 500;
+  const finish = async status => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await post("finish", { verifier, status });
+        return;
+      } catch (error) {
+        if (!transient(error) || attempt === 2) return;
+        await wait(1500 * (attempt + 1));
+      }
+    }
+  };
+  let delay = 1500;
   while (ctx.active()) {
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    const choice = await post("claim", { verifier });
+    await wait(delay);
+    if (!ctx.active()) return;
+    let choice;
+    try {
+      choice = await post("claim", { verifier });
+    } catch (error) {
+      // A previous poll may have consumed the decision before its reply
+      // was lost. This worker has not redeemed anything. Close the review.
+      if (error.status === 409) return finish("failed");
+      if (!transient(error)) return;
+      delay = Math.min(delay * 2, 12000);
+      continue;
+    }
+    delay = 1500;
     if (choice.status === "waiting") continue;
     if (choice.status === "cancelled") return;
-    if (choice.status !== "submitting" || typeof choice.outside_projects !== "boolean") throw Error();
-    const status = await ctx.submit(choice);
-    await post("finish", { verifier, status });
-    return;
+    if (choice.status !== "submitting" || typeof choice.outside_projects !== "boolean") return finish("failed");
+    const status = await ctx.submit(choice).catch(() => "failed");
+    return finish(status);
   }
 }
 
@@ -85,7 +128,7 @@ async function hosted(ctx) {
 // address or accept a request from a browser tab belonging to another site.
 async function legacyPage(ctx) {
   return localReview(ctx, {
-    page, present: origin => present(origin, ctx.challenge, true),
+    page, present: origin => present(origin, ctx.challenge, ctx.target),
     info: { status: "waiting", assistant: AGENT_NAME, server: ctx.target, needs_name: true, legacy: true },
     valid: body => body.outside_projects === undefined && (!body.accept ||
       (typeof body.display_name === "string" && body.display_name.trim() && body.display_name.length <= 256)),
@@ -158,10 +201,10 @@ async function review() {
   let raw = "";
   process.stdin.setEncoding("utf8");
   for await (const part of process.stdin) raw += part;
-  const { target, code, invitation, independent, baseline, switching } = JSON.parse(raw);
+  const { target, code, invitation, independent, baseline, switching, profiles } = JSON.parse(raw);
   const cfg = loadConfig(process.env, { independent });
   const marker = reviewMarker(cfg);
-  if (marker.baseline !== baseline || cfg.key || cfg.needsApproval || cfg.profileError) throw Error();
+  if (marker.baseline !== baseline || cfg.profileError || (!profiles && (cfg.key || cfg.needsApproval))) throw Error();
   const verifier = randomBytes(32).toString("hex");
   const challenge = hash(verifier);
   marker.start(challenge, Date.now() + lifetime);
@@ -173,7 +216,10 @@ async function review() {
   };
   try {
     const ctx = { target, code, invitation, challenge, verifier, active, submit, clear: () => marker.clear(challenge) };
-    if (switching) {
+    if (profiles) {
+      const { profilesPage } = await import("./profile-choice.js");
+      await localReview(ctx, profilesPage(ctx, cfg, profiles));
+    } else if (switching) {
       const { switchPage } = await import("./join-switch.js");
       await localReview(ctx, switchPage(ctx, cfg, switching));
     } else if (!target.startsWith("https://") && !isLoopback(target)) await legacyPage(ctx);

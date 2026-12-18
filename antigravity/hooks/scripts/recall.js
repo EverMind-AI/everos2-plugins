@@ -2,6 +2,7 @@
 import crypto from "node:crypto";
 import { runHook } from "./lib/hook-io.js";
 import { parseCommand } from "./lib/commands.js";
+import { privateInput } from "./lib/private-input.js";
 import { recall } from "./lib/recall.js";
 import { readStateDetail, mutateState } from "./lib/state.js";
 
@@ -25,7 +26,7 @@ runHook("PreInvocation", async (input, ctx) => {
   }
 
   const isCommand = Boolean(parseCommand(prompt));
-  if (isCommand) return recall(input, ctx);
+  if (isCommand || privateInput(prompt)) return recall(input, ctx);
 
   const detail = readStateDetail(ctx.config.dataDir, sessionId);
   if (!detail.ok || !detail.state.upload) return recall(input, ctx);

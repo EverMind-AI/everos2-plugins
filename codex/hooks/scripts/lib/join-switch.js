@@ -68,8 +68,8 @@ export function switchPage(ctx, config, { current, selected }) {
       const url = origin + page + "#pair=" + AGENT_NAME + "." + ctx.challenge;
       const match = ctx.challenge.slice(0, 8).toUpperCase().match(/.{4}/g).join(" ");
       const message = prompt.question + "\n" + url + "\n" + (prompt.zh
-        ? "请在本机打开，仅本人核对 " + match + " 后选择。链接 10 分钟内有效。远程机器打不开此页时，请在目标服务的网页加入，获准后用本人的一次性个人连接码单独连接。"
-        : "On this computer, check " + match + " and choose for yourself within 10 minutes. Never forward this link. If the remote page is unreachable, join on the intended service in your browser. After approval, connect this assistant separately with your personal connection code.");
+        ? "这是本机插件在随机端口开启的一次性确认页，目标服务仍为上述地址。请在本机核对 " + match + " 后选择。链接 10 分钟内有效。远程机器打不开此页时，请在目标服务的网页加入，获准后用本人的一次性个人连接码单独连接。"
+        : "The plugin opened this one-time page on a random local port. The target service above is unchanged. On this computer, check " + match + " and choose for yourself within 10 minutes. Never forward this link. If the remote page is unreachable, join on the intended service in your browser. After approval, connect this assistant separately with your personal connection code.");
       process.stdout.end(JSON.stringify({ ok: true, pending: true, message }));
     },
     async accept() {

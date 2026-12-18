@@ -33,6 +33,32 @@ def display_name(row: dict[str, Any], sensitive: Callable[[str], bool]) -> str:
     return value
 
 
+def recording_notice(reason: str, *, zh: bool) -> str:
+    if reason == "unknown":
+        return (
+            "无法确认本次对话最初属于哪里，自动记忆已暂停。请开始新对话。"
+            if zh
+            else "The original destination of this conversation is unknown. Automatic memory is paused. Start a new conversation."
+        )
+    if reason == "upgrade":
+        return (
+            "当前 EverOS 服务无法核实本次对话的项目归属，自动记忆已暂停。请升级 EverOS 服务。"
+            if zh
+            else "Automatic memory is paused for this conversation. Upgrade the EverOS service to verify project access."
+        )
+    if reason == "unverified":
+        return (
+            "暂时无法核实项目归属，本次对话的自动记忆已暂停。"
+            if zh
+            else "Could not verify project access. Automatic memory is paused for this conversation."
+        )
+    return (
+        "本次对话的自动记忆已暂停，不会转存为个人记忆。"
+        if zh
+        else "Automatic memory is paused for this conversation. It won't be saved as personal memory."
+    )
+
+
 def connection_summary(
     me: dict[str, Any],
     scope: dict[str, Any] | None,
@@ -102,6 +128,13 @@ def connection_summary(
             if p.get("access") in ("admin", "member")
             and (ids is None or p["id"] in ids)
         ]
+        if ids is not None:
+            parts.append(
+                say(
+                    "This connection keeps its previous limits. In connection settings you can keep them or allow every matching project you can edit. This affects anyone sharing this credential.",
+                    "这条连接沿用原范围。在连接设置里可以保留原范围，或改为自动记录所有匹配且可编辑的项目。共用这把密钥的助手也会一起变更。",
+                )
+            )
         if personal:
             parts.append(
                 say(
@@ -122,7 +155,7 @@ def connection_summary(
                 parts.append(
                     say(
                         "Automatic memory is paused for this project.",
-                        "当前项目未获自动记忆权限，已暂停记录。",
+                        "当前项目不可写或不在原范围内，记录已暂停。",
                     )
                 )
         elif ids is None:

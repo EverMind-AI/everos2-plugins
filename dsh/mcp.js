@@ -24,7 +24,7 @@
  *
  * stdout carries answers only; diagnostics go to stderr.
  */
-import { SEARCH_SCHEMA, searchInput } from "./hooks/scripts/lib/search.js";
+import { PERSONAL_SEARCH_GUIDANCE, SEARCH_SCHEMA, searchInput } from "./hooks/scripts/lib/search.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -56,12 +56,12 @@ resumePairing();
 const JOIN_TOOL = {
   name: "everos_join",
   description:
-    "Use the original invitation or connection code. With no invitation, use connect to sign in. Show the private review link and matching code only to the user. Never select personal memory or submit on their behalf. " +
-    "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, relay the offer once including the cloud model and excerpt scope. Wait for consent before following the import-history skill for agent-preview. Never start an import on join.",
+    "To connect to EverOS, first check everos_status. Use the original invitation or personal connection code, or use connect when sign-in is offered. Show the private review link and matching code only to the user. Never select personal memory or submit on their behalf. To change, remove or review saved connections, use code connections. The person chooses privately. " +
+    "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, relay the offer once including what the assistant model would see. Wait for consent before following the import-history skill for agent-preview. Never start an import on join.",
   inputSchema: {
     type: "object",
     properties: {
-      code: { type: "string", description: "Original invitation link, message, 26-character code, evr-inv-… or connect to sign in." },
+      code: { type: "string", description: "Original invitation link, message, 26-character code, evr-inv-…, connect to sign in or connections to review saved choices." },
       name: { type: "string", description: "Optional display name (defaults to git config user.name in cwd or global git config)." },
       email: { type: "string", description: "Optional email address (defaults to git config user.email in cwd or global git config)." },
       cwd: {
@@ -250,15 +250,17 @@ function watchForConnect(baseline = configSignature(), reason = null) {
 function joinToolFor(reason = null) {
   if (!reason) return { ...JOIN_TOOL, description: `${JOIN_TOOL.description} ${joinInstructions(loadConfig())}` };
   const pendingApproval = /pending_approval|waiting for an admin to approve/i.test(reason);
-  const authRejected = !pendingApproval && /\bHTTP (?:401|403)\b/i.test(reason);
+  const authRejected = /\bHTTP 401\b/i.test(reason);
   const hint = pendingApproval
-    ? "Your join request is still waiting for a team admin to approve it; EverOS tools will appear automatically once approved (or start a new session if your host does not support live MCP refresh)."
+    ? "Your request is waiting for administrator approval. No need to submit again. After approval, start a new session if the tools do not appear."
     : authRejected
       ? "The saved key was rejected. Ask for a fresh personal connection code from Agent tools for the same identity, or sign in again. Keep invitations for after recovery."
-      : "Start the engine, or switch engines via the EverOS desktop app / local client.json.";
+      : /\bHTTP 403\b/i.test(reason)
+        ? "Access is restricted. Check the current identity and permission. Keep the saved connection."
+        : "Check the service address and network. Keep the saved connection. Retry after the service is available.";
   return {
     ...JOIN_TOOL,
-    description: `${JOIN_TOOL.description} (Saved engine unavailable: ${reason}. ${hint})`,
+    description: `${JOIN_TOOL.description} (Saved connection unavailable: ${reason}. ${hint})`,
   };
 }
 
@@ -424,8 +426,9 @@ async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null,
   ) {
     return body;
   }
-  const said = body?.error?.message ?? body?.error ?? text.slice(0, 200);
-  throw new Error(`HTTP ${res.status}: ${typeof said === "string" ? said : JSON.stringify(said)}`);
+  const said = body?.error?.code === "pending_approval" ? "pending_approval" : body?.error?.message ?? body?.error;
+  const safe = typeof said === "string" && !includesCredential(said) && !said.includes(key);
+  throw new Error(`HTTP ${res.status}: ${safe ? said.slice(0, 200) : "service request failed"}`);
 }
 
 // Each line is forwarded as it arrives; answers may come back out of order,
@@ -548,7 +551,10 @@ input.on("line", async (line) => {
       if (message?.method === "tools/list" && Array.isArray(answer.result?.tools)) {
         const filtered = answer.result.tools.filter((tool) => !HIDDEN_TOOLS.has(tool.name) && tool.name !== JOIN_TOOL.name && !isWorkspaceTool(tool.name));
         const search = filtered.find((tool) => tool.name === "memory_search");
-        if (search) search.inputSchema = SEARCH_SCHEMA;
+        if (search) {
+          search.inputSchema = SEARCH_SCHEMA;
+          search.description = [PERSONAL_SEARCH_GUIDANCE, search.description].filter(Boolean).join(" ");
+        }
         answer.result.tools = [...filtered, JOIN_TOOL, STATUS_TOOL, ...PROJECT_TOOLS];
       }
       process.stdout.write(`${JSON.stringify(answer)}\n`);

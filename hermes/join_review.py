@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import client
 from connection_summary import use_chinese
+from profile_review import ProfileReview
 
 
 class Review:
@@ -94,7 +95,8 @@ class Review:
             print(json.dumps(message), flush=True)
             return
         note = (
-            "Open this on the same computer. If it is remote, join manually in EverOS "
+            "This address uses a temporary port on this computer for confirmation. "
+            "It does not change the service. If remote, join manually in EverOS "
             "with the original invitation and use a personal connection code for Hermes."
             if legacy
             else "Personal memory outside projects is optional and off by default."
@@ -156,13 +158,26 @@ class Review:
         )
         if action == "start" and status in (404, 405):
             return {"status": "legacy"}
-        if (
-            status != 200
-            or not isinstance(response, dict)
-            or not isinstance(response.get("data"), dict)
-        ):
-            raise ValueError("Review unavailable")
+        if status != 200:
+            raise client.EverosError("Review unavailable", status=status)
+        if not isinstance(response, dict) or not isinstance(response.get("data"), dict):
+            raise client.EverosError("Invalid review response")
         return response["data"]
+
+    @staticmethod
+    def retryable(exc: client.EverosError) -> bool:
+        return not exc.status or exc.status in (408, 429) or exc.status >= 500
+
+    def finish(self, status: str) -> None:
+        # An accepted invite can mint a key. Retry only its receipt.
+        for attempt in range(3):
+            try:
+                self.post("finish", verifier=self.verifier, status=status)
+                return
+            except client.EverosError as exc:
+                if not self.retryable(exc) or attempt == 2:
+                    return
+                time.sleep(1.5 * (attempt + 1))
 
     def run(self) -> None:
         parsed = urlsplit(self.target)
@@ -177,36 +192,81 @@ class Review:
         ):
             local_page(self)
             return
-        start = self.post(
-            "start",
-            challenge=self.challenge,
-            invitation=self.invitation,
-            assistant="hermes",
-        )
+        try:
+            start = self.post(
+                "start",
+                challenge=self.challenge,
+                invitation=self.invitation,
+                assistant="hermes",
+            )
+        except client.EverosError as exc:
+            messages = {
+                403: "Review is unavailable at this service. Ask the administrator to check sign-in.",
+                410: "This invitation is no longer available. Request a new invitation.",
+                429: "Too many requests. Please try again later.",
+            }
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "message": messages.get(
+                            exc.status,
+                            "Could not open the invitation. Check the service address and network.",
+                        ),
+                    }
+                ),
+                flush=True,
+            )
+            return
         if start["status"] == "legacy":
             local_page(self)
             return
         if start["status"] != "waiting":
             return
         self.present(self.target, legacy=False)
+        delay = 1.5
         while self.active():
-            time.sleep(1.5)
-            choice = self.post("claim", verifier=self.verifier)
+            time.sleep(delay)
+            if not self.active():
+                return
+            try:
+                choice = self.post("claim", verifier=self.verifier)
+            except client.EverosError as exc:
+                # A lost claim response leaves the form in submitting. Only
+                # this verifier can close it, and we have not yet redeemed it.
+                if exc.status == 409:
+                    self.finish("failed")
+                    return
+                if not self.retryable(exc):
+                    return
+                delay = min(delay * 2, 12)
+                continue
+            delay = 1.5
             if choice.get("status") == "waiting":
                 continue
+            if choice.get("status") == "cancelled":
+                return
             if choice.get("status") != "submitting" or not isinstance(
                 choice.get("outside_projects"), bool
             ):
+                self.finish("failed")
                 return
-            status = self.submit(choice)
-            self.post("finish", verifier=self.verifier, status=status)
+            try:
+                status = self.submit(choice)
+            except (client.EverosError, ValueError, OSError):
+                status = "failed"
+            self.finish(status)
             return
 
 
-def local_page(review: Review) -> None:
+def local_page(review: Review | ProfileReview) -> None:
     """Restrict a local switch or legacy invitation to one submission."""
     html = Path(__file__).with_name("join.html").read_bytes()
-    page = "/plugins/switch" if review.current else "/plugins/join"
+    page = (
+        "/plugins/connections"
+        if isinstance(review, ProfileReview)
+        else ("/plugins/switch" if review.current else "/plugins/join")
+    )
     used = False
 
     class Handler(BaseHTTPRequestHandler):
@@ -265,7 +325,20 @@ def local_page(review: Review) -> None:
                 self.send_error(403)
                 return
             data: dict[str, Any]
-            if self.path == page + "/review" and review.current:
+            if isinstance(review, ProfileReview):
+                if self.path == page + "/review" and set(body) == {"challenge"}:
+                    data = review.options()
+                elif self.path == page + "/confirm":
+                    try:
+                        data = review.choose(body)
+                    except ValueError:
+                        self.send_error(403)
+                        return
+                    used = True
+                else:
+                    self.send_error(403)
+                    return
+            elif self.path == page + "/review" and review.current:
                 if set(body) != {"challenge"}:
                     self.send_error(403)
                     return
@@ -329,7 +402,22 @@ def local_page(review: Review) -> None:
 
 
 def main() -> None:
-    review = Review(json.load(sys.stdin))
+    request = json.load(sys.stdin)
+    if request.get("choose"):
+        try:
+            local_page(ProfileReview(request["baseline"]))
+        except (ValueError, OSError, TimeoutError):
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "message": "No verified choices available. Check your current connection first.",
+                    }
+                ),
+                flush=True,
+            )
+        return
+    review = Review(request)
     client._save_pair(
         review.file,
         dict(

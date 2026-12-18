@@ -1,4 +1,4 @@
-import { includesCredential } from "./credentials.js";
+import { consumePrivateInput, privateInput } from "./private-input.js";
 import { buildAgentQuery, engineHostName } from "./agent-query.js";
 import { isAgentMemoryItem } from "./agent-memory.js";
 import { parseCommand, runCommand } from "./commands.js";
@@ -306,6 +306,18 @@ export async function recall(input, { config, debug }) {
 
   const initialDetail = readStateDetail(config.dataDir, sessionId);
   const command = parseCommand(prompt);
+  if (privateInput(prompt)) {
+    // Typed profile additions, confirmations and web logins are local
+    // controls. Do not let a command failure fall through to inference.
+    if (["profile", "confirm", "web"].includes(command?.name)) {
+      try {
+        return await runCommand(command, input, { config, debug });
+      } catch {
+        return { stop: "EverOS: check the connection status before trying again." };
+      }
+    }
+    return { stop: await consumePrivateInput(input, config) };
+  }
   if (input.transcript_path && !["personal", "sync"].includes(command?.name) && initialDetail.ok && initialDetail.state.transcriptPath !== input.transcript_path) {
     updateState(config.dataDir, sessionId, { transcriptPath: input.transcript_path });
   }
@@ -353,7 +365,7 @@ export async function recall(input, { config, debug }) {
     signal: deadline(config.recallTimeoutMs),
   }).catch((err) => { failureCheckingScope = err; return null; });
   if (!permission) {
-    if (turnId) recordTurnAuth(config.dataDir, sessionId, turnId, { privacyGen: initialPrivacyGen, denied: true });
+    recordTurnAuth(config.dataDir, sessionId, turnId, { privacyGen: initialPrivacyGen, denied: true });
     if (failureCheckingScope && claimWarning(config.dataDir, sessionId)) {
       return { systemMessage: `EverOS at ${config.url} ${describeError(failureCheckingScope)} — this prompt goes without memories.` };
     }
@@ -361,16 +373,11 @@ export async function recall(input, { config, debug }) {
     return undefined;
   }
 
-  // Stamp turn authorization before short-prompt / invite filtering so Stop
+  // Stamp turn authorization before short-prompt filtering so Stop
   // knows which privacy generation and connection authorized this turn.
   if (turnId) {
     const authRes = recordTurnAuth(config.dataDir, sessionId, turnId, { privacyGen: initialPrivacyGen, connKey });
     if (!authRes.ok) debug(`could not persist turnAuth for ${turnId} (lock contention)`);
-  }
-
-  if (includesCredential(prompt) || /evr-inv-[a-z2-7]+/i.test(prompt)) {
-    debug("skipped: prompt contains a credential");
-    return undefined;
   }
 
   const agentOnly = config.memory === "agent_memory";

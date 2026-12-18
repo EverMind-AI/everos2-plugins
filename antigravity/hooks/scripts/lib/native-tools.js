@@ -1,14 +1,16 @@
-import { PROJECT_ID_OR_LIST, SEARCH_SCHEMA, searchInput } from "./search.js";
+import { PERSONAL_SEARCH_GUIDANCE, PROJECT_ID_OR_LIST, SEARCH_SCHEMA, searchInput } from "./search.js";
 import { resumePairing } from "./pairing.js";
 import { PROJECT_TOOLS, runWorkspaceTool } from "./workspace.js";
 import { onboarding, joinInstructions } from "./connection.js";
 import { includesCredential } from "./credentials.js";
 import { resolveAnchors } from "./anchors.js";
 import { isConnected, loadConfig } from "./config.js";
+import { createClient } from "./everos.js";
 import { statusLine } from "./commands.js";
 import { COMMAND_PREFIX } from "./constants.js";
 import { redeemInvite } from "./join.js";
-import { engineSessionIdFor, readStateDetail } from "./state.js";
+import { ensureSessionDetail } from "./session.js";
+import { applyConnectionScope, connectionKey, ensureConnectionScope, readStateDetail, sessionIdFor } from "./state.js";
 import { projectToolInput } from "./project-tools.js";
 import { checkToolAllowed } from "./tool-guard-core.js";
 
@@ -50,13 +52,13 @@ export const NATIVE_TOOLS = [
     name: "everos_join",
     label: "EverOS Join",
     description:
-      "Use the original invitation or connection code. With no invitation, use connect to sign in. Show the private review link and matching code only to the user. Never select personal memory or submit on their behalf. " +
-      "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, relay the offer once including the cloud model and excerpt scope. Wait for consent before following the import-history skill for agent-preview. Never start an import on join." +
+      "Use the original invitation or connection code. With no invitation, use connect to sign in. Show the private review link and matching code only to the user. Never select personal memory or submit on their behalf. To change, remove or review saved connections, use code connections. The person chooses privately. " +
+      "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, relay the offer once including what the assistant model would see. Wait for consent before following the import-history skill for agent-preview. Never start an import on join." +
       setupHint(),
     parameters: {
       type: "object",
       properties: {
-        code: { type: "string", description: "Original invitation link, message, 26-character code, evr-inv-… or connect to sign in." },
+        code: { type: "string", description: "Original invitation link, message, 26-character code, evr-inv-…, connect to sign in or connections to review saved choices." },
         name: { type: "string", description: "Optional display name (defaults to git config user.name)." },
         email: { type: "string", description: "Optional email address (defaults to git config user.email)." },
       },
@@ -76,7 +78,7 @@ export const NATIVE_TOOLS = [
     name: "everos_memory_search",
     label: "EverOS Memory Search",
     description:
-      "Search personal memories (omit project_id) or personal plus team project memories, knowledge items, documents, wiki pages, and decisions (pass project_id='current', a project ID, a list of IDs, or '*' for all readable projects).",
+      PERSONAL_SEARCH_GUIDANCE + " Search project knowledge, documents, wiki or decisions with the requested project ID.",
     parameters: SEARCH_SCHEMA,
   },
   {
@@ -500,6 +502,22 @@ export async function callEngineMcp(config, cwd, toolName, args, signal) {
   return { ok: !result.isError, text };
 }
 
+function hasEngineSession(state) {
+  return Boolean(state?.wrote || state?.hasEngineTurns || state?.personalConfirmed);
+}
+
+function isMissingCallingSession(res) {
+  if (!res || res.ok || typeof res.text !== "string") return false;
+  try {
+    const parsed = JSON.parse(res.text);
+    return parsed?.code === "not_found"
+      && typeof parsed?.message === "string"
+      && parsed.message.includes("Calling session not found");
+  } catch {
+    return false;
+  }
+}
+
 export async function executeNativeTool(toolName, args, { cwd, hostSessionId, config: providedConfig, signal, switchPrompt, env = process.env } = {}) {
   const config = providedConfig ?? loadConfig(env);
   const denied = checkToolAllowed(toolName, args, hostSessionId, config);
@@ -529,6 +547,7 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
   }
 
   const detail = readStateDetail(config.dataDir, hostSessionId || "unknown");
+  const scopedState = detail.ok ? applyConnectionScope(detail.state, connectionKey(config)).state : detail.state;
 
   if (toolName === "everos_status") {
     const live = await runWorkspaceTool(toolName, {}, { config, signal, env });
@@ -542,28 +561,72 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
     return { ok: true, text: `${conn}\n${statusLine(detail.state, config)}` };
   }
 
-  const effectiveCwd = detail.ok && detail.state.destination === "personal" ? null : cwd;
+  const effectiveCwd = detail.ok && scopedState.destination === "personal" ? null : cwd;
 
-  function scoped(name, input) {
+  async function scoped(name, input) {
     const scope = projectToolInput(name, input, hostSessionId, config);
     if (scope.deny) return { ok: false, text: scope.deny };
-    return callEngineMcp(config, effectiveCwd, name, scope.updatedInput ?? input, signal);
+    const sent = scope.updatedInput ?? input;
+    const res = await callEngineMcp(config, effectiveCwd, name, sent, signal);
+    if (!isMissingCallingSession(res) || !hostSessionId) return res;
+
+    // Self-heal once when a locally cached project binding references an engine
+    // session that has not been opened yet (or was purged and needs rotation).
+    const sessionField = name === "memory_search" ? "caller_session_id" : "session";
+    const latestDetail = readStateDetail(config.dataDir, hostSessionId);
+    if (!latestDetail.ok || !latestDetail.state.upload) return res;
+    const { state: latest } = applyConnectionScope(latestDetail.state, connectionKey(config));
+    if (latest.destination === "personal") return res;
+    const ownSession = latest.engineSessionId || sessionIdFor(hostSessionId);
+    if (sent?.[sessionField] !== ownSession) return res;
+    if (config.isCurrent && !config.isCurrent()) return { ok: false, text: "Connection changed. Retry the request." };
+
+    const connScoped = ensureConnectionScope(config.dataDir, hostSessionId, config);
+    if (!connScoped.ok) return res;
+    try {
+      await ensureSessionDetail(createClient(config), {
+        hostSessionId,
+        dataDir: config.dataDir,
+        cwd: effectiveCwd ?? process.cwd(),
+        memory: config.memory,
+        signal: signal ?? AbortSignal.timeout(MCP_CALL_TIMEOUT_MS),
+        debug: () => {},
+      });
+    } catch {
+      return res;
+    }
+    if (config.isCurrent && !config.isCurrent()) return { ok: false, text: "Connection changed. Retry the request." };
+
+    // Drop a pre-rotation own session ID from `input` only when it matched
+    // `ownSession`; foreign IDs never reach this line.
+    const retryInput = input?.[sessionField] === ownSession
+      ? Object.fromEntries(Object.entries(input).filter(([k]) => k !== sessionField))
+      : input;
+    const retryScope = projectToolInput(name, retryInput, hostSessionId, config);
+    if (retryScope.deny) return { ok: false, text: retryScope.deny };
+    const retrySent = retryScope.updatedInput ?? retryInput;
+    if (!retrySent?.[sessionField]) return res;
+    return callEngineMcp(config, effectiveCwd, name, retrySent, signal);
   }
 
   if (toolName === "everos_memory_search") {
     if (!detail.ok || !detail.state.upload) {
       return { ok: false, text: "EverOS: memory search is paused for this session." };
     }
-    const state = detail.state;
-    const canSendSession = hostSessionId && (state.destination !== "personal" || state.personalConfirmed === true);
     const { input: cleaned, error } = searchInput(cleanArgs(args), config);
     if (error) return { ok: false, text: error };
     if (!cleaned.project_id) delete cleaned.project_id;
+    const scopedProjectSearch = typeof cleaned.project_id === "string" && cleaned.project_id !== "*";
+    const ownSession = hostSessionId ? (scopedState.engineSessionId || sessionIdFor(hostSessionId)) : null;
+    const canSendPersonalSession = !scopedProjectSearch
+      && Boolean(ownSession)
+      && hasEngineSession(scopedState)
+      && (scopedState.destination !== "personal" || scopedState.personalConfirmed === true);
     const mcpArgs = {
       ...cleaned,
       query: String(args?.query ?? ""),
-      ...(canSendSession && !cleaned.caller_session_id
-        ? { caller_session_id: engineSessionIdFor(config.dataDir, hostSessionId) }
+      ...(canSendPersonalSession && !cleaned.caller_session_id
+        ? { caller_session_id: ownSession }
         : {}),
     };
     return scoped("memory_search", mcpArgs);
@@ -572,7 +635,6 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
   if (toolName === "everos_project_context") {
     const mcpArgs = {
       ...(args?.project_id ? { project_id: args.project_id } : {}),
-      ...(hostSessionId ? { session: engineSessionIdFor(config.dataDir, hostSessionId) } : {}),
     };
     return scoped("navigation", mcpArgs);
   }

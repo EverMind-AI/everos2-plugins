@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import tempfile
 import time
 from collections.abc import Iterator, Mapping
@@ -128,7 +129,12 @@ def read(
             check_assistant(assistant)
             name = data["assistants"].get(assistant)
             old = legacy(path, assistant)
-            if not name and old.exists() and not has_receipt(path, assistant):
+            if (
+                not name
+                and not (os.environ.get("EVEROS_AUTH__CLIENT_CONFIG") or "").strip()
+                and old.exists()
+                and not has_receipt(path, assistant)
+            ):
                 data = load(old)
             else:
                 target = name or data["default"]
@@ -198,7 +204,18 @@ def _owner_gone(pid: int) -> bool:
         return True
     except (OverflowError, OSError):
         return False
-    return False
+    # kill(pid, 0) still succeeds for an unreaped worker. Never reap a lock
+    # solely because the process state is unavailable.
+    try:
+        state = subprocess.run(
+            ["/bin/ps", "-o", "stat=", "-p", str(pid)],
+            check=False,
+            capture_output=True,
+            timeout=1,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return state.returncode == 0 and state.stdout.strip().startswith(b"Z")
 
 
 def _reap(lock: Path) -> None:
@@ -300,21 +317,48 @@ def write(
     subject: str | None = None,
     profile: str = DEFAULT_PROFILE,
     make_current: bool = True,
+    space_id: str | None = None,
+    rejected_key: str | None = None,
 ) -> str:
     check_name(profile)
+    entry = {"url": url, "key": key}
+    if subject:
+        entry["subject"] = subject
+    if space_id:
+        entry["space_id"] = space_id
     with locked(path) as data:
-        previous = data["profiles"].get(profile)
-        if previous and (previous["key"] != key or previous["url"] != url):
+        pool = data["profiles"]
+        previous = pool.get(profile)
+        if rejected_key:
+            # Only the caller can verify rejection. Recheck the target under
+            # lock before replacing a credential that other assistants share.
+            if not (
+                subject
+                and previous
+                and previous["key"] == rejected_key
+                and previous["url"] == url
+                and previous.get("subject") == subject
+                and previous.get("space_id") == space_id
+            ):
+                raise ValueError(
+                    "The saved identity changed. Check it before reconnecting."
+                )
+        elif previous and (previous["key"] != key or previous["url"] != url):
             # Reconnecting must not silently retarget a pinned assistant.
-            profile = fresh_name(data["profiles"], profile)
-        update(
-            data,
-            profile,
-            {"url": url, "key": key, **({"subject": subject} if subject else {})},
-        )
+            profile = next(
+                (
+                    name
+                    for name, item in pool.items()
+                    if all(item.get(k) == entry.get(k) for k in _FIELDS)
+                ),
+                fresh_name(pool, profile),
+            )
+        update(data, profile, entry)
         if make_current or data["default"] is None:
             data["default"] = profile
         save(path, data)
+        if rejected_key and previous:
+            rotate_targets(path, profile, previous, pool[profile])
         return profile
 
 
@@ -372,9 +416,12 @@ def migrate(path: Path) -> list[str]:
         moved = {}
         for host in ASSISTANTS:
             old = legacy(path, host)
+            if old.is_symlink():
+                raise ValueError("Legacy configuration or backup needs manual review.")
             if not old.exists():
                 continue
-            if old.is_symlink() or old.with_suffix(".json.pre-profiles").exists():
+            backup = old.with_suffix(".json.pre-profiles")
+            if backup.exists() or backup.is_symlink():
                 raise ValueError("Legacy configuration or backup needs manual review.")
             previous = load(old)
             if previous["default"] not in previous["profiles"]:
@@ -385,7 +432,8 @@ def migrate(path: Path) -> list[str]:
                 if (name in pool and pool[name] != entry) or (
                     data["default"] is None and name == DEFAULT_PROFILE
                 ):
-                    target = fresh_name(pool, (host + "-" + name)[:128])
+                    target = fresh_name(pool, (host + "-" + name)[:128].rstrip())
+                check_name(target)
                 pool[target] = entry
                 if name == previous["default"]:
                     active = data["assistants"].get(host)
