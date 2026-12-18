@@ -1,23 +1,21 @@
 # EverOS 2.0 plugins for Codex and other coding agents
 
-**[Connect to EverOS 2.0](CONNECT.md)** · [Join by invitation](CONNECT.md#3-use-the-invitation-or-sign-in) · [Use an existing connection](CONNECT.md#invitations-and-existing-connections)
+**[Connect to EverOS 2.0](CONNECT.md)** · [Join by invitation](CONNECT.md#start-here-for-an-invitation) · [Use an existing connection](CONNECT.md#invitations-and-existing-connections)
 
 Ask your assistant **“Connect me to EverOS2.0”**. You can also start from
 the setup prompt in EverOS. Already connected? Keep working. On a new
 computer, approve installation if needed and review your own connection.
 
-**Have an invitation?** Paste the original invitation into your assistant.
-Review the service and project, decide whether to include personal memory
-outside projects when offered, and submit. If approval is required, the
-assistant waits. No permanent key is needed in the conversation.
+**Have an invitation?** Open the link to check your identity and the
+destination, or send the full message to your assistant. You can join on
+the web without installing a plugin. A workspace or Memory Space invitation
+without a project does not grant project access.
 
-**For agents.** [Check silently](CONNECT.md#1-check-silently) with
-`everos_status` on the verified EverOS 2.0 plugin. Missing tools can
-mean the assistant needs to reload. Preserve earlier installations,
-ask before installing and let the user review automatic memory access.
-Pass one invitation to `everos_join` unchanged. For a new browser sign-in
-without an invitation, use `{"code":"connect"}`. Verify the identity,
-the requested membership and the memory scope before reporting success.
+**For agents.** Follow the [invitation procedure](CONNECT.md#start-here-for-an-invitation).
+If the plugin is missing, let the user confirm the invitation in their
+browser first. Offer the latest official plugin for assistant access.
+Reuse the original identity and any pending request. Verify the requested
+membership separately from sign-in. Never import history during setup.
 
 ## Agent Onboarding (Install + Single-Session Bind)
 
@@ -28,8 +26,8 @@ installation, see [the Codex same-session fallback](CONNECT.md#same-session-fall
 The plugin handles credentials locally. Never ask for a raw API key or
 send a private invitation to a search engine.
 
-If the user already provided an invitation, use the original input with
-`everos_join` in this session. When the target differs, show the old and
+For an unhandled invitation, use the complete original URL once with
+`everos_join`. When the target differs, show the old and
 new destinations for the user to review. A new target starts here only.
 The user can set it as the default after verification. If the tool is
 missing after installation and a private input channel is available,

@@ -1,9 +1,11 @@
 # Connect to EverOS 2.0 with Codex or another assistant
 
-Say **“Connect me to EverOS2.0”** or send your assistant one invitation
-privately. On a new computer, approve the plugin installation if needed.
-Review who you are connecting as and what EverOS may remember on your
-own screen. If you already have a working connection, keep going.
+**Have an invitation?** Open its link to join on the web, or privately
+send the whole message to your assistant. You can join before installing
+anything. If you only want to read in the browser, stop there.
+
+**Starting without an invitation?** Say **“Connect me to EverOS2.0”**.
+Your assistant can check whether you already have access.
 
 ## For the assistant
 
@@ -16,7 +18,45 @@ Its Codex ID is `everos@everos2`. Keep any older `everos@everos` installation
 or standalone MCP integration intact. Never send an invitation to an
 unverified tool just because its name matches.
 
+## Start here for an invitation
+
+Use this order for both a short labeled link and a full setup message.
+An invitation, an assistant authorization and permission to record
+conversations are three separate decisions.
+
+1. **Check silently.** Check for a trusted installation and run
+   `everos_status` if available. If a plugin already handled the message,
+   continue its private confirmation or pending request. Never submit it twice.
+2. **Confirm the destination and identity.** Let the person check the
+   workspace address, including port and deployment path, or the named
+   Memory Space shown by their service. Check the project separately.
+   An invitation with no project grants no project access. The service's
+   confirmation page determines the actual target. Stop on a mismatch.
+   Keep the existing identity and settings. Never claim an account by
+   display name or email.
+3. **Choose the next action from the actual state.**
+
+   | Current state | What the assistant does |
+   | --- | --- |
+   | Web access only | Let the person open the original link, review their identity and submit. Stop. No installation, pairing or change to recording settings. |
+   | Plugin missing | Let the person confirm the original invitation in their browser first. After submission, offer to [install the latest official plugin](#2-install-only-when-missing) for this assistant. This can happen while approval is pending. |
+   | Plugin available and invitation unhandled | Use the [original link](#3-use-the-invitation-or-sign-in) once. Keep an existing authorized identity. Let the user handle any browser confirmation. |
+   | Already joined in the browser | Resume in the same signed-in browser. When supported, pass the original link to the plugin once to authorize this assistant for that identity. The person reviews the matching characters. Never submit another membership request. If resume is unavailable, use the [personal authorization fallback](#invitations-and-existing-connections). |
+   | Waiting for approval | Check the existing request. Do not reapply, issue another invitation or claim access. After approval, finish any outstanding assistant authorization. |
+   | Different account or destination | [Let the user choose](#invitations-and-existing-connections). Never forward an existing credential to another service. |
+
+4. **Verify before reporting success.** [Check identity and membership](#4-check-the-result)
+   separately. State what the person can access, what is still pending and
+   whether automatic recording is enabled. Keep personal memory outside
+   projects unchanged unless the person explicitly chooses otherwise.
+
+If an older plugin blocks the message before the assistant sees it, ask
+the user to update that plugin. A single original URL is also supported.
+Never ask the user to split a URL into an address and a secret.
+
 ## 1. Check silently
+
+For an invitation, follow [the invitation steps](#start-here-for-an-invitation) before installing anything.
 
 If the EverOS 2.0 tool is available, call `everos_status` with `{}`. Keep
 the existing service and identity. Never print a credential file.
@@ -31,7 +71,7 @@ codex --disable remote_plugin plugin list --json
 
 | What you find | What to do |
 | --- | --- |
-| No plugin and no conflict | [Install the missing plugin](#2-install-only-when-missing) after the user's approval. |
+| No plugin and no conflict | For an invitation, let the person submit it on the web first. Offer to [install](#2-install-only-when-missing) if they want assistant access. |
 | `everos@everos2` is disabled | Let the user decide whether to enable it in Codex. Do not reinstall. |
 | Installed and enabled, tools missing in this chat | Use the [same-session fallback](#same-session-fallback). If the host must reload, resume the original request. |
 | Another source registered under `everos2` | Show the existing and proposed sources. Confirm which one to use. Never overwrite one silently. |
@@ -41,7 +81,7 @@ Once the plugin responds, use its connection result.
 
 | Result | What the assistant does |
 | --- | --- |
-| `verified` | Continue working. For a new invitation, handle that invitation once using the existing identity. Otherwise do not start another login. |
+| `verified` | Continue working. For an unhandled invitation on the same service, use the existing identity once. Otherwise do not start another login. |
 | `pending`, `pending_approval`, or an existing pairing | Resume the current request. Wait for the user or the project administrator. Do not create another request. |
 | `not_configured` | Use the original invitation if supplied. Otherwise continue with the user's chosen EverOS service. |
 | `needs_confirmation` | Use `everos_join` with `{"code":"connections"}` where offered. Let the person pick a verified target privately or cancel. |
@@ -51,6 +91,11 @@ Once the plugin responds, use its connection result.
 | `key_limit` | Offer a saved connection first. Only the user should retire an unused key in EverOS. |
 
 ## 2. Install only when missing
+
+Skip this step for web-only use. Ask before installing or updating.
+After installation, recheck for a saved identity before resuming the
+original request. A plugin reload is needed only if the host cannot
+use the installed tools in this conversation.
 
 For the public Codex install, check `codex plugin --help`, `git --version`
 and `node --version` (20 or later). Confirm the source with the user.
@@ -94,10 +139,12 @@ Check that the steps apply to the installed version before running them.
 
 ## 3. Use the invitation or sign in
 
-- **Invitation received.** Pass exactly one original invitation or link as
-  `code` to `everos_join`. Preserve its destination. An invitation never
-  changes the trusted sign-in address. If the destination differs, follow
-  [switching connections](#invitations-and-existing-connections).
+- **Invitation received.** Follow [the invitation steps](#start-here-for-an-invitation).
+  For a current invitation, pass only the complete original URL on the
+  last line as `code` to `everos_join`. Keep its host, path and fragment.
+  Never send the surrounding instructions, extract just the token or
+  replace the invitation with a generic sign-in. An older invitation
+  containing only a code can still use that original code.
 - **New connection with no invitation.** For the configured browser sign-in
   service, call `everos_join` with `{"code":"connect"}`. If the user supplied a
   different service, use that service's Agent tools or invitation. For a
@@ -132,7 +179,9 @@ list until the person accepts the new rule in connection settings. An empty
 list permits no automatic project recording. The change applies to every
 assistant using the same credential. It leaves the personal setting alone
 and never uploads past conversations. A pending application grants no access.
-After approval the plugin completes the original request.
+After approval, check the original request again. A plugin holding a
+pending credential can recheck access on the next interaction. A person
+who applied on the web may still need to authorize the assistant.
 
 ## 4. Check the result
 
@@ -210,16 +259,17 @@ An older plugin without these tools needs an explicit upgrade decision.
 
 ## Invitations and existing connections
 
-For an invitation, install the latest official plugin if missing or update
-an older installation with permission. Keep existing account settings.
-If the plugin already displayed a private review link, open it to confirm
-the identity. Do not submit the invitation again. If the host needs to
-reload the plugin, resume with the same invitation after it loads.
+Use [the invitation steps](#start-here-for-an-invitation). Treat identical
+copies as one request. If there are different invitations, ask which to
+use. If the plugin has already returned a review link, let the user open
+that private page. Do not call the join tool again while it is pending.
 
-Treat identical copies of one invitation as a single request. If there are
-different codes, ask which invitation to use. Pass only the selected code
-to **everos_join**. Someone who already joined in their browser can get a
-one-time personal connection code in **Agent tools**.
+**Personal authorization fallback.** If the user already joined but this
+service cannot resume the invitation, have the person authorize from
+their original account in **Agent tools**. Use a one-time personal
+connection code privately. Never create a second person or request a
+permanent key. A newly installed assistant on the same computer should
+first check for a working shared credential.
 
 **Older service on a remote assistant.** If the temporary review page opens
 only on the assistant's computer and the user cannot reach it:

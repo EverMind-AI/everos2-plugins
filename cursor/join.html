@@ -236,13 +236,21 @@ async function review() {
   const application=info.application;
   const applied=application && application!=="available";
   const signed=Boolean(current);
+  const base = new URL(info.server || location.href);
+  const path = info.server ? base.pathname : base.pathname.replace(/\/plugins\/join\/?$/, "");
+  const workspace = base.host + path.replace(/\/+$/, "");
+  const target = [(cn ? "工作区：" : "Workspace: ") + workspace];
+  if (info.project) target.push((cn ? "项目：" : "Project: ") + info.project);
+  else if (!info.legacy) target.push(cn ? "不含项目" : "No project");
+  if (current || info.display_name) target.push((cn ? "身份：" : "Account: ") + (current || info.display_name));
+  byId("target").textContent=target.join(" · ");
   if (info.requires_sign_in || (!info.legacy && !signed && savedAccount())) {
     result.textContent=cn ? "请用原设备为这个助手授权。不会创建新账号。" :
       "Use your original device to authorize this assistant. No new account was created.";
     return;
   }
   byId("heading").textContent=applied ? (cn ? "在 "+assistant+" 中使用 EverOS" : "Use EverOS in "+assistant) :
-    info.project ? (cn ? "加入 "+info.project : "Join "+info.project) : (cn ? "加入 EverOS" : "Join EverOS");
+    info.project ? (cn ? "确认加入项目" : "Join project") : (cn ? "加入 EverOS" : "Join EverOS");
   if (cn) {
     byId("nameLabel").textContent="你的显示名";
     byId("checkNote").textContent="请核对自己助手里的字符，别使用别人发来的验证码。";
@@ -250,7 +258,6 @@ async function review() {
     byId("option").querySelector("strong").textContent="同时开启项目外的个人记忆";
     byId("option").querySelector("small").textContent="在未匹配项目的对话中自动记录和召回。";
   }
-  byId("target").textContent=[info.server || location.origin, current || info.display_name, applied && info.project].filter(Boolean).join(" · ");
   byId("allow").textContent=cn ? "字符与 "+assistant+" 一致，允许它以我的身份读写。" :
     "The code matches "+assistant+". Allow it to read and write as me.";
   byId("nameLabel").hidden=nameField.hidden=!info.needs_name;

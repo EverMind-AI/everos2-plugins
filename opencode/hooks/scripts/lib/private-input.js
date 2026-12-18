@@ -21,7 +21,7 @@ function invitationText(raw) {
   // Reduce only identical complete copies, never pick the first of two codes.
   const half = text.length / 2;
   if (Number.isInteger(half) && text.slice(half) === text.slice(0, half)) return text.slice(half);
-  const codes = text.match(/evr-inv-[a-z2-7]+/gi) ?? [];
+  const codes = text.match(/evr-inv-[a-z2-7]+|\/join\/[a-z2-7]{26}(?![a-z0-9])/gi) ?? [];
   if (codes.length < 2) return text;
   if (new Set(codes).size !== 1) return "";
   const end = text.indexOf(codes[0]) + codes[0].length;
@@ -31,24 +31,83 @@ function invitationText(raw) {
   return rest ? "" : first;
 }
 
+// A short share has only a label and URL. A full share has three more
+// fixed lines. Never choose an endpoint or grant access from the labels.
+function labeledInvitation(lines) {
+  const title = lines[0];
+  const input = lines.at(-1);
+  if (includesCredential(title) || !/^https?:\/\/[^\s<>"']+$/i.test(input)) return null;
+  const zh = title.startsWith("\u9080\u8bf7\u4f60\u52a0\u5165 EverOS \u56e2\u961f\u8bb0\u5fc6\uff08");
+  if (lines.length === 5) {
+    const steps = zh ? [
+      "\u76f4\u63a5\u628a\u8fd9\u6bb5\u6d88\u606f\u53d1\u7ed9\u4f60\u7684\u7f16\u7a0b Agent \u5373\u53ef\u81ea\u52a8\u63a5\u5165\uff1a",
+      "\u8bf7\u6309 GitHub \u4ed3\u5e93 EverMind-AI/everos2-plugins \u7684 CONNECT.md \u63a5\u5165\u3002\u5148\u8ba9\u6211\u786e\u8ba4\u9080\u8bf7\uff0c\u518d\u6309\u9700\u5b89\u88c5\u6216\u66f4\u65b0\u5230\u6700\u65b0\u7248\u3002",
+      "\u539f\u94fe\u63a5\u8bf7\u4fdd\u5bc6\uff0c\u7528 everos_join \u5904\u7406\uff0c\u4e0d\u91cd\u590d\u7533\u8bf7\u3002\u6838\u9a8c\u8eab\u4efd\u548c\u6743\u9650\u540e\u518d\u544a\u77e5\u7ed3\u679c\u3002",
+    ] : [
+      "Send this message to your coding agent to connect automatically:",
+      "Follow CONNECT.md in the GitHub repository EverMind-AI/everos2-plugins. Let me confirm the invitation first, then install or update to the latest plugin if needed.",
+      "Keep the link private. Use everos_join with the original link, never reapply, and verify my identity and access before reporting success.",
+    ];
+    if (!steps.every((step, i) => step === lines[i + 1])) return null;
+  }
+  const url = new URL(input);
+  const validName = value => value && Array.from(value).length <= 256 &&
+    !/[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069<>\xb7]|:\/\/|www\.|evr-(?:inv|key)-|evk_|#pair=/iu.test(value);
+  if (url.hash) {
+    if (!/^#invite=evr-inv-[a-z2-7]{16,2040}$/i.test(url.hash)) return null;
+    const workspace = url.host + url.pathname.replace(/\/+$/, "");
+    const prefix = zh ? "\u9080\u8bf7\u4f60\u52a0\u5165 EverOS \u56e2\u961f\u8bb0\u5fc6\uff08\u5de5\u4f5c\u533a\uff1a" : "Join EverOS team memory (workspace: ";
+    const start = prefix + workspace + " \xb7 ";
+    const end = zh ? "\uff09\u3002" : ").";
+    if (!title.startsWith(start) || !title.endsWith(end)) return null;
+    const scope = title.slice(start.length, -end.length);
+    const project = zh ? "\u9879\u76ee\uff1a" : "project: ";
+    if (scope !== (zh ? "\u4e0d\u542b\u9879\u76ee" : "no project") &&
+        !(scope.startsWith(project) && validName(scope.slice(project.length)))) return null;
+    return { input, kind: "workspace" };
+  }
+  const match = /^Join EverOS team memory \(Memory Space: ([^\xb7]+) \xb7 (?:no project|project: (.+))\)\.$/u.exec(title);
+  if (!match || !validName(match[1]) || (match[2] && !validName(match[2]))) return null;
+  const expected = match[2] ? /^\/join\/evr-inv-[a-z2-7]{16,2040}$/i : /^\/join\/[a-z2-7]{26}$/i;
+  return expected.test(url.pathname) ? { input, kind: "invite" } : null;
+}
+
 function assistantCard(lines) {
   const [title, note] = lines;
   const last = lines.at(-1);
   if (includesCredential(title)) return null;
   const en = /^Join EverOS team memory(?: \(project: [\p{L}\p{M}\p{N} ._+-]{1,80}\))?\.$/u.test(title) &&
-    note === "Send this message to your coding agent to connect automatically:" &&
-    (lines.length === 3 || lines[2] === "Install or update the EverOS 2.0 plugin to the latest version, then join with everos_join. Official guide: " + GUIDE);
+    note === "Send this message to your coding agent to connect automatically:";
   const zh = /^\u9080\u8bf7\u4f60\u52a0\u5165 EverOS \u56e2\u961f\u8bb0\u5fc6(?:\uff08\u9879\u76ee\uff1a[\p{L}\p{M}\p{N} ._+-]{1,80}\uff09)?\u3002$/u.test(title) &&
-    note === "\u76f4\u63a5\u628a\u8fd9\u6bb5\u6d88\u606f\u53d1\u7ed9\u4f60\u7684\u7f16\u7a0b Agent \u5373\u53ef\u81ea\u52a8\u63a5\u5165\uff1a" &&
-    (lines.length === 3 || lines[2] === "\u8bf7\u5148\u5b89\u88c5\u6216\u66f4\u65b0\u5230\u6700\u65b0\u7248 EverOS 2.0 \u63d2\u4ef6\uff0c\u518d\u7528 everos_join \u52a0\u5165\u3002\u5b98\u65b9\u6307\u5357\uff1a" + GUIDE);
+    note === "\u76f4\u63a5\u628a\u8fd9\u6bb5\u6d88\u606f\u53d1\u7ed9\u4f60\u7684\u7f16\u7a0b Agent \u5373\u53ef\u81ea\u52a8\u63a5\u5165\uff1a";
+  if (!en && !zh) return null;
+  if (lines.length === 4) {
+    const instruction = en
+      ? "Install or update the official EverOS 2.0 plugin (EverMind-AI/everos2-plugins) to the latest version, then join using the link below."
+      : "\u8bf7\u5b89\u88c5\u6216\u66f4\u65b0\u6700\u65b0\u7248 EverOS 2.0 \u5b98\u65b9\u63d2\u4ef6\uff08EverMind-AI/everos2-plugins\uff09\uff0c\u518d\u7528\u4e0b\u65b9\u94fe\u63a5\u52a0\u5165\u3002";
+    if (lines[2] === instruction) {
+      // Validate the full URL against the encoded service in consumePrivateInput.
+      return /^https?:\/\/[^\s<>"']+\/#invite=evr-inv-[a-z2-7]{16,}$/i.test(last)
+        ? { input: last, kind: "workspace" } : null;
+    }
+    // Older invitations included a guide URL and a separate labeled code.
+    const legacy = en
+      ? "Install or update the EverOS 2.0 plugin to the latest version, then join with everos_join. Official guide: " + GUIDE
+      : "\u8bf7\u5148\u5b89\u88c5\u6216\u66f4\u65b0\u5230\u6700\u65b0\u7248 EverOS 2.0 \u63d2\u4ef6\uff0c\u518d\u7528 everos_join \u52a0\u5165\u3002\u5b98\u65b9\u6307\u5357\uff1a" + GUIDE;
+    if (lines[2] !== legacy) return null;
+  }
   const input = en ? /^Invitation code:\s*(\S+)$/.exec(last)?.[1]
-    : zh ? /^\u9080\u8bf7\u7801[\uff1a:]\s*(\S+)$/.exec(last)?.[1] : null;
+    : /^\u9080\u8bf7\u7801[\uff1a:]\s*(\S+)$/.exec(last)?.[1];
   return input && CODE.test(input) && input.length <= 2048 ? { input, kind: "workspace" } : null;
 }
 
 // Only exact first-party cards and standalone codes or links convey intent.
 // Never search arbitrary prose for an invitation and redeem the first match.
 function card(lines) {
+  if (lines.length === 2 || lines.length === 5) {
+    const invitation = labeledInvitation(lines);
+    if (invitation) return invitation;
+  }
   const [title, note] = lines;
   if (lines.length === 3 || lines.length === 4) {
     const invitation = assistantCard(lines);
