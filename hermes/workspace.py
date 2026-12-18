@@ -441,7 +441,7 @@ class Workspace:
         if plan:
             return plan
         if change.get("mode") != row["mode"]:
-            row = owned(ask("PATCH", route, change))
+            row = owned(ask("POST", route, change))
         if action in ("select", "pause"):
             return {**target, "connector": _summary(row)}
         if row["mode"] != change["mode"] or _summary(row)["scope"] != current["scope"]:

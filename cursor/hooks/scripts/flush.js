@@ -4,6 +4,7 @@ import { isConnected } from "./lib/config.js";
 import { endActivity, reportActivity } from "./lib/activity.js";
 import { createClient, deadline } from "./lib/everos.js";
 import {
+  isDiskTurnAuthorized,
   observeHostCompaction,
   prepareCaptureGuard,
   selectTurnCompactions,
@@ -12,7 +13,7 @@ import { stableMessageId } from "./lib/generic-turn.js";
 import { writeCapturedTurn } from "./lib/generic-capture.js";
 import { seal } from "./lib/session.js";
 import { connectionKey, pruneState, readStateDetail, updateState } from "./lib/state.js";
-import { readLatestTurn, scanCompactions, turnToTaggedMessages } from "./lib/transcript.js";
+import { scanCompactions, turnToTaggedMessages } from "./lib/transcript.js";
 import { ACTIVITY_DEADLINE_MS, AGENT_NAME, CAPTURE_DEADLINE_MS, FLUSH_DISPATCH_MS } from "./lib/constants.js";
 
 runHook("sessionEnd", async (input, { config, debug }) => {
@@ -34,30 +35,41 @@ runHook("sessionEnd", async (input, { config, debug }) => {
       try {
         const scan = await scanCompactions(transcriptPath);
         const diskTurnId = scan?.turnOrder?.at(-1) ?? null;
+        const authTurnId = input.generation_id ?? state.prompts?._lastGenerationId ?? diskTurnId;
         const guard = prepareCaptureGuard(config.dataDir, sessionId, config, {
-          turnId: input.generation_id ?? state.prompts?._lastGenerationId ?? diskTurnId,
+          turnId: authTurnId,
           scan,
           transcriptPath,
         });
         if (guard.ok) {
+          const promptMatches =
+            !input.generation_id || input.generation_id === state.prompts?._lastGenerationId;
+          const expectedPrompt = promptMatches ? state.prompts?._lastPrompt : "";
           let tagged = [];
+          let usedDiskTurn = false;
           if (scan && diskTurnId) {
-            const sel = selectTurnCompactions(scan, diskTurnId, guard.state, transcriptPath);
-            tagged = turnToTaggedMessages(scan, diskTurnId, {
-              userId: config.subject ?? "user",
-              agentId: AGENT_NAME,
-              allowedCompactions: sel.allowedIds,
-              emptyCompactionSummary: sel.emptySummary,
-            });
-          }
-          const turnKey = input.generation_id ?? state.prompts?._lastGenerationId ?? "end";
-          const messages = tagged.length
-            ? tagged.map((t) => t.message)
-            : await readLatestTurn(
+            const diskGuard = isDiskTurnAuthorized(config.dataDir, sessionId, config, {
+              guard,
+              scan,
               transcriptPath,
-              null,
-              { userId: config.subject ?? "user", agentId: AGENT_NAME, turnKey: `${sessionId}:${turnKey}` },
-            );
+              diskTurnId,
+              authTurnId,
+              expectedPrompt,
+            });
+            if (diskGuard.ok) {
+              usedDiskTurn = true;
+              const sel = selectTurnCompactions(scan, diskTurnId, guard.state, transcriptPath);
+              tagged = turnToTaggedMessages(scan, diskTurnId, {
+                userId: config.subject ?? "user",
+                agentId: AGENT_NAME,
+                allowedCompactions: sel.allowedIds,
+                emptyCompactionSummary: sel.emptySummary,
+              });
+            } else {
+              debug(`${event}: skipped unauthorized disk turn ${diskTurnId} (${diskGuard.reason})`);
+            }
+          }
+          const messages = usedDiskTurn ? tagged.map((t) => t.message) : [];
           if (messages.length) {
             const committed = await writeCapturedTurn(client, {
               guard, scan, transcriptPath, turnId: diskTurnId, tagged,

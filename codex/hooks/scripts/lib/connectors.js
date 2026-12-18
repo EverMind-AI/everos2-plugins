@@ -91,7 +91,7 @@ export async function connector({ args, projects, request, review, requireProjec
     return { ...target, more: more || nodes.length > 40, nodes: nodes.slice(0, 40).map(
       ({ id, name, selectable, expandable }) => ({ id, name, selectable, expandable })) };
   }
-  const patch = async body => owned(await request("PATCH", route, body));
+  const patch = async body => owned(await request("POST", route, body));
   const plan = { ...target, connector_id, name: row.name, source: row.source, mode: row.mode, scope: current.scope };
   if (action === "pause") {
     const preview = review(plan, row.config);

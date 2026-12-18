@@ -318,16 +318,23 @@ export async function writeTurn(
     sessionOpened = false,
     config = null,
     scheduleIdleTimer = false,
+    skipIfRotated = false,
   },
 ) {
   if (!authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
     debug?.("writeTurn aborted: upload/privacy generation changed before openSession");
     return 0;
   }
+  const engineIdBefore = engineSessionIdFor(dataDir, hostSessionId);
   if (!sessionOpened) {
     await ensureSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug });
   }
-  const rotated = engineSessionIdFor(dataDir, hostSessionId) !== sessionIdFor(hostSessionId);
+  const engineIdAfter = engineSessionIdFor(dataDir, hostSessionId);
+  if (skipIfRotated && engineIdAfter !== engineIdBefore) {
+    debug?.("writeTurn skipped: already-committed turn will not be re-uploaded into 410-rotated session");
+    return 0;
+  }
+  const rotated = engineIdAfter !== sessionIdFor(hostSessionId);
   const effectiveMessages = rotated
     ? messages.map((m) => {
       if (m?.role !== "compaction") return m;
@@ -438,7 +445,7 @@ export async function seal(client, { hostSessionId, dataDir, signal, debug }) {
 }
 
 /** Only an explicit 404 or a confirmed personal session permits a personal lock. */
-export async function lockPersonal(client, hostSessionId, config, signal, expectedGen) {
+export async function lockPersonal(client, hostSessionId, config, signal, expectedGen, floor = null) {
   const key = connectionKey(config);
   const binding = () => applyConnectionScope(readState(config.dataDir, hostSessionId), key).state;
   const engineId = (state) => state.engineSessionId ?? sessionIdFor(hostSessionId);
@@ -471,13 +478,16 @@ export async function lockPersonal(client, hostSessionId, config, signal, expect
   }
   const saved = mutateState(config.dataDir, hostSessionId, (state) => {
     if (expectedGen !== undefined && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const nextGen = (state.privacyGen ?? 0) + 1;
     const next = {
       ...applyConnectionScope(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
+      privacyGen: nextGen,
       destination: "personal",
       project: null,
       personalConfirmed: session?.project_id === null,
     };
+    if (floor) next.privacyFloor = { ...floor, privacyGen: nextGen };
+    else delete next.privacyFloor;
     delete next.boundProject;
     delete next.live;
     delete next.liveShown;

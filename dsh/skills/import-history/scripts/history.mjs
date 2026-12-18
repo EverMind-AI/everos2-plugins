@@ -574,6 +574,7 @@ var LOCAL_FRONTIER_KEYS = [
   "lastCommittedEntryIndex",
   "committedTranscriptPath",
   "committedFileId",
+  "committedEngineSessionId",
   "committedMessageIds",
   "transcriptCursor"
 ];
@@ -717,6 +718,7 @@ function parseConnectionFields(raw) {
     ...Number.isInteger(raw?.lastCommittedEntryIndex) && raw.lastCommittedEntryIndex >= 0 ? { lastCommittedEntryIndex: raw.lastCommittedEntryIndex } : {},
     ...typeof raw?.committedTranscriptPath === "string" && raw.committedTranscriptPath ? { committedTranscriptPath: raw.committedTranscriptPath } : {},
     ...typeof raw?.committedFileId === "string" && raw.committedFileId ? { committedFileId: raw.committedFileId } : {},
+    ...typeof raw?.committedEngineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.committedEngineSessionId) ? { committedEngineSessionId: raw.committedEngineSessionId } : {},
     ...committedMessageIds.length > 0 ? { committedMessageIds } : {},
     ...raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {},
     ...transcriptCursor ? { transcriptCursor } : {},
@@ -2026,6 +2028,7 @@ var LOCAL_FRONTIER_KEYS2 = [
   "lastCommittedEntryIndex",
   "committedTranscriptPath",
   "committedFileId",
+  "committedEngineSessionId",
   "committedMessageIds",
   "transcriptCursor"
 ];
@@ -2169,6 +2172,7 @@ function parseConnectionFields2(raw) {
     ...Number.isInteger(raw?.lastCommittedEntryIndex) && raw.lastCommittedEntryIndex >= 0 ? { lastCommittedEntryIndex: raw.lastCommittedEntryIndex } : {},
     ...typeof raw?.committedTranscriptPath === "string" && raw.committedTranscriptPath ? { committedTranscriptPath: raw.committedTranscriptPath } : {},
     ...typeof raw?.committedFileId === "string" && raw.committedFileId ? { committedFileId: raw.committedFileId } : {},
+    ...typeof raw?.committedEngineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.committedEngineSessionId) ? { committedEngineSessionId: raw.committedEngineSessionId } : {},
     ...committedMessageIds.length > 0 ? { committedMessageIds } : {},
     ...raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {},
     ...transcriptCursor ? { transcriptCursor } : {},
@@ -3813,6 +3817,7 @@ var LOCAL_FRONTIER_KEYS3 = [
   "lastCommittedEntryIndex",
   "committedTranscriptPath",
   "committedFileId",
+  "committedEngineSessionId",
   "committedMessageIds",
   "transcriptCursor"
 ];
@@ -3956,6 +3961,7 @@ function parseConnectionFields3(raw) {
     ...Number.isInteger(raw?.lastCommittedEntryIndex) && raw.lastCommittedEntryIndex >= 0 ? { lastCommittedEntryIndex: raw.lastCommittedEntryIndex } : {},
     ...typeof raw?.committedTranscriptPath === "string" && raw.committedTranscriptPath ? { committedTranscriptPath: raw.committedTranscriptPath } : {},
     ...typeof raw?.committedFileId === "string" && raw.committedFileId ? { committedFileId: raw.committedFileId } : {},
+    ...typeof raw?.committedEngineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.committedEngineSessionId) ? { committedEngineSessionId: raw.committedEngineSessionId } : {},
     ...committedMessageIds.length > 0 ? { committedMessageIds } : {},
     ...raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {},
     ...transcriptCursor ? { transcriptCursor } : {},
@@ -4944,12 +4950,10 @@ async function readAllMessages3(transcriptPath, { userId = "user", agentId = "an
 }
 async function readLatestTurn(transcriptPath, fallback, { userId = "user", agentId = "antigravity", turnKey = "agy" } = {}) {
   const scan = await scanCompactions3(transcriptPath);
-  if (scan.lastUserWasCommand || isCleanupTurn(scan, scan.turnOrder?.at(-1))) return [];
-  const fromDisk = scanToTaggedMessages4(scan, { userId, agentId, includeCompactions: "none" }).map((r) => r.message);
-  if (fromDisk.length) {
-    let start2 = fromDisk.length - 1;
-    while (start2 > 0 && fromDisk[start2].role !== "user") start2--;
-    return fromDisk.slice(start2);
+  const lastTurnId2 = scan.turnOrder?.at(-1) ?? null;
+  if (scan.lastUserWasCommand || isCleanupTurn(scan, lastTurnId2)) return [];
+  if (lastTurnId2) {
+    return turnToTaggedMessages4(scan, lastTurnId2, { userId, agentId, allowedCompactions: /* @__PURE__ */ new Set() }).map((r) => r.message);
   }
   if (parseCommand3(stripInjectedEverosContext(fallback?.prompt))) return [];
   const synthetic = [];
@@ -5089,6 +5093,7 @@ var LOCAL_FRONTIER_KEYS4 = [
   "lastCommittedEntryIndex",
   "committedTranscriptPath",
   "committedFileId",
+  "committedEngineSessionId",
   "committedMessageIds",
   "transcriptCursor"
 ];
@@ -5232,6 +5237,7 @@ function parseConnectionFields4(raw) {
     ...Number.isInteger(raw?.lastCommittedEntryIndex) && raw.lastCommittedEntryIndex >= 0 ? { lastCommittedEntryIndex: raw.lastCommittedEntryIndex } : {},
     ...typeof raw?.committedTranscriptPath === "string" && raw.committedTranscriptPath ? { committedTranscriptPath: raw.committedTranscriptPath } : {},
     ...typeof raw?.committedFileId === "string" && raw.committedFileId ? { committedFileId: raw.committedFileId } : {},
+    ...typeof raw?.committedEngineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.committedEngineSessionId) ? { committedEngineSessionId: raw.committedEngineSessionId } : {},
     ...committedMessageIds.length > 0 ? { committedMessageIds } : {},
     ...raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {},
     ...transcriptCursor ? { transcriptCursor } : {},
@@ -6558,6 +6564,7 @@ var LOCAL_FRONTIER_KEYS5 = [
   "lastCommittedEntryIndex",
   "committedTranscriptPath",
   "committedFileId",
+  "committedEngineSessionId",
   "committedMessageIds",
   "transcriptCursor"
 ];
@@ -6701,6 +6708,7 @@ function parseConnectionFields5(raw) {
     ...Number.isInteger(raw?.lastCommittedEntryIndex) && raw.lastCommittedEntryIndex >= 0 ? { lastCommittedEntryIndex: raw.lastCommittedEntryIndex } : {},
     ...typeof raw?.committedTranscriptPath === "string" && raw.committedTranscriptPath ? { committedTranscriptPath: raw.committedTranscriptPath } : {},
     ...typeof raw?.committedFileId === "string" && raw.committedFileId ? { committedFileId: raw.committedFileId } : {},
+    ...typeof raw?.committedEngineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.committedEngineSessionId) ? { committedEngineSessionId: raw.committedEngineSessionId } : {},
     ...committedMessageIds.length > 0 ? { committedMessageIds } : {},
     ...raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {},
     ...transcriptCursor ? { transcriptCursor } : {},
@@ -7984,6 +7992,7 @@ var LOCAL_FRONTIER_KEYS6 = [
   "lastCommittedEntryIndex",
   "committedTranscriptPath",
   "committedFileId",
+  "committedEngineSessionId",
   "committedMessageIds",
   "transcriptCursor"
 ];
@@ -8127,6 +8136,7 @@ function parseConnectionFields6(raw) {
     ...Number.isInteger(raw?.lastCommittedEntryIndex) && raw.lastCommittedEntryIndex >= 0 ? { lastCommittedEntryIndex: raw.lastCommittedEntryIndex } : {},
     ...typeof raw?.committedTranscriptPath === "string" && raw.committedTranscriptPath ? { committedTranscriptPath: raw.committedTranscriptPath } : {},
     ...typeof raw?.committedFileId === "string" && raw.committedFileId ? { committedFileId: raw.committedFileId } : {},
+    ...typeof raw?.committedEngineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.committedEngineSessionId) ? { committedEngineSessionId: raw.committedEngineSessionId } : {},
     ...committedMessageIds.length > 0 ? { committedMessageIds } : {},
     ...raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {},
     ...transcriptCursor ? { transcriptCursor } : {},
@@ -9761,6 +9771,7 @@ var LOCAL_FRONTIER_KEYS7 = [
   "lastCommittedEntryIndex",
   "committedTranscriptPath",
   "committedFileId",
+  "committedEngineSessionId",
   "committedMessageIds",
   "transcriptCursor"
 ];
@@ -9904,6 +9915,7 @@ function parseConnectionFields7(raw) {
     ...Number.isInteger(raw?.lastCommittedEntryIndex) && raw.lastCommittedEntryIndex >= 0 ? { lastCommittedEntryIndex: raw.lastCommittedEntryIndex } : {},
     ...typeof raw?.committedTranscriptPath === "string" && raw.committedTranscriptPath ? { committedTranscriptPath: raw.committedTranscriptPath } : {},
     ...typeof raw?.committedFileId === "string" && raw.committedFileId ? { committedFileId: raw.committedFileId } : {},
+    ...typeof raw?.committedEngineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.committedEngineSessionId) ? { committedEngineSessionId: raw.committedEngineSessionId } : {},
     ...committedMessageIds.length > 0 ? { committedMessageIds } : {},
     ...raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {},
     ...transcriptCursor ? { transcriptCursor } : {},
@@ -10771,12 +10783,10 @@ async function readAllMessages7(transcriptPath, { userId = "user", agentId = "cu
 }
 async function readLatestTurn2(transcriptPath, fallback, { userId = "user", agentId = "cursor", turnKey = "cursor" } = {}) {
   const scan = await scanCompactions7(transcriptPath);
-  if (scan.lastUserWasCommand || isCleanupTurn2(scan, scan.turnOrder?.at(-1))) return [];
-  const fromDisk = scanToTaggedMessages12(scan, { userId, agentId, includeCompactions: "none" }).map((r) => r.message);
-  if (fromDisk.length) {
-    let start2 = fromDisk.length - 1;
-    while (start2 > 0 && fromDisk[start2].role !== "user") start2--;
-    return fromDisk.slice(start2);
+  const lastTurnId2 = scan.turnOrder?.at(-1) ?? null;
+  if (scan.lastUserWasCommand || isCleanupTurn2(scan, lastTurnId2)) return [];
+  if (lastTurnId2) {
+    return turnToTaggedMessages12(scan, lastTurnId2, { userId, agentId, allowedCompactions: /* @__PURE__ */ new Set() }).map((r) => r.message);
   }
   if (parseCommand7(stripInjectedEverosContext5(fallback?.prompt))) return [];
   const synthetic = [];
@@ -10941,7 +10951,8 @@ function advanceCommittedBatch(current, batch, {
   compactions,
   resetEngine = false,
   sync = false,
-  completedTurn
+  completedTurn,
+  engineSessionId = null
 }) {
   const { endIndex, compactionIds, messageIds } = batch;
   const recorded = recordCommittedCompactions6(current, compactionIds, { reset: resetEngine });
@@ -10951,6 +10962,7 @@ function advanceCommittedBatch(current, batch, {
   const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
   if (resetEngine || !sameFile) {
     delete next.lastCommittedTurnId;
+    delete next.committedEngineSessionId;
     delete next.committedMessageIds;
   }
   if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
@@ -10962,7 +10974,10 @@ function advanceCommittedBatch(current, batch, {
     const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
     next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS);
   }
-  if (!late) markComplete(next, scan, completedTurn);
+  if (!late) {
+    markComplete(next, scan, completedTurn);
+    if (engineSessionId) next.committedEngineSessionId = engineSessionId;
+  }
   if (next.pendingCompactions?.length) {
     const known = new Set(next.engineCompactions ?? []);
     const remaining = next.pendingCompactions.filter(
@@ -11005,7 +11020,8 @@ function createBatchCommitter({
         compactions,
         sync,
         completedTurn,
-        resetEngine: freshEngine && start2 === 0
+        resetEngine: freshEngine && start2 === 0,
+        engineSessionId: cur.engineSessionId ?? sessionIdFor(sessionId)
       });
       if (capturedTurn && completedTurn) allowContext(next, capturedTurn, transcriptPath);
       return next;
@@ -11189,7 +11205,7 @@ function createClient(config) {
       return call("GET", "/imports", void 0, signal);
     },
     updateImport(id, body, signal) {
-      return call("PATCH", `/imports/${encodeURIComponent(id)}`, body, signal);
+      return call("POST", `/imports/${encodeURIComponent(id)}`, body, signal);
     },
     /** What this session works on now; answers who else changes the same files and the tasks it looks like. */
     reportActivity(projectId, body, signal) {
@@ -11551,7 +11567,7 @@ async function seal(client, { hostSessionId, dataDir, signal, debug }) {
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
   return true;
 }
-async function lockPersonal(client, hostSessionId, config, signal, expectedGen) {
+async function lockPersonal(client, hostSessionId, config, signal, expectedGen, floor = null) {
   const key = connectionKey(config);
   const binding = () => applyConnectionScope(readState(config.dataDir, hostSessionId), key).state;
   const engineId = (state) => state.engineSessionId ?? sessionIdFor(hostSessionId);
@@ -11579,13 +11595,16 @@ async function lockPersonal(client, hostSessionId, config, signal, expectedGen) 
   }
   const saved = mutateState(config.dataDir, hostSessionId, (state) => {
     if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const nextGen = (state.privacyGen ?? 0) + 1;
     const next = {
       ...applyConnectionScope(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
+      privacyGen: nextGen,
       destination: "personal",
       project: null,
       personalConfirmed: session?.project_id === null
     };
+    if (floor) next.privacyFloor = { ...floor, privacyGen: nextGen };
+    else delete next.privacyFloor;
     delete next.boundProject;
     delete next.live;
     delete next.liveShown;
@@ -11984,7 +12003,8 @@ function advanceCommittedBatch2(current, batch, {
   compactions,
   resetEngine = false,
   sync = false,
-  completedTurn
+  completedTurn,
+  engineSessionId = null
 }) {
   const { endIndex, compactionIds, messageIds } = batch;
   const recorded = recordCommittedCompactions7(current, compactionIds, { reset: resetEngine });
@@ -11994,6 +12014,7 @@ function advanceCommittedBatch2(current, batch, {
   const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
   if (resetEngine || !sameFile) {
     delete next.lastCommittedTurnId;
+    delete next.committedEngineSessionId;
     delete next.committedMessageIds;
   }
   if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
@@ -12005,7 +12026,10 @@ function advanceCommittedBatch2(current, batch, {
     const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
     next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS2);
   }
-  if (!late) markComplete2(next, scan, completedTurn);
+  if (!late) {
+    markComplete2(next, scan, completedTurn);
+    if (engineSessionId) next.committedEngineSessionId = engineSessionId;
+  }
   if (next.pendingCompactions?.length) {
     const known = new Set(next.engineCompactions ?? []);
     const remaining = next.pendingCompactions.filter(
@@ -12048,7 +12072,8 @@ function createBatchCommitter2({
         compactions,
         sync,
         completedTurn,
-        resetEngine: freshEngine && start2 === 0
+        resetEngine: freshEngine && start2 === 0,
+        engineSessionId: cur.engineSessionId ?? sessionIdFor2(sessionId)
       });
       if (capturedTurn && completedTurn) allowContext2(next, capturedTurn, transcriptPath);
       return next;
@@ -12426,7 +12451,7 @@ async function seal2(client, { hostSessionId, dataDir, signal, debug }) {
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
   return true;
 }
-async function lockPersonal2(client, hostSessionId, config, signal, expectedGen) {
+async function lockPersonal2(client, hostSessionId, config, signal, expectedGen, floor = null) {
   const key = connectionKey2(config);
   const binding = () => applyConnectionScope2(readState2(config.dataDir, hostSessionId), key).state;
   const engineId = (state) => state.engineSessionId ?? sessionIdFor2(hostSessionId);
@@ -12454,13 +12479,16 @@ async function lockPersonal2(client, hostSessionId, config, signal, expectedGen)
   }
   const saved = mutateState2(config.dataDir, hostSessionId, (state) => {
     if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const nextGen = (state.privacyGen ?? 0) + 1;
     const next = {
       ...applyConnectionScope2(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
+      privacyGen: nextGen,
       destination: "personal",
       project: null,
       personalConfirmed: session?.project_id === null
     };
+    if (floor) next.privacyFloor = { ...floor, privacyGen: nextGen };
+    else delete next.privacyFloor;
     delete next.boundProject;
     delete next.live;
     delete next.liveShown;
@@ -12729,7 +12757,8 @@ function advanceCommittedBatch3(current, batch, {
   compactions,
   resetEngine = false,
   sync = false,
-  completedTurn
+  completedTurn,
+  engineSessionId = null
 }) {
   const { endIndex, compactionIds, messageIds } = batch;
   const recorded = recordCommittedCompactions(current, compactionIds, { reset: resetEngine });
@@ -12739,6 +12768,7 @@ function advanceCommittedBatch3(current, batch, {
   const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
   if (resetEngine || !sameFile) {
     delete next.lastCommittedTurnId;
+    delete next.committedEngineSessionId;
     delete next.committedMessageIds;
   }
   if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
@@ -12750,7 +12780,10 @@ function advanceCommittedBatch3(current, batch, {
     const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
     next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS3);
   }
-  if (!late) markComplete3(next, scan, completedTurn);
+  if (!late) {
+    markComplete3(next, scan, completedTurn);
+    if (engineSessionId) next.committedEngineSessionId = engineSessionId;
+  }
   if (next.pendingCompactions?.length) {
     const known = new Set(next.engineCompactions ?? []);
     const remaining = next.pendingCompactions.filter(
@@ -12793,7 +12826,8 @@ function createBatchCommitter3({
         compactions,
         sync,
         completedTurn,
-        resetEngine: freshEngine && start2 === 0
+        resetEngine: freshEngine && start2 === 0,
+        engineSessionId: cur.engineSessionId ?? sessionIdFor3(sessionId)
       });
       if (capturedTurn && completedTurn) allowContext3(next, capturedTurn, transcriptPath);
       return next;
@@ -13174,7 +13208,7 @@ async function seal3(client, { hostSessionId, dataDir, signal, debug }) {
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
   return true;
 }
-async function lockPersonal3(client, hostSessionId, config, signal, expectedGen) {
+async function lockPersonal3(client, hostSessionId, config, signal, expectedGen, floor = null) {
   const key = connectionKey3(config);
   const binding = () => applyConnectionScope3(readState3(config.dataDir, hostSessionId), key).state;
   const engineId = (state) => state.engineSessionId ?? sessionIdFor3(hostSessionId);
@@ -13202,13 +13236,16 @@ async function lockPersonal3(client, hostSessionId, config, signal, expectedGen)
   }
   const saved = mutateState3(config.dataDir, hostSessionId, (state) => {
     if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const nextGen = (state.privacyGen ?? 0) + 1;
     const next = {
       ...applyConnectionScope3(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
+      privacyGen: nextGen,
       destination: "personal",
       project: null,
       personalConfirmed: session?.project_id === null
     };
+    if (floor) next.privacyFloor = { ...floor, privacyGen: nextGen };
+    else delete next.privacyFloor;
     delete next.boundProject;
     delete next.live;
     delete next.liveShown;
@@ -13477,7 +13514,8 @@ function advanceCommittedBatch4(current, batch, {
   compactions,
   resetEngine = false,
   sync = false,
-  completedTurn
+  completedTurn,
+  engineSessionId = null
 }) {
   const { endIndex, compactionIds, messageIds } = batch;
   const recorded = recordCommittedCompactions2(current, compactionIds, { reset: resetEngine });
@@ -13487,6 +13525,7 @@ function advanceCommittedBatch4(current, batch, {
   const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
   if (resetEngine || !sameFile) {
     delete next.lastCommittedTurnId;
+    delete next.committedEngineSessionId;
     delete next.committedMessageIds;
   }
   if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
@@ -13498,7 +13537,10 @@ function advanceCommittedBatch4(current, batch, {
     const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
     next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS4);
   }
-  if (!late) markComplete4(next, scan, completedTurn);
+  if (!late) {
+    markComplete4(next, scan, completedTurn);
+    if (engineSessionId) next.committedEngineSessionId = engineSessionId;
+  }
   if (next.pendingCompactions?.length) {
     const known = new Set(next.engineCompactions ?? []);
     const remaining = next.pendingCompactions.filter(
@@ -13541,7 +13583,8 @@ function createBatchCommitter4({
         compactions,
         sync,
         completedTurn,
-        resetEngine: freshEngine && start2 === 0
+        resetEngine: freshEngine && start2 === 0,
+        engineSessionId: cur.engineSessionId ?? sessionIdFor4(sessionId)
       });
       if (capturedTurn && completedTurn) allowContext4(next, capturedTurn, transcriptPath);
       return next;
@@ -13922,7 +13965,7 @@ async function seal4(client, { hostSessionId, dataDir, signal, debug }) {
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
   return true;
 }
-async function lockPersonal4(client, hostSessionId, config, signal, expectedGen) {
+async function lockPersonal4(client, hostSessionId, config, signal, expectedGen, floor = null) {
   const key = connectionKey4(config);
   const binding = () => applyConnectionScope4(readState4(config.dataDir, hostSessionId), key).state;
   const engineId = (state) => state.engineSessionId ?? sessionIdFor4(hostSessionId);
@@ -13950,13 +13993,16 @@ async function lockPersonal4(client, hostSessionId, config, signal, expectedGen)
   }
   const saved = mutateState4(config.dataDir, hostSessionId, (state) => {
     if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const nextGen = (state.privacyGen ?? 0) + 1;
     const next = {
       ...applyConnectionScope4(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
+      privacyGen: nextGen,
       destination: "personal",
       project: null,
       personalConfirmed: session?.project_id === null
     };
+    if (floor) next.privacyFloor = { ...floor, privacyGen: nextGen };
+    else delete next.privacyFloor;
     delete next.boundProject;
     delete next.live;
     delete next.liveShown;
@@ -14225,7 +14271,8 @@ function advanceCommittedBatch5(current, batch, {
   compactions,
   resetEngine = false,
   sync = false,
-  completedTurn
+  completedTurn,
+  engineSessionId = null
 }) {
   const { endIndex, compactionIds, messageIds } = batch;
   const recorded = recordCommittedCompactions3(current, compactionIds, { reset: resetEngine });
@@ -14235,6 +14282,7 @@ function advanceCommittedBatch5(current, batch, {
   const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
   if (resetEngine || !sameFile) {
     delete next.lastCommittedTurnId;
+    delete next.committedEngineSessionId;
     delete next.committedMessageIds;
   }
   if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
@@ -14246,7 +14294,10 @@ function advanceCommittedBatch5(current, batch, {
     const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
     next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS5);
   }
-  if (!late) markComplete5(next, scan, completedTurn);
+  if (!late) {
+    markComplete5(next, scan, completedTurn);
+    if (engineSessionId) next.committedEngineSessionId = engineSessionId;
+  }
   if (next.pendingCompactions?.length) {
     const known = new Set(next.engineCompactions ?? []);
     const remaining = next.pendingCompactions.filter(
@@ -14289,7 +14340,8 @@ function createBatchCommitter5({
         compactions,
         sync,
         completedTurn,
-        resetEngine: freshEngine && start2 === 0
+        resetEngine: freshEngine && start2 === 0,
+        engineSessionId: cur.engineSessionId ?? sessionIdFor5(sessionId)
       });
       if (capturedTurn && completedTurn) allowContext5(next, capturedTurn, transcriptPath);
       return next;
@@ -14670,7 +14722,7 @@ async function seal5(client, { hostSessionId, dataDir, signal, debug }) {
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
   return true;
 }
-async function lockPersonal5(client, hostSessionId, config, signal, expectedGen) {
+async function lockPersonal5(client, hostSessionId, config, signal, expectedGen, floor = null) {
   const key = connectionKey5(config);
   const binding = () => applyConnectionScope5(readState5(config.dataDir, hostSessionId), key).state;
   const engineId = (state) => state.engineSessionId ?? sessionIdFor5(hostSessionId);
@@ -14698,13 +14750,16 @@ async function lockPersonal5(client, hostSessionId, config, signal, expectedGen)
   }
   const saved = mutateState5(config.dataDir, hostSessionId, (state) => {
     if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const nextGen = (state.privacyGen ?? 0) + 1;
     const next = {
       ...applyConnectionScope5(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
+      privacyGen: nextGen,
       destination: "personal",
       project: null,
       personalConfirmed: session?.project_id === null
     };
+    if (floor) next.privacyFloor = { ...floor, privacyGen: nextGen };
+    else delete next.privacyFloor;
     delete next.boundProject;
     delete next.live;
     delete next.liveShown;
@@ -14973,7 +15028,8 @@ function advanceCommittedBatch6(current, batch, {
   compactions,
   resetEngine = false,
   sync = false,
-  completedTurn
+  completedTurn,
+  engineSessionId = null
 }) {
   const { endIndex, compactionIds, messageIds } = batch;
   const recorded = recordCommittedCompactions4(current, compactionIds, { reset: resetEngine });
@@ -14983,6 +15039,7 @@ function advanceCommittedBatch6(current, batch, {
   const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
   if (resetEngine || !sameFile) {
     delete next.lastCommittedTurnId;
+    delete next.committedEngineSessionId;
     delete next.committedMessageIds;
   }
   if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
@@ -14994,7 +15051,10 @@ function advanceCommittedBatch6(current, batch, {
     const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
     next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS6);
   }
-  if (!late) markComplete6(next, scan, completedTurn);
+  if (!late) {
+    markComplete6(next, scan, completedTurn);
+    if (engineSessionId) next.committedEngineSessionId = engineSessionId;
+  }
   if (next.pendingCompactions?.length) {
     const known = new Set(next.engineCompactions ?? []);
     const remaining = next.pendingCompactions.filter(
@@ -15037,7 +15097,8 @@ function createBatchCommitter6({
         compactions,
         sync,
         completedTurn,
-        resetEngine: freshEngine && start2 === 0
+        resetEngine: freshEngine && start2 === 0,
+        engineSessionId: cur.engineSessionId ?? sessionIdFor6(sessionId)
       });
       if (capturedTurn && completedTurn) allowContext6(next, capturedTurn, transcriptPath);
       return next;
@@ -15418,7 +15479,7 @@ async function seal6(client, { hostSessionId, dataDir, signal, debug }) {
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
   return true;
 }
-async function lockPersonal6(client, hostSessionId, config, signal, expectedGen) {
+async function lockPersonal6(client, hostSessionId, config, signal, expectedGen, floor = null) {
   const key = connectionKey6(config);
   const binding = () => applyConnectionScope6(readState6(config.dataDir, hostSessionId), key).state;
   const engineId = (state) => state.engineSessionId ?? sessionIdFor6(hostSessionId);
@@ -15446,13 +15507,16 @@ async function lockPersonal6(client, hostSessionId, config, signal, expectedGen)
   }
   const saved = mutateState6(config.dataDir, hostSessionId, (state) => {
     if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const nextGen = (state.privacyGen ?? 0) + 1;
     const next = {
       ...applyConnectionScope6(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
+      privacyGen: nextGen,
       destination: "personal",
       project: null,
       personalConfirmed: session?.project_id === null
     };
+    if (floor) next.privacyFloor = { ...floor, privacyGen: nextGen };
+    else delete next.privacyFloor;
     delete next.boundProject;
     delete next.live;
     delete next.liveShown;
@@ -15721,7 +15785,8 @@ function advanceCommittedBatch7(current, batch, {
   compactions,
   resetEngine = false,
   sync = false,
-  completedTurn
+  completedTurn,
+  engineSessionId = null
 }) {
   const { endIndex, compactionIds, messageIds } = batch;
   const recorded = recordCommittedCompactions5(current, compactionIds, { reset: resetEngine });
@@ -15731,6 +15796,7 @@ function advanceCommittedBatch7(current, batch, {
   const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
   if (resetEngine || !sameFile) {
     delete next.lastCommittedTurnId;
+    delete next.committedEngineSessionId;
     delete next.committedMessageIds;
   }
   if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
@@ -15742,7 +15808,10 @@ function advanceCommittedBatch7(current, batch, {
     const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
     next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS7);
   }
-  if (!late) markComplete7(next, scan, completedTurn);
+  if (!late) {
+    markComplete7(next, scan, completedTurn);
+    if (engineSessionId) next.committedEngineSessionId = engineSessionId;
+  }
   if (next.pendingCompactions?.length) {
     const known = new Set(next.engineCompactions ?? []);
     const remaining = next.pendingCompactions.filter(
@@ -15785,7 +15854,8 @@ function createBatchCommitter7({
         compactions,
         sync,
         completedTurn,
-        resetEngine: freshEngine && start2 === 0
+        resetEngine: freshEngine && start2 === 0,
+        engineSessionId: cur.engineSessionId ?? sessionIdFor7(sessionId)
       });
       if (capturedTurn && completedTurn) allowContext7(next, capturedTurn, transcriptPath);
       return next;
@@ -16166,7 +16236,7 @@ async function seal7(client, { hostSessionId, dataDir, signal, debug }) {
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
   return true;
 }
-async function lockPersonal7(client, hostSessionId, config, signal, expectedGen) {
+async function lockPersonal7(client, hostSessionId, config, signal, expectedGen, floor = null) {
   const key = connectionKey7(config);
   const binding = () => applyConnectionScope7(readState7(config.dataDir, hostSessionId), key).state;
   const engineId = (state) => state.engineSessionId ?? sessionIdFor7(hostSessionId);
@@ -16194,13 +16264,16 @@ async function lockPersonal7(client, hostSessionId, config, signal, expectedGen)
   }
   const saved = mutateState7(config.dataDir, hostSessionId, (state) => {
     if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const nextGen = (state.privacyGen ?? 0) + 1;
     const next = {
       ...applyConnectionScope7(state, key).state,
-      privacyGen: (state.privacyGen ?? 0) + 1,
+      privacyGen: nextGen,
       destination: "personal",
       project: null,
       personalConfirmed: session?.project_id === null
     };
+    if (floor) next.privacyFloor = { ...floor, privacyGen: nextGen };
+    else delete next.privacyFloor;
     delete next.boundProject;
     delete next.live;
     delete next.liveShown;

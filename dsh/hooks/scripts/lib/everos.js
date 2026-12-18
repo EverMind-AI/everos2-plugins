@@ -106,7 +106,7 @@ export function createClient(config) {
     createImport(body, signal) { return call("POST", "/imports", body, signal); },
     getImport(id, signal) { return call("GET", `/imports/${encodeURIComponent(id)}`, undefined, signal); },
     listImports(signal) { return call("GET", "/imports", undefined, signal); },
-    updateImport(id, body, signal) { return call("PATCH", `/imports/${encodeURIComponent(id)}`, body, signal); },
+    updateImport(id, body, signal) { return call("POST", `/imports/${encodeURIComponent(id)}`, body, signal); },
     /** What this session works on now; answers who else changes the same files and the tasks it looks like. */
     reportActivity(projectId, body, signal) {
       return call("POST", `/collab/projects/${encodeURIComponent(projectId)}/activity`, body, signal);

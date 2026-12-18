@@ -1,7 +1,7 @@
 /** Committed progress is a physical transcript position, not a turn count. */
 import { applyCompactionReset, recordCommittedCompactions } from "./compaction.js";
 import { STATE_COMMAND_LOCK_TIMEOUT_MS, STATE_MAX_COMMITTED_IDS } from "./constants.js";
-import { mutateState } from "./state.js";
+import { mutateState, sessionIdFor } from "./state.js";
 
 function summarizeBatch(entries) {
   let endIndex = -1;
@@ -23,7 +23,7 @@ function markComplete(next, scan, turnId) {
 
 /** Compute the next state from a confirmed batch. Never mutate the caller's snapshot. */
 export function advanceCommittedBatch(current, batch, {
-  scan, transcriptPath, compactions, resetEngine = false, sync = false, completedTurn,
+  scan, transcriptPath, compactions, resetEngine = false, sync = false, completedTurn, engineSessionId = null,
 }) {
   const { endIndex, compactionIds, messageIds } = batch;
   const recorded = recordCommittedCompactions(current, compactionIds, { reset: resetEngine });
@@ -35,6 +35,7 @@ export function advanceCommittedBatch(current, batch, {
   const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
   if (resetEngine || !sameFile) {
     delete next.lastCommittedTurnId;
+    delete next.committedEngineSessionId;
     delete next.committedMessageIds;
   }
   if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
@@ -46,7 +47,10 @@ export function advanceCommittedBatch(current, batch, {
     const ids = new Set([...(next.committedMessageIds ?? []), ...messageIds]);
     next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS);
   }
-  if (!late) markComplete(next, scan, completedTurn);
+  if (!late) {
+    markComplete(next, scan, completedTurn);
+    if (engineSessionId) next.committedEngineSessionId = engineSessionId;
+  }
 
   if (next.pendingCompactions?.length) {
     // Sync replays a fixed plan. Automatic capture can also drop points the
@@ -86,6 +90,7 @@ export function createBatchCommitter({
       // A host fallback without a physical position must not invent a frontier.
       const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch(cur, batch, {
         scan, transcriptPath, compactions, sync, completedTurn, resetEngine: freshEngine && start === 0,
+        engineSessionId: cur.engineSessionId ?? sessionIdFor(sessionId),
       });
       if (capturedTurn && completedTurn) allowContext(next, capturedTurn, transcriptPath);
       return next;

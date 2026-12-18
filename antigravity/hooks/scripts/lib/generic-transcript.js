@@ -539,6 +539,75 @@ export function prepareCaptureGuard(dataDir, sessionId, config, { turnId = null,
   return { ok: true, state, connKey, privacyGen: captureGen };
 }
 
+function firstUserPromptForTurn(scan, turnId) {
+  if (!scan?.events || !turnId) return "";
+  for (const ev of scan.events) {
+    if (ev.kind !== "segment" || ev.turnId !== turnId) continue;
+    for (const entry of ev.entries ?? []) {
+      if (String(entry.role ?? "").toLowerCase() === "user") {
+        const text = stripInjectedEverosContext(extractText(entry.content)).trim();
+        if (text) return text;
+      }
+    }
+  }
+  return "";
+}
+
+/**
+ * Authorize a disk transcript turn when the host's recall/turnAuth identifier
+ * (`authTurnId`, e.g. Cursor `generation_id` or Antigravity `turnSig`) differs
+ * from the transcript's disk turn identifier (`diskTurnId`).
+ *
+ * Precedence:
+ * 1. Exact match or standard `prepareCaptureGuard` pass (covers `privacyGen=0`,
+ *    explicit `turnAuth[diskTurnId]`, and turns strictly past `privacyFloor`).
+ * 2. Hard deny if `diskTurnId` was explicitly denied or falls at/before an
+ *    active same-file `privacyFloor`.
+ * 3. When no same-file `privacyFloor` exists (e.g. `/personal`, `/confirm`, or
+ *    early `/off -> /on` ran before the transcript file existed), `guard.ok`
+ *    already proved `authTurnId` is authorized for this `privacyGen`: allow the
+ *    disk turn only when its user prompt matches `expectedPrompt`.
+ */
+export function isDiskTurnAuthorized(
+  dataDir,
+  sessionId,
+  config,
+  { guard, scan, transcriptPath, diskTurnId, authTurnId, expectedPrompt = "" },
+) {
+  if (!scan || !diskTurnId) return { ok: false, reason: "no_disk_turn" };
+  if (diskTurnId === authTurnId) return { ok: true };
+  const diskGuard = prepareCaptureGuard(dataDir, sessionId, config, {
+    turnId: diskTurnId,
+    scan,
+    transcriptPath,
+  });
+  if (diskGuard.ok) return { ok: true };
+  const state = guard.state;
+  if (state?.turnAuth?.[diskTurnId]?.denied === true) {
+    return { ok: false, reason: "disk_turn_denied" };
+  }
+  const floor = state?.privacyFloor;
+  const sameFileFloor = Boolean(
+    floor
+    && floor.privacyGen === guard.privacyGen
+    && transcriptPath
+    && floor.path === transcriptPath
+    && (
+      (floor.fileId && scan.fileId && floor.fileId === scan.fileId)
+      || (Number.isFinite(floor.ino) && Number.isFinite(scan.ino) && floor.ino === scan.ino)
+    )
+  );
+  if (sameFileFloor) {
+    return { ok: false, reason: "disk_turn_before_privacy_floor" };
+  }
+  const expected = stripInjectedEverosContext(String(expectedPrompt ?? "")).trim();
+  const actual = firstUserPromptForTurn(scan, diskTurnId);
+  if (expected && actual && expected === actual) {
+    return { ok: true };
+  }
+  return { ok: false, reason: diskGuard.reason };
+}
+
 /**
  * Select eligible compactions for a captured turn (respecting trusted frontier
  * and post-off summary redaction).

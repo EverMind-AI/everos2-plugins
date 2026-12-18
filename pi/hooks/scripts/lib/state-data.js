@@ -27,6 +27,7 @@ const LOCAL_FRONTIER_KEYS = [
   "lastCommittedEntryIndex",
   "committedTranscriptPath",
   "committedFileId",
+  "committedEngineSessionId",
   "committedMessageIds",
   "transcriptCursor",
 ];
@@ -245,6 +246,9 @@ function parseConnectionFields(raw) {
       : {}),
     ...(typeof raw?.committedFileId === "string" && raw.committedFileId
       ? { committedFileId: raw.committedFileId }
+      : {}),
+    ...(typeof raw?.committedEngineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.committedEngineSessionId)
+      ? { committedEngineSessionId: raw.committedEngineSessionId }
       : {}),
     ...(committedMessageIds.length > 0 ? { committedMessageIds } : {}),
     ...(raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {}),

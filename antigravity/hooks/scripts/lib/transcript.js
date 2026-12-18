@@ -280,12 +280,10 @@ export async function readAllMessages(transcriptPath, { userId = "user", agentId
 
 export async function readLatestTurn(transcriptPath, fallback, { userId = "user", agentId = "antigravity", turnKey = "agy" } = {}) {
   const scan = await scanCompactions(transcriptPath);
-  if (scan.lastUserWasCommand || isCleanupTurn(scan, scan.turnOrder?.at(-1))) return [];
-  const fromDisk = scanToTaggedMessages(scan, { userId, agentId, includeCompactions: "none" }).map((r) => r.message);
-  if (fromDisk.length) {
-    let start = fromDisk.length - 1;
-    while (start > 0 && fromDisk[start].role !== "user") start--;
-    return fromDisk.slice(start);
+  const lastTurnId = scan.turnOrder?.at(-1) ?? null;
+  if (scan.lastUserWasCommand || isCleanupTurn(scan, lastTurnId)) return [];
+  if (lastTurnId) {
+    return turnToTaggedMessages(scan, lastTurnId, { userId, agentId, allowedCompactions: new Set() }).map((r) => r.message);
   }
   if (parseCommand(stripInjectedEverosContext(fallback?.prompt))) return [];
   const synthetic = [];

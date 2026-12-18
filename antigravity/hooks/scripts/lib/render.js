@@ -595,7 +595,7 @@ export function render(
     if (!detail) continue;
     counts.memories += 1;
     counts.byType[detail.type] = (counts.byType[detail.type] ?? 0) + 1;
-    counts.top ??= detail.text;
+    if (detail.type !== "message") counts.top ??= detail.text;
   }
   let teamTop = null;
   for (const entry of keptTeam) {

@@ -199,10 +199,20 @@ async function status(hostSessionId, { config, debug, env }) {
     config.memory === "agent_memory" && capabilityLine(updated, config)].filter(Boolean).join("\n");
 }
 
-async function personal(hostSessionId, { config, debug }) {
+async function personal(hostSessionId, input, { config, debug }) {
   if (!isConnected(config)) return onboarding(config);
   try {
-    const refused = await lockPersonal(createClient(config), hostSessionId, config, deadline(COMMAND_DEADLINE_MS));
+    const pre = readStateDetail(config.dataDir, hostSessionId);
+    const transcriptPath = input?.transcript_path ?? (pre.ok ? pre.state.transcriptPath : null);
+    const floor = await transcriptFloor(transcriptPath);
+    const refused = await lockPersonal(
+      createClient(config),
+      hostSessionId,
+      config,
+      deadline(COMMAND_DEADLINE_MS),
+      undefined,
+      floor,
+    );
     if (refused) return refused;
     const state = readState(config.dataDir, hostSessionId);
     return `EverOS: personal mode is active for this session; upload remains ${state.upload ? "on" : "off"}. No history was backfilled. ${PERSONAL_GUIDANCE}`;
@@ -354,9 +364,14 @@ export async function runCommand(command, input, ctx) {
       if (config.needsApproval && command.code === config.needsApproval.slice(0, 8)) {
         // A delayed Stop must never auto-save an earlier unconfirmed message.
         // Preserve /off. Only new turns (or explicit sync) cross this boundary.
+        const pre = readStateDetail(config.dataDir, hostSessionId);
+        const transcriptPath = input?.transcript_path ?? (pre.ok ? pre.state.transcriptPath : null);
+        const floor = await transcriptFloor(transcriptPath);
         const result = mutateState(config.dataDir, hostSessionId, cur => {
-          const next = { ...cur, hadOffGap: true, privacyGen: (cur.privacyGen ?? 0) + 1 };
-          delete next.privacyFloor;
+          const nextGen = (cur.privacyGen ?? 0) + 1;
+          const next = { ...cur, hadOffGap: true, privacyGen: nextGen };
+          if (floor) next.privacyFloor = { ...floor, privacyGen: nextGen };
+          else delete next.privacyFloor;
           delete next.allowedTurns;
           delete next.allowedTurnsPath;
           return next;
@@ -369,7 +384,7 @@ export async function runCommand(command, input, ctx) {
     off: () => off(hostSessionId, ctx),
     on: () => on(hostSessionId, input, ctx),
     status: () => status(hostSessionId, ctx),
-    personal: () => personal(hostSessionId, ctx),
+    personal: () => personal(hostSessionId, input, ctx),
     sync: () => sync(hostSessionId, command, input, ctx),
   };
   return { stop: await said[command.name]() };
