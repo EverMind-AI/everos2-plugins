@@ -46,8 +46,18 @@ export function sessionEventsToHistory(events) {
         content: msg.content ?? "", toolCalls: msg.tool_calls ?? msg.toolCalls,
         toolCallId: msg.toolCallId ?? msg.callId ?? msg.tool_call_id,
       });
-    } else if (event.type === "compaction/summary") {
-      rows.push({ ...common, role: "compaction", id: data.compactionId ?? `seq_${event.seq}`, summary: extractText(data.summary) });
+    } else if (
+      event.type === "compaction/summary"
+      || event.type === "session/compacted"
+      || event.type === "context/compacted"
+      || event.type === "compaction"
+    ) {
+      rows.push({
+        ...common,
+        role: "compaction",
+        id: data.compactionId ?? data.id ?? event.id ?? `seq_${event.seq}`,
+        summary: extractText(data.summary ?? data.content ?? ""),
+      });
     }
   }
   return rows;

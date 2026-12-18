@@ -1,7 +1,7 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT:-.}/hooks/node.sh\" session-start.js", "timeout": 10 } ] }
+      { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT:-.}/hooks/node.sh\" session-start.js", "timeout": 16, "additionalContextLimit": 0 } ] }
     ],
     "UserPromptSubmit": [
       { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT:-.}/hooks/node.sh\" recall.js", "timeout": 30, "additionalContextLimit": 0 } ] }

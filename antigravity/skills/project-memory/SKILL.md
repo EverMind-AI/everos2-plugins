@@ -22,17 +22,17 @@ accepts it, including reads. A manual binding takes precedence over the
 working directory. If the intended team is unclear, verify it before sharing.
 In the examples below, `id` is that project ID.
 
-## Read it in this order
+## Choose the relevant source
 
-1. Start from the `<everos_project_overview>` injected at session start (it lists
-   each topic page, its short description, and when to open it). If you need the
-   full landing page, quick verification commands, people/slang aliases, or the
-   compile baseline, call `read(project_id=id, ref="wiki:index.md")` once.
-2. Open at most 2-4 topic pages with `read(project_id=id, ref="wiki:<path>")` (e.g.
-   `wiki:architecture.md`, `wiki:decisions.md`, `wiki:rules.md`,
-   `wiki:pitfalls.md`), or assemble live state for one module/requirement with
+Use the current conversation and relevant Agent Memory when they already answer the question.
+The project overview can include the Wiki home, topic directory and rules.
+Choose the source that fits the missing information.
+
+1. If the directory is missing or incomplete, `read(project_id=id, ref="wiki:index.md")` opens it.
+2. For a matching topic, `read(project_id=id, ref="wiki:<path>", query=...)`
+   returns a cited excerpt. Omit query for the full page. For live state use
    `read(project_id=id, ref="entity:<name>")`.
-3. Call `memory_search(project_id=id, track="work", top_k=5, query=...)` at most twice, with the
+3. For broader evidence, call `memory_search(project_id=id, track="work", top_k=5, query=...)` at most twice, with the
    task's strongest handles: a path, a symbol, a command, an error text, a
    module, a slang alias, or a PR/issue number. It searches team decisions,
    rules, experiences, wiki pages, open disputes, and sources together.

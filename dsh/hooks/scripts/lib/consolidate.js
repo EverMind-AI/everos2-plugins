@@ -109,14 +109,35 @@ function acquireLock(filePath, timeoutMs = STATE_LOCK_TIMEOUT_MS) {
   }
 }
 
+// A failed read must never become an empty write. This backoff is process-local
+// because a broken store cannot safely record its own retry deadline.
+const storageRetry = new Map();
+const CHECK_LEASE_MS = 45_000;
+
+function validEntry(entry) {
+  return isPlainObject(entry)
+    && ["lastWatermarkId", "pendingWatermarkId", "pendingTaskId", "checkToken"]
+      .every(k => !(k in entry) || (typeof entry[k] === "string" && entry[k].trim()))
+    && ["pendingSince", "lastConsolidatedAt"]
+      .every(k => !(k in entry) || (typeof entry[k] === "string" && Number.isFinite(Date.parse(entry[k]))))
+    && ["lastActivityAt", "lastCheckedAt", "lastFailedAt", "updatedAt", "checkUntil", "retryAt", "failures"]
+      .every(k => !(k in entry) || (Number.isSafeInteger(entry[k]) && entry[k] >= 0));
+}
+
 function readRawStore(filePath) {
+  let raw;
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    if (isPlainObject(parsed) && isPlainObject(parsed.connections)) {
-      return { connections: { ...parsed.connections } };
-    }
-  } catch { /* missing or unreadable -> start fresh */ }
-  return { connections: {} };
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") return { connections: {} };
+    throw err;
+  }
+  const store = JSON.parse(raw);
+  if (!isPlainObject(store) || !isPlainObject(store.connections)
+      || !Object.values(store.connections).every(validEntry)) {
+    throw new Error("invalid store");
+  }
+  return store;
 }
 
 function writeRawStore(filePath, store) {
@@ -124,7 +145,7 @@ function writeRawStore(filePath, store) {
     .filter(([, v]) => isPlainObject(v))
     .sort((a, b) => (b[1].updatedAt ?? 0) - (a[1].updatedAt ?? 0))
     .slice(0, MAX_CONNECTIONS);
-  const pruned = { connections: Object.fromEntries(entries) };
+  const pruned = { ...store, connections: Object.fromEntries(entries) };
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = path.join(dir, `.consolidate.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
@@ -140,30 +161,51 @@ function writeRawStore(filePath, store) {
 export function readConsolidationEntry(config) {
   const filePath = consolidateStatePath(config);
   const key = connectionKey(config);
-  if (!filePath || !key) return {};
-  const store = readRawStore(filePath);
-  return isPlainObject(store.connections[key]) ? { ...store.connections[key] } : {};
-}
-
-export function mutateConsolidationEntry(config, mutator, { lockTimeoutMs = STATE_LOCK_TIMEOUT_MS } = {}) {
-  const filePath = consolidateStatePath(config);
-  const key = connectionKey(config);
-  if (!filePath || !key) return { ok: false, entry: {} };
-  const release = acquireLock(filePath, lockTimeoutMs);
-  if (!release) return { ok: false, entry: readConsolidationEntry(config) };
+  if (!filePath || !key) return null;
   try {
     const store = readRawStore(filePath);
-    const cur = isPlainObject(store.connections[key]) ? { ...store.connections[key] } : {};
-    const next = mutator(cur);
-    if (next === null || next === undefined) return { ok: true, entry: cur };
+    return { ...store.connections[key] };
+  } catch {
+    return null;
+  }
+}
+
+export function mutateConsolidationEntry(config, mutator, { lockTimeoutMs = STATE_LOCK_TIMEOUT_MS, debug, stage = "update" } = {}) {
+  const filePath = consolidateStatePath(config);
+  const key = connectionKey(config);
+  if (!filePath || !key) return { ok: false };
+  let release;
+  try {
+    release = acquireLock(filePath, lockTimeoutMs);
+    if (!release) {
+      debug?.(`consolidation stage=${stage} ok=false code=locked`);
+      return { ok: false };
+    }
+    const store = readRawStore(filePath);
+    const cur = store.connections[key] ?? {};
+    const next = mutator({ ...cur });
+    if (!next) return { ok: false };
+    // A local random label is sufficient for correlating diagnostics. Never
+    // emit connection keys, task ids, credential hashes or filesystem paths.
+    const instance = /^[a-f0-9]{16}$/.test(store.instance) ? store.instance : randomBytes(8).toString("hex");
+    const hit = Object.hasOwn(store.connections, key);
+    store.instance = instance;
     store.connections[key] = { ...next, updatedAt: Date.now() };
     writeRawStore(filePath, store);
+    storageRetry.delete(filePath);
+    debug?.(`consolidation stage=${stage} instance=${instance} hit=${hit} ok=true`);
     return { ok: true, entry: store.connections[key] };
-  } catch {
-    return { ok: false, entry: readConsolidationEntry(config) };
+  } catch (err) {
+    storageRetry.set(filePath, Date.now() + retryDelay(1));
+    debug?.(`consolidation stage=${stage} ok=false code=${err?.code ?? "invalid_store"}`);
+    return { ok: false };
   } finally {
-    release();
+    release?.();
   }
+}
+
+function retryDelay(failures) {
+  return Math.floor(Math.min(900_000, 30_000 * 2 ** Math.min(5, failures - 1)) * (0.75 + Math.random() * 0.5));
 }
 
 /** Extract UTC epoch ms from a 32-hex EverOS UUIDv7 id, or null for non-UUIDv7 ids. */
@@ -274,78 +316,37 @@ export async function countNewLeaves(client, { subjectId, watermark, cap, signal
   return { count, maxLeafId, maxLeafMs };
 }
 
-async function reconcilePendingTask(client, config, entry, { now, signal, debug }) {
-  if (!entry.pendingTaskId) return { inFlight: false, entry };
+async function reconcilePendingTask(client, entry, now, signal) {
+  if (!entry.pendingTaskId) return null;
+  let task;
   try {
-    const task = await client.getTask(entry.pendingTaskId, signal);
-    const state = task?.state;
-    if (state === "queued" || state === "running") {
-      return { inFlight: true, entry };
-    }
-    if (state === "done") {
-      const saved = mutateConsolidationEntry(config, (cur) => {
-        if (cur.pendingTaskId !== entry.pendingTaskId) return null;
-        const next = {
-          ...cur,
-          lastWatermarkId: maxId(cur.lastWatermarkId, cur.pendingWatermarkId),
-          lastConsolidatedAt: cur.pendingSince ?? cur.lastConsolidatedAt,
-        };
-        delete next.pendingTaskId;
-        delete next.pendingWatermarkId;
-        delete next.pendingSince;
-        delete next.pendingQueuedAt;
-        delete next.lastFailedAt;
-        return next;
-      });
-      return { inFlight: false, entry: saved.entry };
-    }
-    if (state === "dead") {
-      const saved = mutateConsolidationEntry(config, (cur) => {
-        if (cur.pendingTaskId !== entry.pendingTaskId) return null;
-        const next = { ...cur, lastFailedAt: now };
-        delete next.pendingTaskId;
-        delete next.pendingWatermarkId;
-        delete next.pendingSince;
-        delete next.pendingQueuedAt;
-        return next;
-      });
-      debug?.(`previous consolidation task ${entry.pendingTaskId} died; cooling down without advancing watermark`);
-      return { inFlight: false, failed: true, entry: saved.entry };
-    }
-    return { inFlight: true, entry };
+    task = await client.getTask(entry.pendingTaskId, signal);
   } catch (err) {
-    if (err?.status === 404) {
-      const saved = mutateConsolidationEntry(config, (cur) => {
-        if (cur.pendingTaskId !== entry.pendingTaskId) return null;
-        const next = { ...cur };
-        delete next.pendingTaskId;
-        delete next.pendingWatermarkId;
-        delete next.pendingSince;
-        delete next.pendingQueuedAt;
-        return next;
-      });
-      return { inFlight: false, entry: saved.entry };
-    }
-    debug?.(`GET /tasks/${entry.pendingTaskId} failed (deferring consolidation): ${err?.message ?? err}`);
-    return { inFlight: true, entry };
+    if (err?.status !== 404) throw err;
+    task = { state: "missing" };
   }
+  if (["queued", "running"].includes(task?.state)) return "in_flight";
+  if (task?.state === "done") {
+    if (task.next_task != null) {
+      if (typeof task.next_task !== "string" || !task.next_task.trim()) throw new Error("invalid continuation");
+      entry.pendingTaskId = task.next_task;
+      return "in_flight";
+    }
+    entry.lastWatermarkId = maxId(entry.lastWatermarkId, entry.pendingWatermarkId);
+    entry.lastConsolidatedAt = entry.pendingSince ?? entry.lastConsolidatedAt;
+    delete entry.lastFailedAt;
+  } else if (task?.state === "dead") {
+    entry.lastFailedAt = now;
+  } else if (task?.state !== "missing") {
+    throw new Error("invalid task state");
+  }
+  delete entry.pendingTaskId;
+  delete entry.pendingWatermarkId;
+  delete entry.pendingSince;
+  delete entry.pendingQueuedAt;
+  return task.state === "dead" ? "previous_failed" : null;
 }
 
-/**
- * Evaluate the plugin-side leaf consolidation trigger and call
- * `POST /memories/consolidate` when due.
- *
- * - `mode: "idle"` (SessionStart / long-running idle timer): records activity
- *   and ONLY queries the engine if strictly more than `consolidateIdleMs` (4h)
- *   elapsed since the previous recorded activity. Triggers on >= 30 (or >= 200)
- *   new daytime leaves.
- * - `mode: "capture"` (after a turn is written): records activity and queries
- *   the engine if idle (> 4h) OR if `consolidateCheckIntervalMs` elapsed since
- *   the last check. Triggers on >= 200 new daytime leaves, or >= 30 when idle.
- *
- * Always fail-open: network/timeout errors are logged via `debug` and never
- * disrupt the host hook.
- */
 export async function maybeConsolidate(
   client,
   config,
@@ -371,124 +372,82 @@ export async function maybeConsolidate(
   const idleThresholdMs = config.consolidateIdleMs ?? CONSOLIDATE_IDLE_MS;
   const checkIntervalMs = config.consolidateCheckIntervalMs ?? CONSOLIDATE_CHECK_INTERVAL_MS;
 
-  let prevActivityAt = null;
-  let snapshot = {};
-  if (touchActivity) {
-    const mutated = mutateConsolidationEntry(config, (cur) => {
-      prevActivityAt = typeof cur.lastActivityAt === "number" ? cur.lastActivityAt : null;
-      snapshot = { ...cur };
-      return { ...cur, lastActivityAt: now };
-    });
-    if (!mutated.ok) {
-      snapshot = readConsolidationEntry(config);
-      prevActivityAt = typeof snapshot.lastActivityAt === "number" ? snapshot.lastActivityAt : null;
+  if (Date.now() < (storageRetry.get(consolidateStatePath(config)) ?? 0)) {
+    return { triggered: false, reason: "storage_backoff" };
+  }
+  // Reserve before counting. Hold only the file mutation lock, never across
+  // network I/O. A crashed host relinquishes the reservation on expiry.
+  const token = randomBytes(16).toString("hex");
+  let idleDue, skip;
+  const claimed = mutateConsolidationEntry(config, (cur) => {
+    idleDue = typeof cur.lastActivityAt === "number" && now - cur.lastActivityAt > idleThresholdMs;
+    if (touchActivity) cur.lastActivityAt = now;
+    if (cur.checkUntil > now) skip = "in_flight";
+    else if (cur.retryAt > now) skip = "backoff";
+    else if (mode === "idle" && !idleDue) skip = "not_idle";
+    else if (!idleDue && now - cur.lastCheckedAt < checkIntervalMs) skip = "throttled";
+    else if (!cur.pendingTaskId && now - cur.lastFailedAt < CONSOLIDATE_FAIL_COOLDOWN_MS) skip = "cooldown";
+    if (!skip) {
+      cur.checkToken = token;
+      cur.checkUntil = now + CHECK_LEASE_MS;
     }
-  } else {
-    snapshot = readConsolidationEntry(config);
-    prevActivityAt = typeof snapshot.lastActivityAt === "number" ? snapshot.lastActivityAt : null;
-  }
+    return cur;
+  }, { debug, stage: "claim" });
+  if (!claimed.ok || skip) return { triggered: false, reason: skip ?? "storage_unavailable" };
 
-  const idleMs = prevActivityAt !== null ? now - prevActivityAt : 0;
-  const idleDue = prevActivityAt !== null && idleMs > idleThresholdMs;
-  const countCheckDue =
-    typeof snapshot.lastCheckedAt !== "number" || now - snapshot.lastCheckedAt >= checkIntervalMs;
-
-  if (mode === "idle" && !idleDue) {
-    return { triggered: false, reason: "not_idle" };
-  }
-  if (mode === "capture" && !idleDue && !countCheckDue) {
-    return { triggered: false, reason: "throttled" };
-  }
-  if (
-    !snapshot.pendingTaskId &&
-    typeof snapshot.lastFailedAt === "number" &&
-    now - snapshot.lastFailedAt < CONSOLIDATE_FAIL_COOLDOWN_MS
-  ) {
-    return { triggered: false, reason: "cooldown" };
-  }
-
-  const sig = signal ?? deadline(CONSOLIDATE_TIMEOUT_MS);
+  const entry = claimed.entry;
+  const originalTask = entry.pendingTaskId;
+  const owns = (cur) => cur?.checkToken === token && cur.pendingTaskId === originalTask;
+  const budget = () => {
+    const timeout = deadline(CONSOLIDATE_TIMEOUT_MS);
+    return signal ? AbortSignal.any([signal, timeout]) : timeout;
+  };
+  const finish = (result) => {
+    const saved = mutateConsolidationEntry(config, (cur) => {
+      if (!owns(cur)) return null;
+      delete entry.checkToken;
+      delete entry.checkUntil;
+      entry.lastActivityAt = cur.lastActivityAt;
+      entry.lastCheckedAt = now;
+      if (result.reason === "error") {
+        entry.failures = Math.min(6, (entry.failures ?? 0) + 1);
+        entry.retryAt = now + retryDelay(entry.failures);
+      } else {
+        delete entry.failures;
+        delete entry.retryAt;
+      }
+      return entry;
+    }, { debug, stage: "finish" });
+    return saved.ok ? result : { triggered: false, reason: "lost_reservation" };
+  };
   try {
-    const reconciled = await reconcilePendingTask(client, config, snapshot, { now, signal: sig, debug });
-    if (reconciled.inFlight) {
-      mutateConsolidationEntry(config, (cur) => ({ ...cur, lastCheckedAt: now }));
-      return { triggered: false, reason: "in_flight" };
-    }
-    if (reconciled.failed) {
-      mutateConsolidationEntry(config, (cur) => ({ ...cur, lastCheckedAt: now }));
-      return { triggered: false, reason: "previous_failed" };
-    }
-    const entry = reconciled.entry;
-
-    let effectiveSubject = subjectId ?? config.subject ?? null;
-    if (!effectiveSubject) {
-      try {
-        const me = await client.me(sig);
-        effectiveSubject = me?.subject?.id ?? null;
-      } catch (err) {
-        debug?.(`consolidation GET /me failed: ${err?.message ?? err}`);
-      }
-    }
-
-    const cap = Math.max(highCount, idleCount);
+    const wait = await reconcilePendingTask(client, entry, now, budget());
+    if (wait) return finish({ triggered: false, reason: wait });
+    const effectiveSubject = subjectId ?? config.subject ?? (await client.me(budget()))?.subject?.id;
+    if (!effectiveSubject) throw new Error("missing subject");
     const { count, maxLeafId, maxLeafMs } = await countNewLeaves(client, {
-      subjectId: effectiveSubject,
-      watermark: entry,
-      cap,
-      signal: sig,
+      subjectId: effectiveSubject, watermark: entry, cap: Math.max(highCount, idleCount), signal: budget(),
     });
-
-    let reason = null;
-    if (count >= highCount) reason = "count";
-    else if (idleDue && count >= idleCount) reason = "idle";
-
-    if (!reason) {
-      mutateConsolidationEntry(config, (cur) => ({ ...cur, lastCheckedAt: now }));
-      return { triggered: false, reason: "below_threshold", count };
-    }
-
+    const reason = count >= highCount ? "count" : idleDue && count >= idleCount ? "idle" : null;
+    if (!reason) return finish({ triggered: false, reason: "below_threshold", count });
+    if (!owns(readConsolidationEntry(config))) return { triggered: false, reason: "lost_reservation" };
     const body = entry.lastConsolidatedAt ? { since: entry.lastConsolidatedAt } : {};
-    const res = await client.consolidate(body, sig);
-    const taskIds = Array.isArray(res?.task_ids) ? res.task_ids : [];
-    const nextSince = new Date((maxLeafMs ?? now) + 1).toISOString();
-
-    mutateConsolidationEntry(config, (cur) => {
-      if (taskIds.length > 0) {
-        return {
-          ...cur,
-          pendingTaskId: taskIds[0],
-          pendingWatermarkId: maxId(cur.lastWatermarkId, maxLeafId),
-          pendingSince: nextSince,
-          pendingQueuedAt: now,
-          lastCheckedAt: now,
-        };
-      }
-      const next = {
-        ...cur,
-        lastWatermarkId: maxId(cur.lastWatermarkId, maxLeafId),
-        lastConsolidatedAt: nextSince,
-        lastCheckedAt: now,
-      };
-      delete next.pendingTaskId;
-      delete next.pendingWatermarkId;
-      delete next.pendingSince;
-      delete next.pendingQueuedAt;
-      return next;
-    });
-
-    debug?.(`triggered consolidation (${reason}): ${count} new leaf memories -> tasks=${JSON.stringify(taskIds)}`);
-    return { triggered: true, reason, count, taskIds };
-  } catch (err) {
-    debug?.(`consolidation check failed (ignored): ${err?.message ?? err}`);
-    return { triggered: false, reason: "error", error: err?.message ?? String(err) };
+    const { task_ids: taskIds } = await client.consolidate(body, budget());
+    if (!Array.isArray(taskIds) || !taskIds.length || !taskIds.every(id => typeof id === "string" && id.trim())) {
+      throw new Error("missing task receipt");
+    }
+    entry.pendingTaskId = taskIds[0];
+    entry.pendingWatermarkId = maxId(entry.lastWatermarkId, maxLeafId);
+    entry.pendingSince = new Date((maxLeafMs ?? now) + 1).toISOString();
+    entry.pendingQueuedAt = now;
+    return finish({ triggered: true, reason, count, taskIds });
+  } catch {
+    debug?.("consolidation check failed, deferring retry");
+    return finish({ triggered: false, reason: "error" });
   }
 }
 
-/**
- * For long-running in-process hosts (`opencode`, `pi`, `dsh`): arm a `.unref()`'d
- * timer to re-check after `consolidateIdleMs` of quiet time. Re-reads the shared
- * state file when it fires so activity in another host plugin resets the clock.
- */
+/** Recheck the shared activity clock after this host has gone quiet. */
 export function scheduleIdleConsolidation(client, config, { subjectId = null, engineStatus = null, debug = null } = {}) {
   const key = connectionKey(config);
   if (!key || !(config?.consolidateAuto ?? true) || !isConsolidationSupported(engineStatus)) return;
@@ -500,7 +459,7 @@ export function scheduleIdleConsolidation(client, config, { subjectId = null, en
       idleTimers.delete(key);
       const now = Date.now();
       const cur = readConsolidationEntry(config);
-      if (typeof cur.lastActivityAt === "number") {
+      if (typeof cur?.lastActivityAt === "number") {
         const remaining = idleMs - (now - cur.lastActivityAt);
         if (remaining > 0) {
           arm(Math.max(1000, remaining + 1000));

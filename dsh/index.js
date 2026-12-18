@@ -6,10 +6,12 @@ import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
 import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
 import {
+  compactionMessage,
+  firstCleanupStartIndex,
   observeHostCompaction,
   prepareCaptureGuard,
 } from "./hooks/scripts/lib/generic-transcript.js";
-import { extractText, parseTimestampMs, redactInviteCodes, stripInjectedEverosContext } from "./hooks/scripts/lib/generic-turn.js";
+import { extractText, parseTimestampMs, stripInjectedEverosContext } from "./hooks/scripts/lib/generic-turn.js";
 import { sessionNotice } from "./hooks/scripts/lib/notice.js";
 import { recall } from "./hooks/scripts/lib/recall.js";
 import { writeCapturedTurn } from "./hooks/scripts/lib/generic-capture.js";
@@ -392,20 +394,20 @@ export function apply(ctx) {
         if (isConnected(config) && detail.ok && detail.state.upload) {
           const cwd = sessionCwds.get(sessionId) ?? process.cwd();
           const client = createClient(config);
-          const cmpMsg = {
-            message_id: cmp.id,
-            role: "compaction",
-            sender_id: "system",
-            content: detail.state.hadOffGap ? "" : redactInviteCodes(cmp.summary),
-            timestamp: cmp.ts,
-          };
-          const writePromise = scanCompactions(sessionId).then((scan) => writeCapturedTurn(client, {
-            guard: { state: detail.state, privacyGen: detail.state.privacyGen ?? 0, connKey },
-            scan, transcriptPath: sessionId,
-            tagged: [{ message: cmpMsg, entryIndex: cmp.entryIndex, compactionId: cmp.id }],
-            hostSessionId: sessionId, dataDir: config.dataDir, cwd, memory: config.memory,
-            signal: deadline(FLUSH_DISPATCH_MS), debug,
-          }))
+          const hasSeq = Number.isInteger(event.seq);
+          const writePromise = scanCompactions(sessionId).then((scan) => {
+            const firstCleanup = firstCleanupStartIndex(scan);
+            const blank = Boolean(detail.state.hadOffGap)
+              || (hasSeq ? cmp.entryIndex >= firstCleanup : firstCleanup < Infinity);
+            const cmpMsg = compactionMessage(cmp, { empty: blank });
+            return writeCapturedTurn(client, {
+              guard: { state: detail.state, privacyGen: detail.state.privacyGen ?? 0, connKey },
+              scan, transcriptPath: sessionId,
+              tagged: [{ message: cmpMsg, entryIndex: cmp.entryIndex, compactionId: cmp.id }],
+              hostSessionId: sessionId, dataDir: config.dataDir, cwd, memory: config.memory,
+              signal: deadline(FLUSH_DISPATCH_MS), debug,
+            });
+          })
             .catch((error) => debug(`compaction capture failed: ${error.message}`));
           trackWrite(sessionId, writePromise);
         }

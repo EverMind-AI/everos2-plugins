@@ -54,6 +54,7 @@ def connection_key(cfg: ClientConfig) -> str | None:
     return json.dumps(
         [cfg.url or None, cfg.profile or "default", cfg.subject or None, key_tag],
         separators=(",", ":"),
+        ensure_ascii=False,
     )
 
 
@@ -122,27 +123,63 @@ def _acquire_lock(file_path: Path, timeout_s: float = _LOCK_TIMEOUT_S) -> Path |
             return None
 
 
-def _read_raw_store(file_path: Path) -> dict[str, dict[str, Any]]:
+_storage_retry: dict[Path, float] = {}
+_CHECK_LEASE_MS = 45_000
+
+
+def _retry_delay(failures: int) -> int:
+    return (
+        min(900_000, 30_000 * 2 ** min(5, failures - 1))
+        * (750 + secrets.randbelow(501))
+        // 1000
+    )
+
+
+def _valid_entry(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    for k in ("lastWatermarkId", "pendingWatermarkId", "pendingTaskId", "checkToken"):
+        if k in entry and (not isinstance(entry[k], str) or not entry[k].strip()):
+            return False
+    for k in ("pendingSince", "lastConsolidatedAt"):
+        if k in entry and _parse_iso_ms(entry[k]) is None:
+            return False
+    for k in (
+        "lastActivityAt",
+        "lastCheckedAt",
+        "lastFailedAt",
+        "updatedAt",
+        "checkUntil",
+        "retryAt",
+        "failures",
+    ):
+        if k in entry and (type(entry[k]) is not int or not 0 <= entry[k] < 2**53):
+            return False
+    return True
+
+
+def _read_raw_store(file_path: Path) -> dict[str, Any]:
     try:
         parsed = json.loads(file_path.read_text(encoding="utf-8"))
-        if isinstance(parsed, dict) and isinstance(parsed.get("connections"), dict):
-            return {
-                k: dict(v)
-                for k, v in parsed["connections"].items()
-                if isinstance(k, str) and isinstance(v, dict)
-            }
-    except Exception:
-        pass
-    return {}
+    except FileNotFoundError:
+        return {"connections": {}}
+    if (
+        not isinstance(parsed, dict)
+        or not isinstance(parsed.get("connections"), dict)
+        or not all(_valid_entry(v) for v in parsed["connections"].values())
+    ):
+        raise ValueError("invalid store")
+    return parsed
 
 
-def _write_raw_store(file_path: Path, connections: dict[str, dict[str, Any]]) -> None:
+def _write_raw_store(file_path: Path, store: dict[str, Any]) -> None:
+    connections = store["connections"]
     ordered = sorted(
         ((k, v) for k, v in connections.items() if isinstance(v, dict)),
         key=lambda kv: kv[1].get("updatedAt") or 0,
         reverse=True,
     )[:_MAX_CONNECTIONS]
-    payload = json.dumps({"connections": dict(ordered)}, separators=(",", ":"))
+    payload = json.dumps({**store, "connections": dict(ordered)}, separators=(",", ":"))
     file_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = file_path.parent / f".consolidate.{os.getpid()}.{secrets.token_hex(6)}.tmp"
     try:
@@ -161,35 +198,53 @@ def read_consolidation_entry(cfg: ClientConfig) -> dict[str, Any]:
     key = connection_key(cfg)
     if file_path is None or key is None:
         return {}
-    return dict(_read_raw_store(file_path).get(key) or {})
+    return dict(_read_raw_store(file_path)["connections"].get(key) or {})
 
 
 def mutate_consolidation_entry(
-    cfg: ClientConfig, mutator: Any
+    cfg: ClientConfig, mutator: Any, *, stage: str = "update"
 ) -> tuple[bool, dict[str, Any]]:
-    file_path = consolidate_state_path(cfg)
+    path = consolidate_state_path(cfg)
     key = connection_key(cfg)
-    if file_path is None or key is None:
+    if path is None or key is None:
         return False, {}
-    lock_path = _acquire_lock(file_path)
-    if lock_path is None:
-        return False, read_consolidation_entry(cfg)
+    lock = None
     try:
-        conns = _read_raw_store(file_path)
-        cur = dict(conns.get(key) or {})
-        nxt = mutator(cur)
+        lock = _acquire_lock(path)
+        if lock is None:
+            logger.debug("consolidation stage=%s ok=false code=locked", stage)
+            return False, {}
+        store = _read_raw_store(path)
+        conns = store["connections"]
+        hit = key in conns
+        nxt = mutator(dict(conns.get(key, {})))
         if nxt is None:
-            return True, cur
-        nxt_copy = dict(nxt)
-        nxt_copy["updatedAt"] = int(time.time() * 1000)
-        conns[key] = nxt_copy
-        _write_raw_store(file_path, conns)
-        return True, nxt_copy
-    except Exception:
-        return False, read_consolidation_entry(cfg)
+            return False, {}
+        nxt["updatedAt"] = int(time.time() * 1000)
+        conns[key] = nxt
+        if not re.fullmatch("[a-f0-9]{16}", str(store.get("instance", ""))):
+            store["instance"] = secrets.token_hex(8)
+        _write_raw_store(path, store)
+        _storage_retry.pop(path, None)
+        logger.debug(
+            "consolidation stage=%s instance=%s hit=%s ok=true",
+            stage,
+            store["instance"],
+            hit,
+        )
+        return True, nxt
+    except (OSError, ValueError, TypeError) as err:
+        _storage_retry[path] = time.monotonic() + _retry_delay(1) / 1000
+        logger.debug(
+            "consolidation stage=%s ok=false code=%s",
+            stage,
+            getattr(err, "errno", "invalid_store"),
+        )
+        return False, {}
     finally:
-        with contextlib.suppress(OSError):
-            lock_path.unlink()
+        if lock is not None:
+            with contextlib.suppress(OSError):
+                lock.unlink()
 
 
 def uuidv7_timestamp_ms(item_id: str) -> int | None:
@@ -292,13 +347,17 @@ def count_new_leaves(
     max_leaf_id: str | None = None
     max_leaf_ms: int | None = None
 
+    deadline = time.monotonic() + timeout
     for mem_type in AGENT_LEAF_TYPES:
         cursor: str | None = None
         for _page in range(_MAX_PAGES_PER_TYPE):
             params: dict[str, Any] = {"type": mem_type, "limit": _LIST_PAGE_LIMIT}
             if cursor:
                 params["cursor"] = cursor
-            res = client.list_memories(params, timeout=timeout)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            res = client.list_memories(params, timeout=remaining)
             items = (
                 res.get("items")
                 if isinstance(res, dict) and isinstance(res.get("items"), list)
@@ -331,94 +390,38 @@ def count_new_leaves(
 
 
 def _reconcile_pending_task(
-    client: Everos2Client,
-    cfg: ClientConfig,
-    entry: dict[str, Any],
-    *,
-    now_ms: int,
-    timeout: float,
-) -> tuple[bool, bool, dict[str, Any]]:
-    pending_id = entry.get("pendingTaskId")
-    if not isinstance(pending_id, str) or not pending_id:
-        return False, False, entry
+    client: Everos2Client, entry: dict[str, Any], now_ms: int, timeout: float
+) -> str | None:
+    if not entry.get("pendingTaskId"):
+        return None
     try:
-        task = client.get_task(pending_id, timeout=timeout)
-        state = task.get("state") if isinstance(task, dict) else None
-        if state in ("queued", "running"):
-            return True, False, entry
-        if state == "done":
-
-            def _promote(cur: dict[str, Any]) -> dict[str, Any] | None:
-                if cur.get("pendingTaskId") != pending_id:
-                    return None
-                nxt = dict(cur)
-                wm = _max_id(cur.get("lastWatermarkId"), cur.get("pendingWatermarkId"))
-                if wm:
-                    nxt["lastWatermarkId"] = wm
-                if cur.get("pendingSince"):
-                    nxt["lastConsolidatedAt"] = cur["pendingSince"]
-                for k in (
-                    "pendingTaskId",
-                    "pendingWatermarkId",
-                    "pendingSince",
-                    "pendingQueuedAt",
-                    "lastFailedAt",
-                ):
-                    nxt.pop(k, None)
-                return nxt
-
-            _, updated = mutate_consolidation_entry(cfg, _promote)
-            return False, False, updated
-        if state == "dead":
-
-            def _mark_failed(cur: dict[str, Any]) -> dict[str, Any] | None:
-                if cur.get("pendingTaskId") != pending_id:
-                    return None
-                nxt = dict(cur)
-                nxt["lastFailedAt"] = now_ms
-                for k in (
-                    "pendingTaskId",
-                    "pendingWatermarkId",
-                    "pendingSince",
-                    "pendingQueuedAt",
-                ):
-                    nxt.pop(k, None)
-                return nxt
-
-            _, updated = mutate_consolidation_entry(cfg, _mark_failed)
-            return False, True, updated
-        return True, False, entry
+        task = client.get_task(entry["pendingTaskId"], timeout=timeout)
     except EverosError as err:
-        if err.status == 404:
-
-            def _clear(cur: dict[str, Any]) -> dict[str, Any] | None:
-                if cur.get("pendingTaskId") != pending_id:
-                    return None
-                nxt = dict(cur)
-                for k in (
-                    "pendingTaskId",
-                    "pendingWatermarkId",
-                    "pendingSince",
-                    "pendingQueuedAt",
-                ):
-                    nxt.pop(k, None)
-                return nxt
-
-            _, updated = mutate_consolidation_entry(cfg, _clear)
-            return False, False, updated
-        logger.debug(
-            "[everos] GET /tasks/%s failed (deferring consolidation): %s",
-            pending_id,
-            err,
-        )
-        return True, False, entry
-    except Exception as err:
-        logger.debug(
-            "[everos] GET /tasks/%s failed (deferring consolidation): %s",
-            pending_id,
-            err,
-        )
-        return True, False, entry
+        if err.status != 404:
+            raise
+        task = {"state": "missing"}
+    state = task.get("state")
+    if state in ("queued", "running"):
+        return "in_flight"
+    if state == "done":
+        follow = task.get("next_task")
+        if follow is not None:
+            if not isinstance(follow, str) or not follow.strip():
+                raise ValueError("invalid continuation")
+            entry["pendingTaskId"] = follow
+            return "in_flight"
+        if wm := _max_id(entry.get("lastWatermarkId"), entry.get("pendingWatermarkId")):
+            entry["lastWatermarkId"] = wm
+        if entry.get("pendingSince"):
+            entry["lastConsolidatedAt"] = entry["pendingSince"]
+        entry.pop("lastFailedAt", None)
+    elif state == "dead":
+        entry["lastFailedAt"] = now_ms
+    elif state != "missing":
+        raise ValueError("invalid task state")
+    for k in ("pendingTaskId", "pendingWatermarkId", "pendingSince", "pendingQueuedAt"):
+        entry.pop(k, None)
+    return "previous_failed" if state == "dead" else None
 
 
 def maybe_consolidate(
@@ -440,133 +443,110 @@ def maybe_consolidate(
         return {"triggered": False, "reason": "strategy_unavailable"}
 
     at_ms = int(time.time() * 1000) if now_ms is None else now_ms
-    prev_activity: int | None = None
-    snapshot: dict[str, Any] = {}
+    path = consolidate_state_path(cfg)
+    if path is not None and time.monotonic() < _storage_retry.get(path, 0):
+        return {"triggered": False, "reason": "storage_backoff"}
+    token = secrets.token_hex(16)
+    skip = None
+    idle_due = False
 
-    def _touch(cur: dict[str, Any]) -> dict[str, Any]:
-        nonlocal prev_activity, snapshot
-        raw_prev = cur.get("lastActivityAt")
-        prev_activity = int(raw_prev) if isinstance(raw_prev, (int, float)) else None
-        snapshot = dict(cur)
-        nxt = dict(cur)
-        nxt["lastActivityAt"] = at_ms
-        return nxt
+    def claim(cur: dict[str, Any]) -> dict[str, Any]:
+        nonlocal skip, idle_due
+        prev = cur.get("lastActivityAt")
+        idle_due = prev is not None and at_ms - prev > cfg.consolidate_idle_ms
+        cur["lastActivityAt"] = at_ms
+        if cur.get("checkUntil", 0) > at_ms:
+            skip = "in_flight"
+        elif cur.get("retryAt", 0) > at_ms:
+            skip = "backoff"
+        elif mode == "idle" and not idle_due:
+            skip = "not_idle"
+        elif (
+            not idle_due
+            and "lastCheckedAt" in cur
+            and at_ms - cur["lastCheckedAt"] < cfg.consolidate_check_interval_ms
+        ):
+            skip = "throttled"
+        elif (
+            not cur.get("pendingTaskId")
+            and "lastFailedAt" in cur
+            and at_ms - cur["lastFailedAt"] < CONSOLIDATE_FAIL_COOLDOWN_MS
+        ):
+            skip = "cooldown"
+        else:
+            cur.update(checkToken=token, checkUntil=at_ms + _CHECK_LEASE_MS)
+        return cur
 
-    ok, _ = mutate_consolidation_entry(cfg, _touch)
-    if not ok:
-        snapshot = read_consolidation_entry(cfg)
-        raw_prev = snapshot.get("lastActivityAt")
-        prev_activity = int(raw_prev) if isinstance(raw_prev, (int, float)) else None
+    ok, entry = mutate_consolidation_entry(cfg, claim, stage="claim")
+    if not ok or skip:
+        return {"triggered": False, "reason": skip or "storage_unavailable"}
+    original = entry.get("pendingTaskId")
 
-    idle_ms = (at_ms - prev_activity) if prev_activity is not None else 0
-    idle_due = prev_activity is not None and idle_ms > cfg.consolidate_idle_ms
-    last_checked = snapshot.get("lastCheckedAt")
-    count_check_due = (
-        not isinstance(last_checked, (int, float))
-        or (at_ms - int(last_checked)) >= cfg.consolidate_check_interval_ms
-    )
+    def owns(cur: dict[str, Any]) -> bool:
+        return cur.get("checkToken") == token and cur.get("pendingTaskId") == original
 
-    if mode == "idle" and not idle_due:
-        return {"triggered": False, "reason": "not_idle"}
-    if mode == "capture" and not idle_due and not count_check_due:
-        return {"triggered": False, "reason": "throttled"}
+    def finish(reason: str, **fields: Any) -> dict[str, Any]:
+        def save(cur: dict[str, Any]) -> dict[str, Any] | None:
+            if not owns(cur):
+                return None
+            entry.pop("checkToken")
+            entry.pop("checkUntil")
+            entry.update(lastActivityAt=cur.get("lastActivityAt"), lastCheckedAt=at_ms)
+            if reason == "error":
+                entry["failures"] = min(6, entry.get("failures", 0) + 1)
+                entry["retryAt"] = at_ms + _retry_delay(entry["failures"])
+            else:
+                entry.pop("failures", None)
+                entry.pop("retryAt", None)
+            return entry
 
-    last_failed = snapshot.get("lastFailedAt")
-    if (
-        not snapshot.get("pendingTaskId")
-        and isinstance(last_failed, (int, float))
-        and (at_ms - int(last_failed)) < CONSOLIDATE_FAIL_COOLDOWN_MS
-    ):
-        return {"triggered": False, "reason": "cooldown"}
+        saved, _ = mutate_consolidation_entry(cfg, save, stage="finish")
+        if not saved:
+            return {"triggered": False, "reason": "lost_reservation"}
+        return {"triggered": "task_ids" in fields, "reason": reason, **fields}
 
     try:
-        in_flight, failed, entry = _reconcile_pending_task(
-            client, cfg, snapshot, now_ms=at_ms, timeout=timeout
+        wait = _reconcile_pending_task(client, entry, at_ms, timeout)
+        if wait:
+            return finish(wait)
+        subject = (
+            subject_id or cfg.subject or client.me(timeout=timeout)["subject"]["id"]
         )
-        if in_flight:
-            mutate_consolidation_entry(cfg, lambda cur: {**cur, "lastCheckedAt": at_ms})
-            return {"triggered": False, "reason": "in_flight"}
-        if failed:
-            mutate_consolidation_entry(cfg, lambda cur: {**cur, "lastCheckedAt": at_ms})
-            return {"triggered": False, "reason": "previous_failed"}
-
-        eff_subject = subject_id or cfg.subject
-        if not eff_subject:
-            with contextlib.suppress(Exception):
-                me = client.me(timeout=timeout)
-                sub = me.get("subject") if isinstance(me, dict) else None
-                if isinstance(sub, dict) and sub.get("id"):
-                    eff_subject = str(sub["id"])
-
-        cap = max(cfg.consolidate_count, cfg.consolidate_idle_count)
-        leaf_count, max_leaf_id, max_leaf_ms = count_new_leaves(
+        if not subject:
+            raise ValueError("missing subject")
+        count, leaf, ms = count_new_leaves(
             client,
-            subject_id=eff_subject,
+            subject_id=subject,
             watermark=entry,
-            cap=cap,
+            cap=max(cfg.consolidate_count, cfg.consolidate_idle_count),
             timeout=timeout,
         )
-
-        reason: str | None = None
-        if leaf_count >= cfg.consolidate_count:
+        if count >= cfg.consolidate_count:
             reason = "count"
-        elif idle_due and leaf_count >= cfg.consolidate_idle_count:
+        elif idle_due and count >= cfg.consolidate_idle_count:
             reason = "idle"
-
-        if reason is None:
-            mutate_consolidation_entry(cfg, lambda cur: {**cur, "lastCheckedAt": at_ms})
-            return {
-                "triggered": False,
-                "reason": "below_threshold",
-                "count": leaf_count,
-            }
-
-        since = (
-            entry.get("lastConsolidatedAt")
-            if isinstance(entry.get("lastConsolidatedAt"), str)
-            else None
+        else:
+            return finish("below_threshold", count=count)
+        if not owns(read_consolidation_entry(cfg)):
+            return {"triggered": False, "reason": "lost_reservation"}
+        response = client.consolidate(
+            since=entry.get("lastConsolidatedAt"), timeout=timeout
         )
-        res = client.consolidate(since=since, timeout=timeout)
-        task_ids = (
-            res.get("task_ids")
-            if isinstance(res, dict) and isinstance(res.get("task_ids"), list)
-            else []
+        task_ids = response.get("task_ids")
+        if (
+            not isinstance(task_ids, list)
+            or not task_ids
+            or not all(isinstance(t, str) and t.strip() for t in task_ids)
+        ):
+            raise ValueError("missing task receipt")
+        entry.update(
+            pendingTaskId=task_ids[0],
+            pendingSince=_iso_from_ms((ms if ms is not None else at_ms) + 1),
+            pendingQueuedAt=at_ms,
         )
-        next_since = _iso_from_ms(
-            (max_leaf_ms if max_leaf_ms is not None else at_ms) + 1
-        )
-
-        def _record(cur: dict[str, Any]) -> dict[str, Any]:
-            nxt = dict(cur)
-            nxt["lastCheckedAt"] = at_ms
-            if task_ids:
-                nxt["pendingTaskId"] = str(task_ids[0])
-                wm = _max_id(cur.get("lastWatermarkId"), max_leaf_id)
-                if wm:
-                    nxt["pendingWatermarkId"] = wm
-                nxt["pendingSince"] = next_since
-                nxt["pendingQueuedAt"] = at_ms
-            else:
-                wm = _max_id(cur.get("lastWatermarkId"), max_leaf_id)
-                if wm:
-                    nxt["lastWatermarkId"] = wm
-                nxt["lastConsolidatedAt"] = next_since
-                for k in (
-                    "pendingTaskId",
-                    "pendingWatermarkId",
-                    "pendingSince",
-                    "pendingQueuedAt",
-                ):
-                    nxt.pop(k, None)
-            return nxt
-
-        mutate_consolidation_entry(cfg, _record)
-        return {
-            "triggered": True,
-            "reason": reason,
-            "count": leaf_count,
-            "task_ids": task_ids,
-        }
-    except Exception as err:
-        logger.debug("[everos] consolidation check failed (ignored): %s", err)
-        return {"triggered": False, "reason": "error", "error": str(err)}
+        if wm := _max_id(entry.get("lastWatermarkId"), leaf):
+            entry["pendingWatermarkId"] = wm
+        return finish(reason, count=count, task_ids=task_ids)
+    except Exception:
+        logger.debug("consolidation check failed, deferring retry")
+        return finish("error")

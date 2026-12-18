@@ -2330,6 +2330,7 @@ class Everos2Client:
         return res if isinstance(res, dict) else {}
 
     def get_profile(self, *, timeout: float = SHORT_TIMEOUT_S) -> Any:
+        deadline = time.monotonic() + timeout
         lines: list[str] = []
         cursor: str | None = None
         for _ in range(20):
@@ -2341,7 +2342,10 @@ class Everos2Client:
             if cursor:
                 params["cursor"] = cursor
             qs = urllib.parse.urlencode(params)
-            data = self._api("GET", f"/memories?{qs}", timeout=timeout)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            data = self._api("GET", f"/memories?{qs}", timeout=remaining)
             if not isinstance(data, dict):
                 break
             items = data.get("items")

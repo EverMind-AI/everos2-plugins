@@ -1,4 +1,4 @@
-import { hasMemoryCleanupCall, isSetupMessage, omitMemoryCleanupTurns } from "./credentials.js";
+import { hasMemoryCleanupCall, isSetupMessage } from "./credentials.js";
 import fs from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -154,7 +154,7 @@ function extractEncryptedCompaction(entry) {
 }
 
 /** Convert a scanned compaction record to an EverOS `role: "compaction"` message (empty summary on Codex). */
-export function compactionMessage(compaction) {
+export function compactionMessage(compaction, { empty = false } = {}) {
   const msg = {
     message_id: `compaction:${compaction.id}`.slice(0, MESSAGE_ID_MAX_LEN),
     sender_id: "host",
@@ -162,7 +162,7 @@ export function compactionMessage(compaction) {
     timestamp: compaction.timestamp,
     content: "",
   };
-  if (compaction.encrypted) {
+  if (!empty && compaction.encrypted) {
     msg.attachments = [
       {
         name: COMPACTION_ATTACHMENT_NAME,
@@ -446,7 +446,11 @@ export async function transcriptFloor(filePath) {
   return { path: filePath, ino: scan.ino, fileId: scan.fileId, entryIndex: scan.lastEntryIndex };
 }
 
-function toEverosMessagesIndexed(entries, entryIndices, { userId, agentId, userPrompt, knownToolCalls, filterCleanup = true } = {}) {
+function toEverosMessagesIndexed(
+  entries,
+  entryIndices,
+  { userId, agentId, userPrompt, knownToolCalls, filterCleanup = true, onCleanupCall, onUserStart } = {},
+) {
   if (parseCommand(userPrompt)) return [];
   const rows = [];
   const openResults = new Map();
@@ -549,13 +553,31 @@ function toEverosMessagesIndexed(entries, entryIndices, { userId, agentId, userP
       : s;
   const known = knownToolCalls ?? new Set();
   const kept = [];
+  let bucket = [];
+  let bucketDirty = false;
+  let anonTurnStart = null;
+  const flushBucket = () => {
+    if (bucket.length && !bucketDirty) kept.push(...bucket);
+    bucket = [];
+    bucketDirty = false;
+  };
   for (const row of rows) {
     const message = row.message;
+    if (message.role === "user") {
+      if (filterCleanup) flushBucket();
+      anonTurnStart = row.entryIndex;
+      onUserStart?.(row.entryIndex);
+    }
+    if (hasMemoryCleanupCall(message)) {
+      onCleanupCall?.(anonTurnStart, row.entryIndex);
+      bucketDirty = true;
+    }
     if (isSetupMessage(message)) continue;
     if (message.role === "assistant") for (const call of message.tool_calls ?? []) known.add(call.id);
     if (message.role === "tool" && !known.has(message.tool_call_id)) continue;
-    kept.push({
+    const outRow = {
       ...row,
+      anonTurnStart,
       message: {
         ...message,
         content: redact(message.content),
@@ -568,9 +590,12 @@ function toEverosMessagesIndexed(entries, entryIndices, { userId, agentId, userP
             }
           : {}),
       },
-    });
+    };
+    if (filterCleanup) bucket.push(outRow);
+    else kept.push(outRow);
   }
-  return filterCleanup ? omitMemoryCleanupTurns(kept, (r) => r.message) : kept;
+  if (filterCleanup) flushBucket();
+  return kept;
 }
 
 export function toEverosMessages(entries, options = {}) {
@@ -588,10 +613,11 @@ function shouldIncludeCompaction(compaction, policy) {
 /** Shared by `readAllMessages` and `/sync`, preserving each message's individual JSONL entryIndex. */
 export function scanToTaggedMessages(
   scan,
-  { userId, agentId, prompts, includeCompactions = "all" } = {},
+  { userId, agentId, prompts, includeCompactions = "all", emptyCompactionSummary = false } = {},
 ) {
   const staged = [];
   const knownByTurn = new Map();
+  const turnFirstIndex = new Map();
   const cleanupTurns = new Set();
   let anonTurnId = null;
   let anonSeq = 0;
@@ -604,23 +630,47 @@ export function scanToTaggedMessages(
     if (event.turnId) anonTurnId = null;
     const tid = event.turnId ?? "__none__";
     if (!knownByTurn.has(tid)) knownByTurn.set(tid, new Set());
+    const rawCleanupCalls = [];
+    let lastUserStart = null;
     const rows = toEverosMessagesIndexed(event.entries, event.entryIndices, {
       userId,
       agentId,
       userPrompt: prompts?.[event.turnId],
       knownToolCalls: knownByTurn.get(tid),
       filterCleanup: false,
+      onCleanupCall: (turnStartIdx, callIdx) => rawCleanupCalls.push({ turnStartIdx, callIdx }),
+      onUserStart: (idx) => { lastUserStart = idx; },
     });
+    if (event.turnId && !turnFirstIndex.has(event.turnId)) {
+      turnFirstIndex.set(event.turnId, scan?.turnStart?.get(event.turnId) ?? event.startIndex);
+    }
+    const resolveAnonId = (turnStartIdx) => {
+      if (turnStartIdx !== null && turnStartIdx !== undefined) {
+        anonTurnId = `\0anon:s:${turnStartIdx}`;
+        return anonTurnId;
+      }
+      if (!anonTurnId) {
+        anonSeq += 1;
+        anonTurnId = `\0anon:${anonSeq}`;
+      }
+      return anonTurnId;
+    };
+    for (const { turnStartIdx, callIdx } of rawCleanupCalls) {
+      const targetTid = event.turnId
+        ?? (turnStartIdx !== null && turnStartIdx !== undefined ? `\0anon:s:${turnStartIdx}` : resolveAnonId(null));
+      const start = turnStartIdx ?? callIdx;
+      const prevFirst = turnFirstIndex.get(targetTid);
+      if (prevFirst === undefined || start < prevFirst) {
+        turnFirstIndex.set(targetTid, start);
+      }
+      cleanupTurns.add(targetTid);
+    }
     for (const row of rows) {
-      let logicalTurnId;
-      if (event.turnId) {
-        logicalTurnId = event.turnId;
-      } else {
-        if (row.message.role === "user" || !anonTurnId) {
-          anonSeq += 1;
-          anonTurnId = `\0anon:${anonSeq}`;
-        }
-        logicalTurnId = anonTurnId;
+      const logicalTurnId = event.turnId ?? resolveAnonId(row.anonTurnStart);
+      const prevFirst = turnFirstIndex.get(logicalTurnId);
+      const rowStart = row.anonTurnStart ?? row.entryIndex;
+      if (prevFirst === undefined || rowStart < prevFirst) {
+        turnFirstIndex.set(logicalTurnId, rowStart);
       }
       if (hasMemoryCleanupCall(row.message)) cleanupTurns.add(logicalTurnId);
       staged.push({
@@ -631,6 +681,14 @@ export function scanToTaggedMessages(
         logicalTurnId,
       });
     }
+    if (!event.turnId && lastUserStart !== null) {
+      anonTurnId = `\0anon:s:${lastUserStart}`;
+    }
+  }
+
+  let firstCleanupStart = Infinity;
+  for (const tid of cleanupTurns) {
+    firstCleanupStart = Math.min(firstCleanupStart, turnFirstIndex.get(tid) ?? Infinity);
   }
 
   const out = [];
@@ -638,7 +696,9 @@ export function scanToTaggedMessages(
     if (item.kind === "compaction") {
       if (shouldIncludeCompaction(item.compaction, includeCompactions)) {
         out.push({
-          message: compactionMessage(item.compaction),
+          message: compactionMessage(item.compaction, {
+            empty: emptyCompactionSummary || item.compaction.entryIndex >= firstCleanupStart,
+          }),
           entryIndex: item.compaction.entryIndex,
           turnId: null,
           compactionId: item.compaction.id,
@@ -665,39 +725,121 @@ export function scanToTaggedMessages(
 export function turnToTaggedMessages(
   scan,
   turnId,
-  { userId, agentId, prompts, allowedCompactions = new Set() } = {},
+  { userId, agentId, prompts, allowedCompactions = new Set(), emptyCompactionSummary = false } = {},
 ) {
-  const out = [];
+  const staged = [];
   const turnEnd = scan?.turnEnd?.get(turnId);
   const upper = turnEnd === undefined ? Infinity : turnEnd;
   const knownToolCalls = new Set();
+  const priorKnownByTurn = new Map();
+  const checkCleanupBefore = Boolean(allowedCompactions?.size && !emptyCompactionSummary);
+  const turnFirstIndex = new Map();
+  const cleanupTurns = new Set();
+  let anonTurnId = null;
+  let anonSeq = 0;
   let isCleanup = false;
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
       if (event.compaction.entryIndex <= upper && allowedCompactions.has(event.compaction.id)) {
-        out.push({
-          message: compactionMessage(event.compaction),
-          entryIndex: event.compaction.entryIndex,
-          turnId: null,
-          compactionId: event.compaction.id,
-        });
+        staged.push({ kind: "compaction", compaction: event.compaction });
       }
       continue;
     }
-    if (event.turnId !== turnId) continue;
+    if (event.turnId) anonTurnId = null;
+    if (event.turnId !== turnId) {
+      if (checkCleanupBefore && event.startIndex <= upper) {
+        const tid = event.turnId ?? "__none__";
+        if (!priorKnownByTurn.has(tid)) priorKnownByTurn.set(tid, new Set());
+        const rawCleanupCalls = [];
+        let lastUserStart = null;
+        const prior = toEverosMessagesIndexed(event.entries, event.entryIndices, {
+          userId,
+          agentId,
+          userPrompt: prompts?.[event.turnId],
+          knownToolCalls: priorKnownByTurn.get(tid),
+          filterCleanup: false,
+          onCleanupCall: (turnStartIdx, callIdx) => rawCleanupCalls.push({ turnStartIdx, callIdx }),
+          onUserStart: (idx) => { lastUserStart = idx; },
+        });
+        if (event.turnId && !turnFirstIndex.has(event.turnId)) {
+          turnFirstIndex.set(event.turnId, scan?.turnStart?.get(event.turnId) ?? event.startIndex);
+        }
+        const resolveAnonId = (turnStartIdx) => {
+          if (turnStartIdx !== null && turnStartIdx !== undefined) {
+            anonTurnId = `\0anon:s:${turnStartIdx}`;
+            return anonTurnId;
+          }
+          if (!anonTurnId) {
+            anonSeq += 1;
+            anonTurnId = `\0anon:${anonSeq}`;
+          }
+          return anonTurnId;
+        };
+        for (const { turnStartIdx, callIdx } of rawCleanupCalls) {
+          const targetTid = event.turnId
+            ?? (turnStartIdx !== null && turnStartIdx !== undefined ? `\0anon:s:${turnStartIdx}` : resolveAnonId(null));
+          const start = turnStartIdx ?? callIdx;
+          const prevFirst = turnFirstIndex.get(targetTid);
+          if (prevFirst === undefined || start < prevFirst) {
+            turnFirstIndex.set(targetTid, start);
+          }
+          cleanupTurns.add(targetTid);
+        }
+        for (const row of prior) {
+          const logicalTurnId = event.turnId ?? resolveAnonId(row.anonTurnStart);
+          const prevFirst = turnFirstIndex.get(logicalTurnId);
+          const rowStart = row.anonTurnStart ?? row.entryIndex;
+          if (prevFirst === undefined || rowStart < prevFirst) {
+            turnFirstIndex.set(logicalTurnId, rowStart);
+          }
+          if (hasMemoryCleanupCall(row.message)) cleanupTurns.add(logicalTurnId);
+        }
+        if (!event.turnId && lastUserStart !== null) {
+          anonTurnId = `\0anon:s:${lastUserStart}`;
+        }
+      }
+      continue;
+    }
+    let rawTargetCleanup = false;
     const rows = toEverosMessagesIndexed(event.entries, event.entryIndices, {
       userId,
       agentId,
       userPrompt: prompts?.[turnId],
       knownToolCalls,
       filterCleanup: false,
+      onCleanupCall: () => { rawTargetCleanup = true; },
     });
-    if (rows.some((r) => hasMemoryCleanupCall(r.message))) isCleanup = true;
+    if (!turnFirstIndex.has(turnId)) {
+      turnFirstIndex.set(turnId, scan?.turnStart?.get(turnId) ?? event.startIndex);
+    }
+    if (rawTargetCleanup || rows.some((r) => hasMemoryCleanupCall(r.message))) {
+      isCleanup = true;
+      cleanupTurns.add(turnId);
+    }
     for (const row of rows) {
-      out.push({ message: row.message, entryIndex: row.entryIndex, turnId, compactionId: null });
+      staged.push({ kind: "message", message: row.message, entryIndex: row.entryIndex });
     }
   }
-  return isCleanup ? [] : out;
+  if (isCleanup) return [];
+
+  let firstCleanupStart = Infinity;
+  for (const tid of cleanupTurns) {
+    firstCleanupStart = Math.min(firstCleanupStart, turnFirstIndex.get(tid) ?? Infinity);
+  }
+
+  return staged.map((item) => {
+    if (item.kind === "compaction") {
+      return {
+        message: compactionMessage(item.compaction, {
+          empty: emptyCompactionSummary || item.compaction.entryIndex >= firstCleanupStart,
+        }),
+        entryIndex: item.compaction.entryIndex,
+        turnId: null,
+        compactionId: item.compaction.id,
+      };
+    }
+    return { message: item.message, entryIndex: item.entryIndex, turnId, compactionId: null };
+  });
 }
 
 function looksComplete(turn) {
@@ -711,11 +853,11 @@ function looksComplete(turn) {
 
 export async function readAllMessages(
   filePath,
-  { userId, agentId, prompts, includeCompactions = "all" } = {},
+  { userId, agentId, prompts, includeCompactions = "all", emptyCompactionSummary = false } = {},
 ) {
   if (!filePath) return [];
   const scan = await scanCompactions(filePath);
-  return scanToTaggedMessages(scan, { userId, agentId, prompts, includeCompactions })
+  return scanToTaggedMessages(scan, { userId, agentId, prompts, includeCompactions, emptyCompactionSummary })
     .map((x) => x.message);
 }
 

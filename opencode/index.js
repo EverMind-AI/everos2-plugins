@@ -7,10 +7,12 @@ import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
 import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
 import {
+  compactionMessage,
+  firstCleanupStartIndex,
   observeHostCompaction,
   prepareCaptureGuard,
 } from "./hooks/scripts/lib/generic-transcript.js";
-import { extractText, parseTimestampMs, redactInviteCodes } from "./hooks/scripts/lib/generic-turn.js";
+import { extractText, parseTimestampMs } from "./hooks/scripts/lib/generic-turn.js";
 import { sessionNotice } from "./hooks/scripts/lib/notice.js";
 import { recall } from "./hooks/scripts/lib/recall.js";
 import { writeCapturedTurn } from "./hooks/scripts/lib/generic-capture.js";
@@ -306,13 +308,21 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         const sessionId = props.sessionID ?? props.sessionId ?? props.info?.sessionID ?? props.info?.sessionId ?? props.info?.id ?? "default";
 
         if (event.type === "message.updated" && props.info?.role === "assistant") {
+          if (props.info?.summary) return;
           const detail = readStateDetail(config.dataDir, sessionId);
           if (!detail.ok || !detail.state.upload) return;
-          const text = extractText(props.parts ?? props.info?.content ?? "");
-          if (text) {
+          const rawContent = Array.isArray(props.parts) ? props.parts : (props.info?.content ?? "");
+          const toolCalls = props.info?.tool_calls ?? props.info?.toolCalls;
+          const text = extractText(rawContent);
+          const hasToolPart = Array.isArray(rawContent)
+            && rawContent.some((part) => part && typeof part === "object"
+              && (part.type === "tool" || part.type === "tool_use" || part.type === "toolCall"
+                || part.type === "tool-call" || part.type === "tool_call" || part.type === "function_call"));
+          if (text || hasToolPart || (Array.isArray(toolCalls) && toolCalls.length > 0)) {
             recordSessionMessage(sessionId, {
               role: "assistant",
-              content: text,
+              content: Array.isArray(rawContent) ? rawContent : text,
+              ...(Array.isArray(toolCalls) && toolCalls.length > 0 ? { toolCalls } : {}),
               id: props.info.id,
               ts: parseTimestampMs(props.info?.time?.created) ?? Date.now(),
             });
@@ -374,33 +384,34 @@ export const EverosPlugin = async (pluginCtx = {}) => {
           const connKey = connectionKey(config);
           if (event.type === "session.compacted") {
             let cmp;
+            let scan;
+            let blank = Boolean(detail.ok && detail.state.hadOffGap);
             if (clientApi?.session?.messages) {
               // The real event only carries sessionID. Resolve its persisted
               // summary row so event capture, sync, and restart use one ID/index.
               await loadHostHistory(sessionId);
-              cmp = (await scanCompactions(sessionId)).compactions.at(-1);
-              if (cmp && detail.ok && detail.state.hadOffGap) cmp = { ...cmp, summary: "" };
+              scan = await scanCompactions(sessionId);
+              cmp = scan.compactions.at(-1);
+              if (cmp && cmp.entryIndex >= firstCleanupStartIndex(scan)) blank = true;
+              if (cmp && blank) cmp = { ...cmp, summary: "" };
             } else {
+              const preScan = await scanCompactions(sessionId);
+              if (firstCleanupStartIndex(preScan) < Infinity) blank = true;
               cmp = recordCompaction(sessionId, {
                 id: props.id ?? props.compactionID,
                 ts: parseTimestampMs(props.time ?? props.timestamp),
-                summary: detail.ok && detail.state.hadOffGap ? "" : (props.summary ?? ""),
+                summary: blank ? "" : (props.summary ?? ""),
               });
+              scan = await scanCompactions(sessionId);
             }
             if (cmp) {
               observeHostCompaction(config.dataDir, sessionId, cmp, { fileId: `mem:opencode:${sessionId}`, connKey });
               if (isConnected(config) && detail.ok && detail.state.upload) {
                 const engine = createClient(config);
-                const cmpMsg = {
-                  message_id: cmp.id,
-                  role: "compaction",
-                  sender_id: "system",
-                  content: detail.state.hadOffGap ? "" : redactInviteCodes(cmp.summary),
-                  timestamp: cmp.ts,
-                };
+                const cmpMsg = compactionMessage(cmp, { empty: blank });
                 await writeCapturedTurn(engine, {
                   guard: { state: detail.state, privacyGen: detail.state.privacyGen ?? 0, connKey },
-                  scan: await scanCompactions(sessionId), transcriptPath: sessionId,
+                  scan, transcriptPath: sessionId,
                   tagged: [{ message: cmpMsg, entryIndex: cmp.entryIndex, compactionId: cmp.id }],
                   hostSessionId: sessionId, dataDir: config.dataDir, cwd: baseCwd, memory: config.memory,
                   signal: deadline(FLUSH_DISPATCH_MS), debug,

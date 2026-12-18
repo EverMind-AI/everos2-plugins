@@ -17,6 +17,7 @@ import {
   ensureConnectionScope,
   mutateState,
   readStateDetail,
+  sessionIdFor,
   updateState,
 } from "./lib/state.js";
 import {
@@ -143,6 +144,7 @@ runHook("Stop", async (input, ctx) => {
     return undefined;
   }
   const stateAfter = afterDetail.state;
+  const rotated = info.id !== sessionIdFor(sessionId);
 
   const eligibleComps = compactionsForTurn(scan, turnId, stateAfter, transcriptPath, {
     onlyMidTurn: onlyMidTurnComps,
@@ -153,6 +155,7 @@ runHook("Stop", async (input, ctx) => {
     agentId: AGENT_NAME,
     prompts: stateAfter.prompts,
     allowedCompactions: allowedCompIds,
+    emptyCompactionSummary: Boolean(stateAfter.hadOffGap || rotated),
   });
   const hasTurnMsg = tagged.some((t) => !t.compactionId);
   if (!hasTurnMsg) {

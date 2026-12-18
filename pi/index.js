@@ -4,10 +4,12 @@ import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
 import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
 import { readLegacyAliases } from "./hooks/scripts/lib/history-ids.js";
 import {
+  compactionMessage,
+  firstCleanupStartIndex,
   observeHostCompaction,
   prepareCaptureGuard,
 } from "./hooks/scripts/lib/generic-transcript.js";
-import { parseTimestampMs, redactInviteCodes, toEverosTurnMessages } from "./hooks/scripts/lib/generic-turn.js";
+import { parseTimestampMs, toEverosTurnMessages } from "./hooks/scripts/lib/generic-turn.js";
 import { sessionNotice } from "./hooks/scripts/lib/notice.js";
 import { recall } from "./hooks/scripts/lib/recall.js";
 import { writeCapturedTurn } from "./hooks/scripts/lib/generic-capture.js";
@@ -293,31 +295,32 @@ export default function everosPiExtension(pi) {
       const connKey = connectionKey(config);
       if (!ending) {
         let cmp;
+        let scan;
+        let blank = Boolean(detail.ok && detail.state.hadOffGap);
         if (typeof ctx.sessionManager?.getBranch === "function") {
           loadHostHistory(ctx);
-          cmp = (await scanCompactions(sessionId)).compactions.at(-1);
-          if (cmp && detail.ok && detail.state.hadOffGap) cmp = { ...cmp, summary: "" };
+          scan = await scanCompactions(sessionId);
+          cmp = scan.compactions.at(-1);
+          if (cmp && cmp.entryIndex >= firstCleanupStartIndex(scan)) blank = true;
+          if (cmp && blank) cmp = { ...cmp, summary: "" };
         } else {
+          const preScan = await scanCompactions(sessionId);
+          if (firstCleanupStartIndex(preScan) < Infinity) blank = true;
           cmp = recordCompaction(sessionId, {
             id: event?.id ?? event?.compactionId,
             ts: parseTimestampMs(event?.timestamp),
-            summary: detail.ok && detail.state.hadOffGap ? "" : (event?.summary ?? ""),
+            summary: blank ? "" : (event?.summary ?? ""),
           });
+          scan = await scanCompactions(sessionId);
         }
         if (cmp) {
           observeHostCompaction(config.dataDir, sessionId, cmp, { fileId: `mem:pi:${sessionId}`, connKey });
           if (isConnected(config) && detail.ok && detail.state.upload) {
             const client = createClient(config);
-            const cmpMsg = {
-              message_id: cmp.id,
-              role: "compaction",
-              sender_id: "system",
-              content: detail.state.hadOffGap ? "" : redactInviteCodes(cmp.summary),
-              timestamp: cmp.ts,
-            };
+            const cmpMsg = compactionMessage(cmp, { empty: blank });
             await writeCapturedTurn(client, {
               guard: { state: detail.state, privacyGen: detail.state.privacyGen ?? 0, connKey },
-              scan: await scanCompactions(sessionId), transcriptPath: sessionId,
+              scan, transcriptPath: sessionId,
               tagged: [{ message: cmpMsg, entryIndex: cmp.entryIndex, compactionId: cmp.id }],
               hostSessionId: sessionId, dataDir: config.dataDir, cwd, memory: config.memory,
               signal: deadline(FLUSH_DISPATCH_MS), debug,

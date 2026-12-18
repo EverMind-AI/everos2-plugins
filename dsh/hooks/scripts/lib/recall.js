@@ -34,6 +34,26 @@ const MIN_REMAINING_MS = 200;
 const MIN_SERVER_BUDGET_MS = 100;
 const MAX_SERVER_BUDGET_MS = 60000;
 
+/** Optional profile data cannot use up the search deadline, even on a stuck transport. */
+export async function readProfile(client, signal, timeoutMs = 1500) {
+  const limit = AbortSignal.any([signal, deadline(timeoutMs)]);
+  if (limit.aborted) return null;
+  let stop;
+  try {
+    return await Promise.race([
+      client.getProfile(limit),
+      new Promise(resolve => {
+        stop = () => resolve(null);
+        limit.addEventListener("abort", stop, { once: true });
+      }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    if (stop) limit.removeEventListener("abort", stop);
+  }
+}
+
 function sameCursor(a, b) {
   if (!a && !b) return true;
   if (!a || !b) return false;
@@ -427,7 +447,7 @@ export async function recall(input, { config, debug }) {
   });
 
   const [found, profile] = await Promise.all([search, wantProfile
-    ? client.getProfile(signal).catch((error) => { debug(`profile fetch failed: ${error.message}`); return null; })
+    ? readProfile(client, signal, Math.min(1500, Math.floor(remaining.remainingMs / 4)))
     : null]);
   if (found === null) {
     const afterErr = readStateDetail(config.dataDir, sessionId);

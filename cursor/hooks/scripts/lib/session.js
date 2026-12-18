@@ -329,7 +329,12 @@ export async function writeTurn(
   }
   const rotated = engineSessionIdFor(dataDir, hostSessionId) !== sessionIdFor(hostSessionId);
   const effectiveMessages = rotated
-    ? messages.map((m) => (m?.role === "compaction" && m.content ? { ...m, content: "" } : m))
+    ? messages.map((m) => {
+      if (m?.role !== "compaction") return m;
+      if (!m.content && !m.attachments?.length) return m;
+      const { attachments: _attachments, ...rest } = m;
+      return { ...rest, content: "" };
+    })
     : messages;
   const written = await addMessages(client, {
     hostSessionId,

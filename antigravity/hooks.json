@@ -4,7 +4,7 @@
       {
         "type": "command",
         "command": "sh ./hooks/node.sh session-start.js",
-        "timeout": 10
+        "timeout": 16
       }
     ],
     "PreInvocation": [
