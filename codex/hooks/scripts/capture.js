@@ -9,11 +9,12 @@ import {
   hasTrustedFrontier,
   isTurnAuthorizedForCapture,
 } from "./lib/compaction.js";
-import { createBatchCommitter, recordCapturedContext } from "./lib/progress.js";
+import { createBatchCommitter, isAlreadyCommittedTurn, recordCapturedContext } from "./lib/progress.js";
 import { createClient, deadline } from "./lib/everos.js";
 import { ensureSessionDetail, writeTurn } from "./lib/session.js";
 import {
   connectionKey,
+  engineSessionIdFor,
   ensureConnectionScope,
   mutateState,
   readStateDetail,
@@ -117,6 +118,17 @@ runHook("Stop", async (input, ctx) => {
     return undefined;
   }
 
+  const alreadyCommitted = isAlreadyCommittedTurn(recheckBeforeOpen.state, scan, turnId, transcriptPath, turnPreview);
+  const engineIdBefore = engineSessionIdFor(config.dataDir, sessionId);
+  if (
+    alreadyCommitted
+    && recheckBeforeOpen.state.committedEngineSessionId
+    && recheckBeforeOpen.state.committedEngineSessionId !== engineIdBefore
+  ) {
+    debug(`capture skipped for ${turnId}: already-committed turn belongs to pre-rotation session`);
+    return undefined;
+  }
+
   const info = await ensureSessionDetail(client, {
     hostSessionId: sessionId,
     dataDir: config.dataDir,
@@ -125,6 +137,10 @@ runHook("Stop", async (input, ctx) => {
     signal: captureSignal,
     debug,
   });
+  if (alreadyCommitted && info.id !== engineIdBefore) {
+    debug(`capture skipped for ${turnId}: already-committed turn will not be re-uploaded into 410-rotated session`);
+    return undefined;
+  }
   const sessionOpened = true;
   if (!trustedBeforeOpen && info.lastSeq > 0) {
     onlyMidTurnComps = true;
@@ -178,8 +194,9 @@ runHook("Stop", async (input, ctx) => {
     debug,
     expectedPrivacyGen: captureGen,
     expectedConnKey: connKey,
+    skipIfRotated: alreadyCommitted,
     onBatchCommitted: createBatchCommitter({
-      ...progress, tagged, initialFileId: stateBefore.committedFileId, onPersistenceFailure,
+      ...progress, tagged, capturedTurn: turnId, initialFileId: stateBefore.committedFileId, onPersistenceFailure,
     }),
     onPersistenceFailure,
     sessionOpened,

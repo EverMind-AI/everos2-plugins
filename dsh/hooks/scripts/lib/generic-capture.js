@@ -1,5 +1,5 @@
 /** Persist the exact snapshot captured by a generic host, even if a later event arrives during HTTP. */
-import { createBatchCommitter } from "./progress.js";
+import { createBatchCommitter, isAlreadyCommittedTurn } from "./progress.js";
 import { writeTurn } from "./session.js";
 import { engineSessionIdFor } from "./state.js";
 
@@ -16,22 +16,14 @@ function pendingEntries(tagged, state, scan, turnId, transcriptPath) {
   return index >= 0 && index < tagged.length - 1 ? tagged.slice(index + 1) : tagged;
 }
 
-function isAlreadyCommittedTurn(state, scan, turnId, transcriptPath) {
-  if (!turnId || !scan?.fileId || scan.fileId !== state.committedFileId) return false;
-  if (state.committedTranscriptPath !== transcriptPath) return false;
-  if (state.lastCommittedTurnId !== turnId) return false;
-  const endIdx = scan.turnEnd?.get(turnId);
-  return Number.isInteger(endIdx) && Number.isInteger(state.lastCommittedEntryIndex)
-    && endIdx <= state.lastCommittedEntryIndex;
-}
-
 /** In-memory hosts can only prove the end position after the entire turn succeeds. */
 export async function writeCapturedTurn(client, {
   guard, scan, turnId, transcriptPath, tagged, messages, ...options
 }) {
   const { dataDir, hostSessionId: sessionId } = options;
   const { privacyGen, connKey, state } = guard;
-  const alreadyCommitted = Boolean(tagged?.length) && isAlreadyCommittedTurn(state, scan, turnId, transcriptPath);
+  const alreadyCommitted = Boolean(tagged?.length)
+    && isAlreadyCommittedTurn(state, scan, turnId, transcriptPath, tagged);
   const currentEngineId = engineSessionIdFor(dataDir, sessionId);
   if (
     alreadyCommitted

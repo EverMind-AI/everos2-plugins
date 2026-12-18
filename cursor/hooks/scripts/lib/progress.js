@@ -21,6 +21,24 @@ function markComplete(next, scan, turnId) {
   if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
 }
 
+/** Whether `turnId` in this transcript file has already been fully committed. */
+export function isAlreadyCommittedTurn(state, scan, turnId, transcriptPath, tagged = null) {
+  if (!turnId || !scan?.fileId || scan.fileId !== state.committedFileId) return false;
+  if (state.committedTranscriptPath !== transcriptPath) return false;
+  let endIdx = -1;
+  if (Array.isArray(tagged)) {
+    for (const entry of tagged) {
+      if (!entry?.compactionId && Number.isInteger(entry?.entryIndex)) {
+        endIdx = Math.max(endIdx, entry.entryIndex);
+      }
+    }
+  }
+  if (endIdx < 0) endIdx = scan.turnEnd?.get(turnId);
+  if (!Number.isInteger(endIdx) || !Number.isInteger(state.lastCommittedEntryIndex)) return false;
+  if (endIdx > state.lastCommittedEntryIndex) return false;
+  return state.lastCommittedTurnId === turnId || endIdx < state.lastCommittedEntryIndex;
+}
+
 /** Compute the next state from a confirmed batch. Never mutate the caller's snapshot. */
 export function advanceCommittedBatch(current, batch, {
   scan, transcriptPath, compactions, resetEngine = false, sync = false, completedTurn, engineSessionId = null,
