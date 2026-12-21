@@ -80,9 +80,18 @@ function workspaceAnchors(cwd) {
     const directory = fs.realpathSync(cwd);
     if (!fs.statSync(directory).isDirectory()) return null;
     fs.accessSync(directory, fs.constants.R_OK | fs.constants.X_OK);
-    const git = args => execFileSync("git", ["-C", directory, ...args], {
+    const probe = args => execFileSync("git", ["-C", directory, ...args], {
       encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "pipe"],
     }).trim();
+    // A cold Git process can miss the deadline. Retry that read once before
+    // the preview caches unknown evidence for every session in the directory.
+    const git = args => {
+      try { return probe(args); }
+      catch (error) {
+        if (error.code !== "ETIMEDOUT") throw error;
+        return probe(args);
+      }
+    };
     let top;
     try { top = git(["rev-parse", "--show-toplevel"]); }
     catch (error) {

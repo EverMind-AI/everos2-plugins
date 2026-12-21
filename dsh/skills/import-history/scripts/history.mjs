@@ -1142,6 +1142,10 @@ function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, connKey, d
       requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
       ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
     } : {};
+    if (denied && protect && cur.prompts?._lastPrompt) {
+      gap.prompts = { ...cur.prompts };
+      for (const key of ["_lastPrompt", "_lastRecalledSig", "_lastGenerationId", "_lastTurnTs"]) delete gap.prompts[key];
+    }
     if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
@@ -2681,6 +2685,10 @@ function recordTurnAuth2(dataDir, hostSessionId, turnId, { privacyGen, connKey, 
       requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
       ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
     } : {};
+    if (denied && protect && cur.prompts?._lastPrompt) {
+      gap.prompts = { ...cur.prompts };
+      for (const key of ["_lastPrompt", "_lastRecalledSig", "_lastGenerationId", "_lastTurnTs"]) delete gap.prompts[key];
+    }
     if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
@@ -4459,6 +4467,10 @@ function recordTurnAuth3(dataDir, hostSessionId, turnId, { privacyGen, connKey, 
       requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
       ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
     } : {};
+    if (denied && protect && cur.prompts?._lastPrompt) {
+      gap.prompts = { ...cur.prompts };
+      for (const key of ["_lastPrompt", "_lastRecalledSig", "_lastGenerationId", "_lastTurnTs"]) delete gap.prompts[key];
+    }
     if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
@@ -5792,6 +5804,10 @@ function recordTurnAuth4(dataDir, hostSessionId, turnId, { privacyGen, connKey, 
       requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
       ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
     } : {};
+    if (denied && protect && cur.prompts?._lastPrompt) {
+      gap.prompts = { ...cur.prompts };
+      for (const key of ["_lastPrompt", "_lastRecalledSig", "_lastGenerationId", "_lastTurnTs"]) delete gap.prompts[key];
+    }
     if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
@@ -7321,6 +7337,10 @@ function recordTurnAuth5(dataDir, hostSessionId, turnId, { privacyGen, connKey, 
       requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
       ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
     } : {};
+    if (denied && protect && cur.prompts?._lastPrompt) {
+      gap.prompts = { ...cur.prompts };
+      for (const key of ["_lastPrompt", "_lastRecalledSig", "_lastGenerationId", "_lastTurnTs"]) delete gap.prompts[key];
+    }
     if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
@@ -8807,6 +8827,10 @@ function recordTurnAuth6(dataDir, hostSessionId, turnId, { privacyGen, connKey, 
       requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
       ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
     } : {};
+    if (denied && protect && cur.prompts?._lastPrompt) {
+      gap.prompts = { ...cur.prompts };
+      for (const key of ["_lastPrompt", "_lastRecalledSig", "_lastGenerationId", "_lastTurnTs"]) delete gap.prompts[key];
+    }
     if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
@@ -10645,6 +10669,10 @@ function recordTurnAuth7(dataDir, hostSessionId, turnId, { privacyGen, connKey, 
       requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : void 0,
       ...protect ? { protectHistory: true, privacyFloor: void 0 } : {}
     } : {};
+    if (denied && protect && cur.prompts?._lastPrompt) {
+      gap.prompts = { ...cur.prompts };
+      for (const key of ["_lastPrompt", "_lastRecalledSig", "_lastGenerationId", "_lastTurnTs"]) delete gap.prompts[key];
+    }
     if (!turnId) return { ...cur, ...gap };
     const auth = {
       ...cur.turnAuth ?? {},
@@ -20424,11 +20452,19 @@ function workspaceAnchors(cwd) {
     const directory = fs19.realpathSync(cwd);
     if (!fs19.statSync(directory).isDirectory()) return null;
     fs19.accessSync(directory, fs19.constants.R_OK | fs19.constants.X_OK);
-    const git = (args) => execFileSync9("git", ["-C", directory, ...args], {
+    const probe = (args) => execFileSync9("git", ["-C", directory, ...args], {
       encoding: "utf8",
       timeout: 1e3,
       stdio: ["ignore", "pipe", "pipe"]
     }).trim();
+    const git = (args) => {
+      try {
+        return probe(args);
+      } catch (error) {
+        if (error.code !== "ETIMEDOUT") throw error;
+        return probe(args);
+      }
+    };
     let top;
     try {
       top = git(["rev-parse", "--show-toplevel"]);

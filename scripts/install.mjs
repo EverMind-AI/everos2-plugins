@@ -7,11 +7,9 @@
  *   node install.mjs <prepare|install|update|uninstall|check> [options]
  *
  *   --hosts <list>   claude-code,codex (default: each of the two whose CLI is on PATH)
- *   --source <src>   the marketplace: a local directory holding the marketplace
- *                    manifests (clients/plugins, or the repository root), or the
- *                    repository's git URL (https, ssh, git@host:path) or GitHub
- *                    owner/repo, read through the manifests at its root (default:
- *                    the directory above this script, clients/plugins)
+ *   --source <src>   a local plugin package (default: the directory above this
+ *                    script), or a plugin distribution git URL or GitHub
+ *                    owner/repo with the same manifests and hosts at its root
  *   --ref <ref>      branch or tag, git sources only (default: the remote's HEAD)
  *   --timeout <s>    limit for each host command, in seconds (default 120)
  *   --quiet          no progress on stderr
@@ -129,7 +127,7 @@ function resolveSource({ source, ref, command, hosts }) {
 }
 
 // A marketplace add can replace another marketplace with the same name.
-// Limit guided setup to the two published layouts and the selected host.
+// Validate the selected host in the standalone plugin package first.
 function validatePackage(source, name) {
   const codex = name === "codex";
   const manifest = codex ? ".agents/plugins/marketplace.json" : ".claude-plugin/marketplace.json";
@@ -138,7 +136,7 @@ function validatePackage(source, name) {
     const { name: plugin, source: location } = market.plugins[0];
     const dir = codex ? location.path : location;
     if (market.name === MARKETPLACE && market.plugins.length === 1 && plugin === "everos" &&
-        (!codex || location.source === "local") && [`./${name}`, `./clients/plugins/${name}`].includes(dir)) {
+        (!codex || location.source === "local") && dir === `./${name}`) {
       const file = path.join(source.value, dir, codex ? ".codex-plugin" : ".claude-plugin", "plugin.json");
       if (JSON.parse(fs.readFileSync(file, "utf8")).name === plugin) return;
     }
@@ -384,9 +382,8 @@ async function claudeCode(host, command, source) {
   }
   if (!market) {
     const target = source.kind === "git" && source.ref ? `${source.value}#${source.ref}` : source.value;
-    const isPluginsRepo = /everos2-plugins(?:\.git)?\/?$/i.test(source.value);
     const sparse = source.kind === "git"
-      ? ["--sparse", ".claude-plugin", isPluginsRepo ? "claude-code" : "clients/plugins/claude-code"]
+      ? ["--sparse", ".claude-plugin", "claude-code"]
       : [];
     await claude("marketplace", "add", target, ...sparse, "--json");
   } else if (command === "update" && source.kind === "git") {
@@ -458,9 +455,8 @@ async function codex(host, command, source) {
   }
   // `marketplace add` is a no-op for the same source and replaces another one.
   const ref = source.kind === "git" && source.ref ? ["--ref", source.ref] : [];
-  const isPluginsRepo = /everos2-plugins(?:\.git)?\/?$/i.test(source.value);
   const sparse = source.kind === "git"
-    ? ["--sparse", ".agents", "--sparse", isPluginsRepo ? "codex" : "clients/plugins/codex"]
+    ? ["--sparse", ".agents", "--sparse", "codex"]
     : [];
   const added = await cx(["marketplace", "add", source.value, ...ref, ...sparse, "--json"]);
   if (command === "update" && source.kind === "git" && added?.alreadyAdded) {
