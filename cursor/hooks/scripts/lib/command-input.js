@@ -2,6 +2,8 @@
 import { AGENT_NAME } from "./constants.js";
 
 const SESSION_CONTROLS = AGENT_NAME === "codex" || AGENT_NAME === "claude-code";
+// Desktop setup prompts are private even on hosts without natural-language pause/resume.
+const FILTER_SETUP = SESSION_CONTROLS || AGENT_NAME === "workbuddy" || AGENT_NAME === "qwenwork";
 
 // Changing a privacy preference requires a whole, literal user request. Neither
 // extracted snippets, quoted examples nor an agent-supplied session id qualify.
@@ -20,7 +22,7 @@ function recordingCommand(raw) {
 
 // Setup without a code still belongs in the host, never in automatic memory.
 export function setupRequest(prompt) {
-  return SESSION_CONTROLS && typeof prompt === "string" && (
+  return FILTER_SETUP && typeof prompt === "string" && (
     /\b(?:install|connect|join|set up|configure|sign in to)\b.{0,64}\beveros\b/i.test(prompt)
     || /(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u8fde\u4e0a|\u52a0\u5165|\u914d\u7f6e|\u767b\u5f55).{0,30}everos|everos.{0,30}(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u9080\u8bf7|\u767b\u5f55)/i.test(prompt)
   );

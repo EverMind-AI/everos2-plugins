@@ -27,18 +27,33 @@ import {
   hermesTranscript,
   lockPersonal as hermesLock,
   seal as hermesSeal,
-  syncHistory as hermesSync,
 } from "./hermes-sync.mjs";
 
+import { scanToTaggedMessages } from "../../cursor/hooks/scripts/lib/generic-transcript.js";
+import { syncSnapshot } from "./snapshot-sync.mjs";
+
+const workbuddyTranscript = { scanToTaggedMessages };
+
 export const adapters = {
+  qwenwork: {
+    transcript: claudeTranscript, syncHistory: syncSnapshot.bind(null, "qwenwork", claudeTranscript),
+    lockPersonal: claudeLock, seal: claudeSeal,
+  },
+  workbuddy: {
+    transcript: workbuddyTranscript, syncHistory: syncSnapshot.bind(null, "workbuddy", workbuddyTranscript),
+    lockPersonal: claudeLock, seal: claudeSeal,
+  },
   "claude-code": { transcript: claudeTranscript, syncHistory: claudeSync, lockPersonal: claudeLock, seal: claudeSeal },
   codex: { transcript: codexTranscript, syncHistory: codexSync, lockPersonal: codexLock, seal: codexSeal },
   antigravity: { transcript: agyTranscript, syncHistory: agySync, lockPersonal: agyLock, seal: agySeal },
   pi: { transcript: piTranscript, syncHistory: piSync, lockPersonal: piLock, seal: piSeal },
   opencode: { transcript: opencodeTranscript, syncHistory: opencodeSync, lockPersonal: opencodeLock, seal: opencodeSeal },
   dsh: { transcript: dshTranscript, syncHistory: dshSync, lockPersonal: dshLock, seal: dshSeal },
-  hermes: { transcript: hermesTranscript, syncHistory: hermesSync, lockPersonal: hermesLock, seal: hermesSeal },
+  hermes: {
+    transcript: hermesTranscript, syncHistory: syncSnapshot.bind(null, "hermes", hermesTranscript),
+    lockPersonal: hermesLock, seal: hermesSeal,
+  },
   cursor: { transcript: cursorTranscript, syncHistory: cursorSync, lockPersonal: cursorLock, seal: cursorSeal },
 };
 
-export const pluginHosts = ["claude-code", "codex", "cursor", "antigravity", "opencode", "pi", "dsh", "hermes"];
+export const pluginHosts = Object.keys(adapters);

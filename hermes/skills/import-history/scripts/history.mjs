@@ -397,7 +397,7 @@ import path15 from "node:path";
 import { randomUUID as randomUUID3 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs as parseArgs2 } from "node:util";
 
 // clients/plugins/scripts/history/review.mjs
 import { statSync } from "node:fs";
@@ -1179,6 +1179,7 @@ function stripInjectedMemory(text) {
 
 // clients/plugins/claude-code/hooks/scripts/lib/command-input.js
 var SESSION_CONTROLS = AGENT_NAME === "codex" || AGENT_NAME === "claude-code";
+var FILTER_SETUP = SESSION_CONTROLS || AGENT_NAME === "workbuddy" || AGENT_NAME === "qwenwork";
 function recordingCommand(raw) {
   if (!SESSION_CONTROLS || raw.length > 160 || /[\r\n]/.test(raw)) return null;
   const text = raw.replace(/[.!\u3002\uff01]+$/, "").trim().toLowerCase();
@@ -1192,7 +1193,7 @@ function recordingCommand(raw) {
   return null;
 }
 function setupRequest(prompt) {
-  return SESSION_CONTROLS && typeof prompt === "string" && (/\b(?:install|connect|join|set up|configure|sign in to)\b.{0,64}\beveros\b/i.test(prompt) || /(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u8fde\u4e0a|\u52a0\u5165|\u914d\u7f6e|\u767b\u5f55).{0,30}everos|everos.{0,30}(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u9080\u8bf7|\u767b\u5f55)/i.test(prompt));
+  return FILTER_SETUP && typeof prompt === "string" && (/\b(?:install|connect|join|set up|configure|sign in to)\b.{0,64}\beveros\b/i.test(prompt) || /(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u8fde\u4e0a|\u52a0\u5165|\u914d\u7f6e|\u767b\u5f55).{0,30}everos|everos.{0,30}(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u9080\u8bf7|\u767b\u5f55)/i.test(prompt));
 }
 var COMMAND = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
@@ -2722,6 +2723,7 @@ function stripInjectedMemory2(text) {
 
 // clients/plugins/codex/hooks/scripts/lib/command-input.js
 var SESSION_CONTROLS2 = AGENT_NAME2 === "codex" || AGENT_NAME2 === "claude-code";
+var FILTER_SETUP2 = SESSION_CONTROLS2 || AGENT_NAME2 === "workbuddy" || AGENT_NAME2 === "qwenwork";
 function recordingCommand2(raw) {
   if (!SESSION_CONTROLS2 || raw.length > 160 || /[\r\n]/.test(raw)) return null;
   const text = raw.replace(/[.!\u3002\uff01]+$/, "").trim().toLowerCase();
@@ -2735,7 +2737,7 @@ function recordingCommand2(raw) {
   return null;
 }
 function setupRequest2(prompt) {
-  return SESSION_CONTROLS2 && typeof prompt === "string" && (/\b(?:install|connect|join|set up|configure|sign in to)\b.{0,64}\beveros\b/i.test(prompt) || /(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u8fde\u4e0a|\u52a0\u5165|\u914d\u7f6e|\u767b\u5f55).{0,30}everos|everos.{0,30}(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u9080\u8bf7|\u767b\u5f55)/i.test(prompt));
+  return FILTER_SETUP2 && typeof prompt === "string" && (/\b(?:install|connect|join|set up|configure|sign in to)\b.{0,64}\beveros\b/i.test(prompt) || /(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u8fde\u4e0a|\u52a0\u5165|\u914d\u7f6e|\u767b\u5f55).{0,30}everos|everos.{0,30}(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u9080\u8bf7|\u767b\u5f55)/i.test(prompt));
 }
 var COMMAND2 = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 var SKILL_LINK2 = /^\[\s*(\$everos:[^\s?\]\r\n]+)(?:\?[^\]\r\n]*)?\]\((?:\\[^\r\n]|[^)\\\r\n])+\)(?=\s|$)/i;
@@ -18037,16 +18039,19 @@ async function lockPersonal8(client, hostSessionId, config, signal, expectedGen)
   if (!saved.ok || !saved.written) return "EverOS: could not bind this session to personal memory.";
   return null;
 }
-async function syncHistory8(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared, hermesAliases }, signal, syncGen, engineLastSeq) {
+var seal8 = seal;
+
+// clients/plugins/scripts/history/snapshot-sync.mjs
+async function syncSnapshot(agentId, transcript, client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared, hermesAliases }, signal, syncGen, engineLastSeq) {
   const connKey = connectionKey(config);
   const state = readStateDetail(config.dataDir, hostSessionId).state;
   const transcriptPath = input.transcript_path ?? state.transcriptPath;
   const userId = config.subject ?? "user";
   const engineSessionId = engineSessionIdFor(config.dataDir, hostSessionId);
   const scan = snapshot;
-  const allTagged = hermesTranscript.scanToTaggedMessages(scan, {
+  const allTagged = transcript.scanToTaggedMessages(scan, {
     userId,
-    agentId: AGENT_NAME8,
+    agentId,
     engineSessionId,
     hermesAliases,
     prompts: state.prompts,
@@ -18062,7 +18067,7 @@ async function syncHistory8(client, hostSessionId, input, { config, debug, snaps
     if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
-    const baseBody = { id: engineSessionId, project_id: null, agent: { name: AGENT_NAME8 } };
+    const baseBody = { id: engineSessionId, project_id: null, agent: { name: agentId } };
     const mode = config.memory === "agent_memory" ? "work" : void 0;
     let opened;
     try {
@@ -18072,6 +18077,14 @@ async function syncHistory8(client, hostSessionId, input, { config, debug, snaps
       opened = await client.openSession(baseBody, signal);
     }
     if (opened?.project_id !== null) throw new Error("the engine did not confirm a personal destination");
+    if (opened.id !== engineSessionId) throw new Error("Session identity changed.");
+    if (!preOpen.state.personalConfirmed) {
+      const verified = mutateState(config.dataDir, hostSessionId, (cur) => {
+        if (!cur.upload || cur.destination !== "personal" || cur.connKey !== connKey || (cur.privacyGen ?? 0) !== syncGen) return null;
+        return { ...cur, personalConfirmed: true };
+      });
+      if (!verified.ok || !verified.written) throw new Error("Session settings changed before sync.");
+    }
     engineLastSeq = opened.last_seq ?? 0;
   }
   const allowedCompactions = syncCompactionPolicy6(scan, state, {
@@ -18169,20 +18182,37 @@ async function syncHistory8(client, hostSessionId, input, { config, debug, snaps
   }
   return `EverOS: synced ${committed} of ${messages.length} local messages; repeats are deduplicated.`;
 }
-var seal8 = seal;
 
 // clients/plugins/scripts/history/adapters.mjs
+var workbuddyTranscript = { scanToTaggedMessages: scanToTaggedMessages11 };
 var adapters = {
+  qwenwork: {
+    transcript: transcript_exports,
+    syncHistory: syncSnapshot.bind(null, "qwenwork", transcript_exports),
+    lockPersonal,
+    seal
+  },
+  workbuddy: {
+    transcript: workbuddyTranscript,
+    syncHistory: syncSnapshot.bind(null, "workbuddy", workbuddyTranscript),
+    lockPersonal,
+    seal
+  },
   "claude-code": { transcript: transcript_exports, syncHistory, lockPersonal, seal },
   codex: { transcript: transcript_exports2, syncHistory: syncHistory2, lockPersonal: lockPersonal2, seal: seal2 },
   antigravity: { transcript: transcript_exports3, syncHistory: syncHistory3, lockPersonal: lockPersonal3, seal: seal3 },
   pi: { transcript: transcript_exports4, syncHistory: syncHistory4, lockPersonal: lockPersonal4, seal: seal4 },
   opencode: { transcript: transcript_exports5, syncHistory: syncHistory5, lockPersonal: lockPersonal5, seal: seal5 },
   dsh: { transcript: transcript_exports6, syncHistory: syncHistory6, lockPersonal: lockPersonal6, seal: seal6 },
-  hermes: { transcript: hermesTranscript, syncHistory: syncHistory8, lockPersonal: lockPersonal8, seal: seal8 },
+  hermes: {
+    transcript: hermesTranscript,
+    syncHistory: syncSnapshot.bind(null, "hermes", hermesTranscript),
+    lockPersonal: lockPersonal8,
+    seal: seal8
+  },
   cursor: { transcript: transcript_exports7, syncHistory: syncHistory7, lockPersonal: lockPersonal7, seal: seal7 }
 };
-var pluginHosts = ["claude-code", "codex", "cursor", "antigravity", "opencode", "pi", "dsh", "hermes"];
+var pluginHosts = Object.keys(adapters);
 
 // clients/plugins/scripts/history/repository.mjs
 import { execFileSync as execFileSync8 } from "node:child_process";
@@ -18196,6 +18226,134 @@ import os2 from "node:os";
 import path10 from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib2 from "node:zlib";
+
+// clients/plugins/scripts/history/workbuddy.mjs
+import { readFileSync, statSync as logStat } from "node:fs";
+import { basename as logName, resolve as resolveDir } from "node:path";
+
+// clients/plugins/workbuddy/hooks/scripts/lib/tool-events.js
+var identifier = (value) => typeof value === "string" && /^[\w.:/-]{1,256}$/.test(value) && !includesCredential(value);
+var privateField = /(?:password|passwd|secret|api[_-]?key|access[_-]?key|token|authorization|cookie|private[_-]?key)["']?(?:\s*[:=]|\s+\S)/i;
+var secretCommand = /\b(?:printenv|env)\b|\$\{?\w*(?:TOKEN|SECRET|PASSWORD|API_KEY)\b|\b(?:security find-\w+-password|aws configure get)\b/i;
+var privateValue = /\bbearer\s+\S|-----BEGIN [\w ]*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_|glpat-)[\w-]{12,}|:\/\/[^\s/]+:[^\s/]+@/i;
+var privateFile = /(?:^|[\s/"'])(?:\.env(?:\.[\w.-]+)?|\.ssh|\.aws|\.netrc|\.npmrc|managing\.key|everos2\/client\.json)(?=$|[\s/"'])/i;
+var privateBlock = /<(?:system-reminder|host_context|workspace_context|everos_\w+|persisted-output|thinking|reasoning)\b/i;
+var sensitive = (text) => privateField.test(text) || privateValue.test(text) || privateFile.test(text) || privateBlock.test(text);
+var memoryTool = /^(?:mcp__[^\s]*everos[^\s]*__|everos_|conversation_search$)/i;
+var instructionTool = /^(?:Skill|ToolSearch|widget_guidelines)$/i;
+function parseArgs(value) {
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+function toolCall(row) {
+  let name = row.name;
+  let args = parseArgs(row.arguments ?? {});
+  if (name === "DeferExecuteTool") {
+    name = args?.toolName;
+    args = parseArgs(args?.params ?? {});
+  }
+  const call = { tool_calls: [{ name, arguments: args }] };
+  if (isSetupMessage(call) || hasMemoryCleanupCall(call)) return { privateTurn: true };
+  if (!identifier(row.callId) || !identifier(name) || !args) return null;
+  const encoded = JSON.stringify(args);
+  const omit = memoryTool.test(name) || encoded.length > TOOL_RESULT_MAX_CHARS || sensitive(encoded) || secretCommand.test(encoded);
+  return {
+    name,
+    id: row.callId,
+    arguments: omit ? '{"omitted":true}' : encoded,
+    omitResult: omit || instructionTool.test(name)
+  };
+}
+function toolOutput(row, call) {
+  const status2 = ["error", "failed", "incomplete", "cancelled", "canceled"].includes(row.status) ? "[" + row.status + "] " : "";
+  if (call.omitResult) return status2 + "[output omitted]";
+  const blocks = Array.isArray(row.output) ? row.output : [row.output];
+  const text = extractText5(blocks.filter((b) => typeof b === "string" || ["text", "output_text", "input_text"].includes(b?.type) && typeof b.text === "string"));
+  if (!text || sensitive(text) || includesCredential(text)) return status2 + "[output omitted]";
+  return truncateMiddle7(status2 + text).toWellFormed();
+}
+
+// clients/plugins/workbuddy/hooks/scripts/lib/transcript.js
+function userText(text) {
+  const query = /<user_query>([\s\S]*?)<\/user_query>/i.exec(text);
+  if (query) return query[1].trim();
+  return /<system-reminder\b|<user_query\b/i.test(text) ? "" : text.trim();
+}
+function parseTranscript3(text, { inspect } = {}) {
+  const rows2 = [];
+  const calls = /* @__PURE__ */ new Map();
+  let sessionId;
+  let start2 = 0;
+  let skip = true;
+  for (const [entryIndex, line] of text.split("\n").entries()) {
+    let row;
+    if (!line.trim()) continue;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      if (inspect) throw new Error("Malformed WorkBuddy transcript.");
+      continue;
+    }
+    inspect?.(row);
+    if (row?.type === "function_call" || row?.type === "function_call_result") {
+      if (skip || sessionId && row.sessionId && sessionId !== row.sessionId) continue;
+      const prior = calls.get(row.callId);
+      if (row.type === "function_call") {
+        const call = toolCall(row);
+        if (call?.privateTurn) {
+          rows2.length = start2;
+          rows2.push({ role: "ignored", entryIndex });
+          skip = true;
+        } else if (call && !prior) {
+          calls.set(call.id, { ...call, hostName: row.name, sessionId: row.sessionId });
+          rows2.push({
+            id: "wb-call:" + rows2[start2].id + ":" + call.id,
+            role: "assistant",
+            ts: row.timestamp,
+            toolCalls: [{ id: call.id, name: call.name, arguments: call.arguments }],
+            entryIndex
+          });
+        }
+      } else if (prior && !prior.done && (!row.name || row.name === prior.hostName) && (!row.sessionId || !prior.sessionId || row.sessionId === prior.sessionId)) {
+        prior.done = true;
+        rows2.push({
+          id: "wb-result:" + rows2[start2].id + ":" + prior.id,
+          role: "tool",
+          ts: row.timestamp,
+          toolCallId: prior.id,
+          content: toolOutput(row, prior),
+          entryIndex
+        });
+      }
+      continue;
+    }
+    if (row?.type !== "message" || !["user", "assistant"].includes(row.role)) continue;
+    const raw = extractText5(row.content);
+    const content = row.role === "user" ? stripInjectedEverosContext5(userText(raw)) : raw;
+    if (row.role === "user") {
+      start2 = rows2.length;
+      sessionId = row.sessionId;
+      calls.clear();
+      skip = !row.id || !content || Boolean(parseCommand7(content)) || setupRequest(content);
+      if (skip) rows2.push({ role: "ignored", entryIndex });
+    }
+    if (skip) continue;
+    if (isSetupMessage({ content }) || hasMemoryCleanupCall(row)) {
+      rows2.length = start2;
+      rows2.push({ role: "ignored", entryIndex });
+      skip = true;
+      continue;
+    }
+    if (row.id && content) rows2.push({ id: row.id, role: row.role, ts: row.timestamp, content, entryIndex });
+  }
+  return rows2;
+}
 
 // clients/plugins/scripts/history/sources.mjs
 import { createHash as createHash27 } from "node:crypto";
@@ -19454,6 +19612,319 @@ async function readCursorSnapshot(item, workspace) {
   return scanCompactions7(item.file);
 }
 
+// clients/plugins/scripts/history/workbuddy.mjs
+function inspectSession(file, workspace) {
+  const id = logName(file, ".jsonl");
+  if (!validPathId(id)) throw new Error("Invalid WorkBuddy session ID.");
+  const dirs = /* @__PURE__ */ new Set();
+  let last = 0;
+  let off = false;
+  let personal = false;
+  function inspect(row) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) throw new Error("Malformed WorkBuddy transcript.");
+    if (!["message", "function_call", "function_call_result"].includes(row.type)) return;
+    if (row.isSidechain || row.sessionId !== id) throw new Error("WorkBuddy session identity changed.");
+    const user = row.type === "message" && row.role === "user";
+    if (user || row.cwd != null) {
+      if (!dirs.has(row.cwd) && (!within(workspace, row.cwd) || resolveDir(row.cwd) === "/")) {
+        throw new Error("WorkBuddy session spans another workspace.");
+      }
+      if (user) dirs.add(row.cwd);
+    }
+    if (row.type !== "message" || !["user", "assistant"].includes(row.role)) return;
+    const ts = parseTimestampMs5(row.timestamp);
+    if (!ts || !Number.isFinite(new Date(ts).getTime())) throw new Error("Invalid WorkBuddy timestamp.");
+    last = Math.max(last, ts);
+    if (user) {
+      const prompt = stripInjectedEverosContext5(userText(extractText5(row.content)));
+      const cmd = parseCommand7(prompt);
+      if (cmd?.name === "off") off = true;
+      if (cmd?.name === "personal" || cmd?.personal) personal = true;
+    }
+  }
+  function metadata2() {
+    if (!dirs.size) return null;
+    const workspaces = [...dirs];
+    return { id, cwd: workspaces[0], workspaces, time: new Date(last).toISOString(), off, personal };
+  }
+  return { inspect, metadata: metadata2 };
+}
+async function workBuddyMetadata(file, workspace, entries) {
+  const session = inspectSession(file, workspace);
+  for await (const row of entries) {
+    if (row?.type === "message" && row.role === "user" && !within(workspace, row.cwd)) return null;
+    session.inspect(row);
+  }
+  return session.metadata();
+}
+function readWorkBuddySnapshot(item, workspace) {
+  const session = inspectSession(item.file, workspace);
+  const stat = logStat(item.file);
+  const text = readFileSync(item.file, "utf8");
+  const events = parseTranscript3(text, { inspect: session.inspect });
+  const meta = session.metadata();
+  if (!meta || meta.id !== item.id || meta.cwd !== item.cwd) throw new Error("WorkBuddy session changed.");
+  if (meta.off) return null;
+  if (meta.personal !== item.personal) throw new Error("WorkBuddy privacy settings changed.");
+  return buildScanFromRaw5(events, {
+    turnKey: "workbuddy",
+    agentId: "workbuddy",
+    ino: stat.ino,
+    fileId: fileIdentity4(stat.ino, text),
+    baseTs: stat.birthtimeMs
+  });
+}
+
+// clients/plugins/scripts/history/qwenwork.mjs
+import { existsSync, lstatSync as lstatSync2, readFileSync as readFileSync2, readdirSync } from "node:fs";
+import { join as logPath } from "node:path";
+
+// clients/plugins/qwenwork/flash.mjs
+import { lstatSync } from "node:fs";
+import { homedir } from "node:os";
+import { join as profilePath, dirname } from "node:path";
+function flashFile(root = profilePath(homedir(), ".qwenworkcn")) {
+  return profilePath(root, ".harness/flash-cli/qwenwork/qwenwork.db");
+}
+function openFlash(file) {
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null;
+  const { DatabaseSync } = process.getBuiltinModule?.("node:sqlite") ?? {};
+  if (!DatabaseSync) throw new Error("QwenWork history requires Node.js SQLite support.");
+  return new DatabaseSync(file, { readOnly: true });
+}
+function promptText(text) {
+  if (typeof text !== "string") return "";
+  const clean2 = text.replace(/<(host_context|system-reminder|workspace_context|context_checkpoint)\b[^>]*>[\s\S]*?<\/\1>/gi, "").trim();
+  return /<\/?(?:host_context|system-reminder|workspace_context|context_checkpoint|recent_conversation)\b/i.test(clean2) ? "" : clean2;
+}
+function visibleText(message) {
+  const content = message?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.filter((b) => b?.type === "text" && !b.synthetic && !b.ignored && typeof b.text === "string").map((b) => b.text).join("\n");
+}
+function loadTools(db, prompt, entry) {
+  if (!db || typeof entry.message?.id !== "string" || typeof prompt.promptId !== "string" || !prompt.sessionId || prompt.sessionId !== entry.sessionId) return [];
+  const parts = db.prepare(`
+    SELECT t.data FROM part f
+    JOIN message m ON m.id=f.message_id AND m.session_id=f.session_id
+    JOIN message u ON u.id=? AND u.session_id=m.session_id
+    JOIN session s ON s.id=m.session_id
+    JOIN part t ON t.message_id=m.id AND t.session_id=m.session_id
+    WHERE f.id=? AND json_extract(f.data,'$.type')='step-finish'
+      AND json_extract(m.data,'$.role')='assistant' AND json_extract(m.data,'$.parentID')=u.id
+      AND json_extract(u.data,'$.role')='user' AND COALESCE(s.parent_id,'')='' AND s.revert IS NULL
+      AND json_extract(t.data,'$.type')='tool'
+    ORDER BY t.time_created,t.id
+  `).all(prompt.promptId, entry.message.id);
+  return parts.map((part) => JSON.parse(part.data));
+}
+function captureFlashTool(part) {
+  const { callID, state, tool } = part;
+  if (!state || !["completed", "error"].includes(state.status)) return null;
+  const input = state.input;
+  const wrapped = tool === "qw-builtin_qwenwork_mcp_tool_call";
+  const name = wrapped ? input?.toolName : tool;
+  const call = toolCall({ callId: callID, name, arguments: wrapped ? input?.arguments : input });
+  if (!call || call.privateTurn) return call;
+  if (/^qw-builtin_(?:memory_|qwenwork_mcp_tool_|mcp__qw__)/i.test(name) || /\bhistory\.mjs\b/.test(call.arguments)) {
+    call.arguments = '{"omitted":true}';
+    call.omitResult = true;
+  }
+  const content = toolOutput({ output: state.status === "error" ? state.error : state.output, status: state.status }, call);
+  return { call, content };
+}
+function normalizeFlash(scan, db) {
+  for (const segment of scan.events) {
+    if (segment.kind !== "segment") continue;
+    const user = segment.entries.find((e) => e.type === "user" && e.promptId);
+    const text = promptText(visibleText(user?.message));
+    let hidden = !text || parseCommand(text) || setupRequest(text) || segment.entries.some((e) => e.message && (isSetupMessage(e.message) || hasMemoryCleanupCall(e.message)));
+    const entries = [], indices = [], seen = /* @__PURE__ */ new Set();
+    for (const [i, entry] of segment.entries.entries()) {
+      if (hidden || !entry.uuid) continue;
+      const push = (record) => {
+        entries.push(record);
+        indices.push(segment.entryIndices[i]);
+      };
+      if (entry === user) {
+        push({ ...entry, promptSource: "typed", message: { role: "user", content: text } });
+      } else if (entry.type === "assistant" && entry.message?.stop_reason === "tool_use") {
+        const calls = [], results = [];
+        for (const part of loadTools(db, user, entry)) {
+          const pair = captureFlashTool(part);
+          if (pair?.privateTurn) {
+            hidden = true;
+            break;
+          }
+          if (!pair || seen.has(pair.call.id)) continue;
+          const { call, content } = pair;
+          seen.add(call.id);
+          calls.push({ type: "tool_use", id: call.id, name: call.name, input: JSON.parse(call.arguments) });
+          results.push({ type: "tool_result", tool_use_id: call.id, content });
+        }
+        if (calls.length) {
+          push({ ...entry, message: { role: "assistant", content: calls } });
+          push({ type: "user", timestamp: entry.timestamp, message: { role: "user", content: results } });
+        }
+      } else if (entry.type === "assistant") {
+        push({ ...entry, message: { role: "assistant", content: visibleText(entry.message) } });
+      }
+    }
+    segment.entries = hidden ? [] : entries;
+    segment.entryIndices = hidden ? [] : indices;
+  }
+  return scan;
+}
+
+// clients/plugins/scripts/history/qwenwork.mjs
+function isToolMirror(row) {
+  const blocks = row.message?.content;
+  if (row.message?.role !== row.type || !Array.isArray(blocks) || !blocks.length) return false;
+  return blocks.every((block) => row.type === "assistant" ? block?.type === "tool_use" && typeof block.id === "string" && block.id.length > 0 : block?.type === "tool_result" && typeof block.tool_use_id === "string" && block.tool_use_id.length > 0);
+}
+function hookIndex(root) {
+  const dir = logPath(root, "logs/hooks");
+  const byPrompt = /* @__PURE__ */ new Map();
+  if (!existsSync(dir)) return byPrompt;
+  if (!lstatSync2(dir).isDirectory()) throw new Error("Invalid QwenWork hook directory.");
+  for (const file of readdirSync(dir, { withFileTypes: true })) {
+    if (!file.isFile() || !file.name.endsWith(".jsonl")) continue;
+    const log = logPath(dir, file.name);
+    const alias = { log, records: /* @__PURE__ */ new Map() };
+    for (const line of readFileSync2(log, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      const row = JSON.parse(line);
+      if (!["user", "assistant"].includes(row.type)) continue;
+      if (!validPathId(row.sessionId) || alias.id && row.sessionId !== alias.id || row.isSidechain || !validPathId(row.uuid)) throw new Error("Invalid QwenWork hook identity.");
+      alias.id = row.sessionId;
+      const key = row.type === "user" ? row.promptId : row.message?.id;
+      if (!Number.isFinite(Date.parse(row.timestamp))) throw new Error("Invalid QwenWork hook timestamp.");
+      if (key == null && isToolMirror(row)) continue;
+      if (!validPathId(key) || alias.records.has(key)) throw new Error("Ambiguous QwenWork hook message.");
+      alias.records.set(key, { uuid: row.uuid, timestamp: row.timestamp });
+      if (row.type === "user") {
+        if (byPrompt.has(key)) throw new Error("Ambiguous QwenWork prompt.");
+        byPrompt.set(key, alias);
+      }
+    }
+  }
+  return byPrompt;
+}
+function qwenSession(db, nativeId, workspace, index, snapshot) {
+  const info = db.prepare("SELECT directory, parent_id, revert FROM session WHERE id=?").get(nativeId);
+  if (!info || info.parent_id || info.revert || !within(workspace, info.directory) || info.directory === "/") {
+    throw new Error("QwenWork session is outside this workspace or no longer eligible.");
+  }
+  const messages = db.prepare(
+    "SELECT id,time_created,data FROM message WHERE session_id=? ORDER BY time_created,id"
+  ).all(nativeId);
+  const readParts = db.prepare(
+    "SELECT id,time_created,data FROM part WHERE session_id=? AND message_id=? AND json_extract(data,'$.type') IN ('text','step-finish') ORDER BY time_created,id"
+  );
+  const entries = [];
+  let alias, last = 0, off = false, personal = false, prompt;
+  for (const row of messages) {
+    const hook = index.get(row.id);
+    if (hook && alias && hook !== alias) throw new Error("Mixed QwenWork hook identities.");
+    alias ??= hook;
+  }
+  for (const m of messages) {
+    const data = JSON.parse(m.data);
+    if (data.role !== "user" && data.role !== "assistant") throw new Error("Unknown QwenWork role.");
+    if (data.path?.cwd && !within(workspace, data.path.cwd)) throw new Error("Mixed QwenWork workspaces.");
+    if (!validPathId(m.id)) throw new Error("Invalid QwenWork message ID.");
+    const user = data.role === "user";
+    if (user) {
+      prompt = m.id;
+    } else if (!prompt || data.parentID !== prompt) {
+      throw new Error("Unexpected QwenWork message parent.");
+    }
+    const parts = readParts.all(nativeId, m.id).map((p) => ({ id: p.id, data: JSON.parse(p.data) }));
+    const end = parts.find((p) => p.data.type === "step-finish");
+    const text = parts.map((p) => p.data).filter((p) => p.type === "text" && !p.synthetic && !p.ignored).map((p) => p.text).join("\n");
+    if (user) {
+      if (!text) throw new Error("Missing QwenWork prompt.");
+      const command = parseCommand(promptText(text));
+      if (command?.name === "off") off = true;
+      if (command?.name === "personal" || command?.personal) personal = true;
+    }
+    const at = data.time?.completed ?? data.time?.created ?? m.time_created;
+    if (!Number.isFinite(at)) throw new Error("Missing QwenWork activity time.");
+    last = Math.max(last, at);
+    if (!snapshot || !user && data.summary === true) continue;
+    const live = alias?.records.get(user ? m.id : end?.id);
+    if (alias && !live) throw new Error("Incomplete QwenWork hook mapping. Preview again after the conversation ends.");
+    const tools = !user && data.finish === "tool-calls";
+    if (tools && !end) throw new Error("Incomplete QwenWork tool step.");
+    entries.push({
+      type: data.role,
+      uuid: live?.uuid ?? m.id,
+      timestamp: live?.timestamp ?? new Date(at).toISOString(),
+      sessionId: nativeId,
+      ...user ? { promptId: m.id } : {},
+      message: { role: data.role, id: end?.id, content: tools ? [] : text, stop_reason: tools ? "tool_use" : "end_turn" }
+    });
+  }
+  if (!prompt) throw new Error("Empty QwenWork session.");
+  return {
+    id: alias?.id ?? nativeId,
+    nativeId,
+    cwd: info.directory,
+    time: new Date(last).toISOString(),
+    hookFile: alias?.log,
+    off,
+    personal,
+    entries
+  };
+}
+function qwenStamp(item) {
+  const version = opencodeStamp({ file: item.file, id: item.nativeId });
+  return item.hookFile ? version + ":" + fileStamp(item.hookFile) : version;
+}
+function qwenMtime(item) {
+  return Math.max(
+    opencodeMtime({ file: item.file, id: item.nativeId }),
+    item.hookFile ? lstatSync2(item.hookFile).mtimeMs : 0
+  );
+}
+function discoverQwen(root, workspace, add, warnings, counters) {
+  const file = flashFile(root);
+  if (!existsSync(file)) return;
+  let db;
+  try {
+    db = openFlash(file);
+    const index = hookIndex(root);
+    for (const row of db.prepare("SELECT id,directory FROM session WHERE coalesce(parent_id,'')='' AND revert IS NULL").all()) {
+      if (!validPathId(row.id) || !within(workspace, row.directory)) continue;
+      try {
+        const { entries, ...meta } = qwenSession(db, row.id, workspace, index, false);
+        const item = { ...meta, file };
+        add("qwenwork", file, { ...meta, root, mtime: qwenMtime(item) }, qwenStamp(item));
+      } catch {
+        counters.unreadable++;
+      }
+    }
+  } catch {
+    warnings.push("Cannot read QwenWork Flash Desktop history. Check the local logs and Node.js SQLite support.");
+  } finally {
+    db?.close();
+  }
+}
+function readQwenSnapshot(item, workspace) {
+  if (flashFile(item.root) !== item.file) throw new Error("QwenWork profile changed.");
+  const db = openFlash(item.file);
+  if (!db) throw new Error("QwenWork database unavailable.");
+  try {
+    const current = qwenSession(db, item.nativeId, workspace, hookIndex(item.root), true);
+    if (current.off) return null;
+    if (current.id !== item.id || current.cwd !== item.cwd || current.personal !== item.personal || current.hookFile !== item.hookFile) throw new Error("QwenWork session changed. Preview again.");
+    return normalizeFlash(scanTranscript(current.entries), db);
+  } finally {
+    db.close();
+  }
+}
+
 // clients/plugins/scripts/history/catalog.mjs
 var home = os2.homedir();
 var hosts = {
@@ -19464,7 +19935,9 @@ var hosts = {
   opencode: process.env.OPENCODE_DB || (process.env.OPENCODE_DATA ? process.env.OPENCODE_DATA : path10.join(process.env.XDG_DATA_HOME || path10.join(home, ".local", "share"), "opencode")),
   dsh: process.env.DSH_HOME || path10.join(home, ".dsh"),
   hermes: process.env.HERMES_HOME || path10.join(home, ".hermes"),
-  cursor: path10.join(home, ".cursor")
+  cursor: path10.join(home, ".cursor"),
+  qwenwork: path10.join(home, ".qwenworkcn"),
+  workbuddy: process.env.WORKBUDDY_CONFIG_DIR || path10.join(home, ".workbuddy-ai")
 };
 function directories2(root) {
   if (!fs15.existsSync(root)) return [];
@@ -19576,6 +20049,7 @@ function agyCatalog(root, workspace, add, missing, recent, agentReview) {
 }
 function stamp(target) {
   if (target && typeof target === "object") {
+    if (target.host === "qwenwork") return qwenStamp(target);
     if (target.host === "opencode") return opencodeStamp(target);
     if (target.host === "hermes") return hermesStamp(target);
     if (target.host === "cursor") return cursorStamp(target);
@@ -19586,6 +20060,7 @@ function stamp(target) {
   return fileStamp(file) + (path10.basename(file) === "transcript.jsonl" ? "+" + fileStamp(full) : "");
 }
 function activityMtime(item) {
+  if (item.host === "qwenwork") return qwenMtime(item);
   if (item.host === "opencode") return opencodeMtime(item);
   if (item.host === "hermes") return hermesMtime(item);
   if (item.host === "cursor") return cursorMtime(item);
@@ -19645,6 +20120,10 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
       }
       continue;
     }
+    if (host === "qwenwork") {
+      if (sourceRoots.qwenwork) discoverQwen(sourceRoots.qwenwork, workspace, add, warnings, counters);
+      continue;
+    }
     if (host === "pi") {
       const roots2 = [
         ...asArray(sourceRoots.pi),
@@ -19684,7 +20163,8 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
         }
         try {
           const before = stamp(file);
-          add(host, file, await metadata(host, file, recent), before);
+          const meta = host === "workbuddy" ? await workBuddyMetadata(file, workspace, rows(file)) : await metadata(host, file, recent);
+          add(host, file, meta, before);
         } catch {
           counters.unreadable++;
         }
@@ -19724,7 +20204,7 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
 // clients/plugins/scripts/history/prescreen.mjs
 var location = /(?:\/(?:Users|home)\/|[A-Za-z]:\\Users\\|https?:\/\/(?:localhost|127\.0\.0\.1))/i;
 var technical = /(?:api[ _-]?keys?|password|secret|bearer)(?=\s*(?:配置|管理|逻辑|校验|验证|文档|接口|轮换|认证|字段|脱敏|加密|设置|config(?:uration)?\b|validation\b|rotation\b|authentication\b|management\b|field\b))/gi;
-function sensitive(text) {
+function sensitive2(text) {
   return location.test(text) || privateText(text);
 }
 function privateText(text) {
@@ -19763,7 +20243,7 @@ function checkoutPaths(text, workspace) {
   });
 }
 function privacySignal(text, agentReview, workspace) {
-  if (!sensitive(text)) return null;
+  if (!sensitive2(text)) return null;
   if (!agentReview || privateText(text.replace(technical, ""))) return "privacy_hold";
   if (!location.test(text)) return "technical_term";
   return checkoutPaths(text, workspace) ? "workspace_path" : "local_path";
@@ -19839,14 +20319,14 @@ function tracked(workspace, args) {
 function frequent(values, limit) {
   const counts = /* @__PURE__ */ new Map();
   for (const word of values) {
-    if (!generic.has(word.toLowerCase()) && !sensitive(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
+    if (!generic.has(word.toLowerCase()) && !sensitive2(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
   }
   return [...counts].filter(([, count]) => count >= 2).sort((a, b) => b[1] - a[1]).slice(0, limit).map(([word]) => word);
 }
 function domainHints(workspace) {
   const modules = [], features = [], evaluations = /* @__PURE__ */ new Set();
   for (const file of tracked(workspace, ["ls-files", "-z", "--", "."]).split("\0")) {
-    if (!/\.(?:py|[cm]?[jt]sx?|go|rs|java|kt|rb|cs|cpp|swift|php)$/i.test(file) || /(?:^|\/)(?:tests?|fixtures?|vendor|node_modules|dist|build|generated|examples?|migrations?|third_party)\//i.test(file) || /(?:^|\/)[._]|(?:test|spec)\.|(?:secret|password|private|token|credential|api[_-]?key)/i.test(file) || sensitive(file)) continue;
+    if (!/\.(?:py|[cm]?[jt]sx?|go|rs|java|kt|rb|cs|cpp|swift|php)$/i.test(file) || /(?:^|\/)(?:tests?|fixtures?|vendor|node_modules|dist|build|generated|examples?|migrations?|third_party)\//i.test(file) || /(?:^|\/)[._]|(?:test|spec)\.|(?:secret|password|private|token|credential|api[_-]?key)/i.test(file) || sensitive2(file)) continue;
     const parts = file.replace(/\.[^.]+$/, "").split("/");
     const stem = parts.pop();
     const words = stem.split(/[-_]/);
@@ -20184,7 +20664,9 @@ var hostDirs = {
   opencode: "opencode",
   dsh: "dsh",
   hermes: "hermes",
-  cursor: "cursor"
+  cursor: "cursor",
+  workbuddy: "workbuddy",
+  qwenwork: "qwenwork"
 };
 async function verifyDestination(config) {
   const client = createClient({
@@ -20201,11 +20683,13 @@ async function verifyDestination(config) {
 }
 function localState(item, config, { allowProject = false, sourceRoots = hosts } = {}) {
   const { id, host } = item;
+  const desktop = host === "workbuddy" || host === "qwenwork";
+  if (desktop && item.off) return { blocked: "transcript contains an off command" };
   let hermesBound = null;
   let hermesControlStamp = null;
   let hermesAliases = null;
-  let hermesChainIds = [id];
-  let hermesLineageSet = /* @__PURE__ */ new Set([id]);
+  let stateIds = host === "qwenwork" && item.nativeId && item.nativeId !== id ? [id, item.nativeId] : [id];
+  let lineageIds = new Set(stateIds);
   if (host === "hermes") {
     const ctrl = readHermesControlState(item, config, allowProject);
     if (ctrl.blocked) return { blocked: ctrl.blocked };
@@ -20214,8 +20698,8 @@ function localState(item, config, { allowProject = false, sourceRoots = hosts } 
     hermesAliases = ctrl.aliases ?? null;
     const lin = Array.isArray(ctrl.lineage) && ctrl.lineage.length ? ctrl.lineage : [id];
     const desc = Array.isArray(ctrl.descendants) ? ctrl.descendants : [];
-    hermesLineageSet = new Set(lin);
-    hermesChainIds = [.../* @__PURE__ */ new Set([...lin, ...desc])];
+    lineageIds = new Set(lin);
+    stateIds = [.../* @__PURE__ */ new Set([...lin, ...desc])];
   }
   const dirs = [];
   if (process.env.EVEROS_SYNC_STATE_DIR && hostDirs[host]) {
@@ -20233,16 +20717,20 @@ function localState(item, config, { allowProject = false, sourceRoots = hosts } 
   let chosen;
   let chainJsPersonal = false;
   for (const dataDir of new Set(dirs)) {
-    for (const sid of hermesChainIds) {
+    for (const sid of stateIds) {
       const detail = readStateDetail(dataDir, sid);
       if (!detail.ok) return { blocked: "unreadable privacy state" };
       if (detail.missing) continue;
+      if (host === "qwenwork" && sid !== id) return { blocked: "QwenWork session has a previous local binding" };
       if (detail.state.connKey && detail.state.connKey !== key || Object.keys(detail.state.savedConnections ?? {}).length || Object.values(detail.state.turnAuth ?? {}).some((turn) => turn.connKey && turn.connKey !== key)) {
         return { blocked: "session belongs to another connection or spans connections" };
       }
       const { state } = applyConnectionScope(detail.state, key);
+      if (desktop && (state.protectHistory || Object.values(state.turnAuth ?? {}).some((turn) => turn.denied))) {
+        return { blocked: "Desktop session contains restricted turns" };
+      }
       if (!state.upload || state.hadOffGap) return { blocked: "upload off or private interval" };
-      if (!allowProject && hermesLineageSet.has(sid) && [state, detail.state].some((s) => s.destination === "project" || s.boundProject || s.project)) {
+      if (!allowProject && lineageIds.has(sid) && [state, detail.state].some((s) => s.destination === "project" || s.boundProject || s.project)) {
         return { blocked: "project session" };
       }
       if (sid !== id) {
@@ -20255,7 +20743,7 @@ function localState(item, config, { allowProject = false, sourceRoots = hosts } 
   const resolved = chosen ?? { dataDir: dirs[0], state: {} };
   let mergedState = resolved.state;
   const jsProject = mergedState.destination === "project" || Boolean(mergedState.boundProject) || Boolean(mergedState.project);
-  if (chainJsPersonal) {
+  if (chainJsPersonal || desktop && item.personal) {
     if (jsProject || hermesBound?.destination === "project") {
       return { blocked: "conflicting session destination" };
     }
@@ -20281,7 +20769,7 @@ function localState(item, config, { allowProject = false, sourceRoots = hosts } 
     ...hermesAliases ? { hermesAliases } : {}
   };
 }
-function userText(row) {
+function userText2(row) {
   if (row.type === "USER_INPUT") {
     return String(row.content ?? "").match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i)?.[1] ?? row.content;
   }
@@ -20292,6 +20780,11 @@ function userText(row) {
 }
 async function readSnapshot(item, workspace, transcript) {
   if (stamp(item) !== item.stamp) throw new Error("Transcript changed after preview. List it again.");
+  if (item.host === "workbuddy" || item.host === "qwenwork") {
+    const scan2 = item.host === "workbuddy" ? readWorkBuddySnapshot(item, workspace) : readQwenSnapshot(item, workspace);
+    if (stamp(item) !== item.stamp) throw new Error("Transcript changed during sync. List it again.");
+    return scan2;
+  }
   if (item.host === "pi" || item.host === "opencode" || item.host === "dsh" || item.host === "hermes" || item.host === "cursor") {
     let scan2;
     if (item.host === "pi") scan2 = readPiSnapshot(item, workspace);
@@ -20309,7 +20802,7 @@ async function readSnapshot(item, workspace, transcript) {
   for await (const row of rows(item.file, (line) => {
     fileId = transcript.fileIdentity?.(ino, line);
   })) {
-    const text = userText(row);
+    const text = userText2(row);
     if (text && parseCommand(text)?.name === "off") return null;
     if (agy) continue;
     if (row.type === "session_meta" && !within(workspace, row.payload?.cwd)) {
@@ -20327,7 +20820,7 @@ async function readSnapshot(item, workspace, transcript) {
     const full = path13.join(path13.dirname(item.file), "transcript_full.jsonl");
     if (fs18.existsSync(full)) {
       for await (const row of rows(full)) {
-        if (row.type === "USER_INPUT" && parseCommand(userText(row))?.name === "off") return null;
+        if (row.type === "USER_INPUT" && parseCommand(userText2(row))?.name === "off") return null;
       }
     }
   }
@@ -20566,7 +21059,10 @@ function checkSnapshot(context, item) {
   }
   return local;
 }
-async function preview(context, workspacePath, days, { agentReview = false, approved } = {}) {
+async function preview(context, workspacePath, days, { agentReview = false, approved, source } = {}) {
+  if (source !== void 0 && (typeof source !== "string" || !Object.hasOwn(adapters, source))) {
+    throw new Error("Unknown history source.");
+  }
   if (typeof agentReview !== "boolean" || agentReview && approved !== true) {
     throw new Error("Explicit approval is required for the current agent to see short session excerpts.");
   }
@@ -20584,7 +21080,7 @@ async function preview(context, workspacePath, days, { agentReview = false, appr
   }
   const projects = await Promise.all((me.projects ?? []).filter((p) => p.access !== "viewer").map((p) => client.getProject(p.id, deadline(1e4))));
   const scanned = Date.now();
-  const found = await discover(workspace, Object.keys(adapters), { recent: true, sourceRoots: context.sourceRoots, agentReview });
+  const found = await discover(workspace, source === void 0 ? Object.keys(adapters) : [source], { recent: true, sourceRoots: context.sourceRoots, agentReview });
   const directories3 = /* @__PURE__ */ new Map();
   const lookup = (dir) => {
     if (!directories3.has(dir)) directories3.set(dir, inspectDirectory(dir, projects, true));
@@ -20799,7 +21295,7 @@ async function resume(context, id) {
 
 // clients/plugins/scripts/history/review.mjs
 var validReviewId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(value);
-var validText = (text) => typeof text === "string" && text.trim().length > 0 && [...text].length <= 512 && !/[\p{Cc}]/u.test(text) && !sensitive(text);
+var validText = (text) => typeof text === "string" && text.trim().length > 0 && [...text].length <= 512 && !/[\p{Cc}]/u.test(text) && !sensitive2(text);
 var exact = (value, keys) => value && typeof value === "object" && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 function reviewJson(file) {
   try {
@@ -20870,7 +21366,7 @@ function previewDetails(context, previewId, numbers) {
       title,
       title_status,
       reason,
-      ...reason === "privacy_hold" ? { privacy_signal: item.title && sensitive(item.title) ? "title" : "user_message" } : {},
+      ...reason === "privacy_hold" ? { privacy_signal: item.title && sensitive2(item.title) ? "title" : "user_message" } : {},
       short: item.messages_total > 0 && item.messages_total <= 2
     }];
   });
@@ -21062,7 +21558,7 @@ async function dispatchReviews(context, project, rows2, background, experienceId
     const result = await send({ experience_id: experienceId });
     if (result.verdict !== "suggest") return { project_id: project, verdict: result.verdict, draft: null };
     const draft = result.draft;
-    if (!exact(draft, ["content", "at", "origin_id"]) || typeof draft.content !== "string" || !draft.content.trim() || [...draft.content].length > 512 || sensitive(draft.content) || typeof draft.at !== "string" || !Number.isFinite(Date.parse(draft.at)) || typeof draft.origin_id !== "string" || !/^experience-[a-f0-9]{64}$/.test(draft.origin_id)) {
+    if (!exact(draft, ["content", "at", "origin_id"]) || typeof draft.content !== "string" || !draft.content.trim() || [...draft.content].length > 512 || sensitive2(draft.content) || typeof draft.at !== "string" || !Number.isFinite(Date.parse(draft.at)) || typeof draft.origin_id !== "string" || !/^experience-[a-f0-9]{64}$/.test(draft.origin_id)) {
       return { project_id: project, verdict: "unavailable", draft: null };
     }
     return { project_id: project, verdict: "suggest", draft };
@@ -21421,9 +21917,49 @@ async function run(context) {
     process.removeListener("SIGINT", stop);
   }
 }
+async function submit(context, register) {
+  if (context.host !== "workbuddy" && context.host !== "qwenwork") {
+    const result = await register();
+    if (result.id) launch(context);
+    return result;
+  }
+  const release = acquire(context);
+  if (!release) throw new Error("An import is already running. Check its progress before trying again.");
+  try {
+    const result = await register();
+    if (!result.id) return result;
+    const entry = localTasks(context).find(({ task: task2 }) => task2.batch_id === result.id);
+    if (!entry) throw new Error("No checkpoint for this import on this device.");
+    const { file, task } = entry;
+    if (["queued", "uploading"].includes(task.state)) {
+      try {
+        await uploadTask(context, file, task, AbortSignal.timeout(6 * 60 * 60 * 1e3));
+      } catch (error) {
+        task.state = "interrupted";
+        task.error = describeError(error).slice(0, 240);
+        atomicJson(file, task);
+        throw new Error("Upload interrupted. Check status and resume this batch from the initiating desktop.");
+      }
+    }
+    const report = await status(context, result.id);
+    if (report.id !== result.id || report.request_id !== task.request_id) {
+      throw new Error("Unable to verify this import. Check status from the initiating desktop.");
+    }
+    return {
+      id: report.id,
+      request_id: report.request_id,
+      state: report.state,
+      upload: report.upload,
+      extraction: report.extraction
+    };
+  } finally {
+    release();
+  }
+}
 async function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: {
+  const { values, positionals } = parseArgs2({ allowPositionals: true, options: {
     host: { type: "string" },
+    source: { type: "string" },
     workspace: { type: "string" },
     days: { type: "string" },
     plan: { type: "string" },
@@ -21436,7 +21972,8 @@ async function main() {
     id: { type: "string" },
     help: { type: "boolean" }
   } });
-  if (values.help) return { usage: "history.mjs preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7); agent-preview --workspace PATH --days N --approved; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all eight history sources (SQLite and Zstandard logs)." };
+  if (values.help) return { usage: "history.mjs preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; agent-preview --workspace PATH --days N --approved [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all ten history sources (SQLite and Zstandard logs)." };
+  if (values.source !== void 0 && (!["preview", "agent-preview"].includes(positionals[0]) || !Object.hasOwn(adapters, values.source))) throw new Error("Choose a supported --source for preview or agent-preview.");
   const context = taskContext(values.host);
   switch (positionals[0]) {
     case "agent-preview":
@@ -21444,10 +21981,10 @@ async function main() {
         context,
         values.workspace ?? process.cwd(),
         Number(values.days),
-        { agentReview: true, approved: values.approved }
+        { agentReview: true, approved: values.approved, source: values.source }
       );
     case "preview":
-      return preview(context, values.workspace ?? process.cwd(), Number(values.days));
+      return preview(context, values.workspace ?? process.cwd(), Number(values.days), { source: values.source });
     case "details":
       return previewDetails(context, values.preview, values.numbers);
     case "briefs":
@@ -21458,18 +21995,12 @@ async function main() {
       return reviewPlan(context, values);
     case "review-titles":
       return reviewTitles(context, values);
-    case "start": {
-      const result = await start(context, values.preview, readJson(values.choices));
-      if (result.id) launch(context);
-      return result;
-    }
+    case "start":
+      return submit(context, () => start(context, values.preview, readJson(values.choices)));
     case "status":
       return status(context, values.id);
-    case "resume": {
-      const result = await resume(context, values.id);
-      launch(context);
-      return result;
-    }
+    case "resume":
+      return submit(context, () => resume(context, values.id));
     case "run":
       return run(context);
     default:

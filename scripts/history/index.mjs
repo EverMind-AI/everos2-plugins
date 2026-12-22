@@ -10,13 +10,13 @@ import { loadConfig, localState, transfer, verifyDestination } from "./transfer.
 
 const help = `Usage: everos sync [WORKSPACE] [options]
 
-List local Claude Code, Codex, Antigravity, Pi, OpenCode, DSH, Hermes and
+List local Claude Code, Codex, Antigravity, Pi, OpenCode, DSH, Hermes, WorkBuddy, QwenWork and
 Cursor CLI sessions, select by number or range, then confirm. Only your
 personal memory receives history. Use Node.js 24+ for compressed Codex/DSH logs
 and SQLite indexes (Antigravity, OpenCode, Hermes).
 
   --workspace PATH  Directory including subdirectories (default: current directory)
-  --host NAME       claude-code, codex, antigravity, pi, opencode, dsh, hermes or cursor (repeatable)
+  --host NAME       claude-code, codex, antigravity, pi, opencode, dsh, hermes, workbuddy, qwenwork or cursor (repeatable)
   --list            Local inventory only. No connection or state changes.
   --all             Select every eligible session in this workspace
   --session ID      Select an ID or unique prefix (repeatable, optional host: prefix)

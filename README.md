@@ -48,12 +48,22 @@ will return to the unreachable page.
 |---|---|---|---|
 | **Claude Code** | `claude-code` | `claude plugin marketplace add EverMind-AI/everos2-plugins`<br>`claude plugin install everos@everos2 --scope user` | Intranet fallback: `claude plugin marketplace add https://<engine>/plugins/marketplace.json` |
 | **Codex** | `codex` | [Install the EverOS 2.0 plugin](CONNECT.md#2-install-only-when-missing) from the official marketplace or a trusted local package. | Review automatic memory separately in [Codex desktop or CLI](CONNECT.md#codex-automatic-memory). |
+| **WorkBuddy AI Desktop (macOS)** | `workbuddy` | Run `node scripts/install.mjs install --hosts workbuddy` from a full plugin checkout. | Restart Desktop after installing MCP, hooks and four skills. Recording includes tool arguments and text results. Use `everos off` before sensitive work. |
+| **QwenWork Desktop (macOS)** | `qwenwork` | From a full plugin checkout, run `node scripts/install.mjs install --hosts qwenwork`. | Restart Desktop for automatic recall, capture and four skills. Flash tool capture requires Node.js SQLite support. To expose explicit tools, import the generated MCP JSON through the custom connector UI. |
 | **Cursor** | `cursor` | Cursor IDE: `/add-plugin` with `https://github.com/EverMind-AI/everos2-plugins` (uses `.cursor-plugin/marketplace.json`)<br>`cursor-agent` interactive CLI: use the project installation below; native `--plugin-dir` has a hook limitation on the verified version | Uses `.cursor-plugin/marketplace.json` + `.cursor-plugin/plugin.json` + `hooks/hooks.json` (v1) + `mcp.json`. |
 | **Antigravity** | `antigravity` | `agy plugin install https://github.com/EverMind-AI/everos2-plugins/tree/main/antigravity` | Uses `plugin.json` + `hooks.json` (`SessionStart`, deduplicated `PreInvocation`, `PreToolUse`, `Stop`) + `mcp_config.json`. Validated with `agy plugin validate --strict`. |
 | **OpenCode** | `opencode` | `git clone --depth 1 https://github.com/EverMind-AI/everos2-plugins ~/.everos2/plugins-repo`<br>Add `"plugin": ["file://{env:HOME}/.everos2/plugins-repo"]` to `opencode.json` | Native ESM plugin (`chat.message`, `experimental.chat.system.transform`, `tool.execute.before`, `session.idle`/`session.deleted`) + `everos_*` tools. (OpenCode treats non-`file://` plugin specs as npm packages, so use a local git clone + `file://` without npm.) |
 | **Pi** | `pi` | `pi install https://github.com/EverMind-AI/everos2-plugins` | Native Pi extension (`before_agent_start`, `tool_call`, `agent_end`, `session_shutdown`, `/everos` command, `registerTool`). |
 | **DSH** | `dsh` | `dsh plugin --profile web add https://github.com/EverMind-AI/everos2-plugins` (or local `dsh` path) | Native Cordis bundle (`dsh.bundle` + `cordis.patch.yml`, `agent/created`, `agent/pre-step`, `tools/pre-execute`, `session/event`, `session/flush`, `agent/disposed`, `ctx.tools.register`). |
 | **Hermes** | `hermes` | `hermes plugins install EverMind-AI/everos2-plugins/hermes --enable` | Zero-dependency Python `MemoryProvider` (`prefetch`, `sync_turn`, `on_pre_compress`, `on_session_end`, `shutdown`, plus the full consolidated `everos_*` native toolset). |
+
+**WorkBuddy and QwenWork skills:** The installer adds `everos-manage`,
+`handoff`, `project-memory` and `import-history` to the desktop profile.
+Both desktops can start a review of ten sources, including WorkBuddy
+project logs and QwenWork Flash Desktop history. Review the
+session list and destinations before sharing.
+The installer refuses to overwrite a conflicting skill. Uninstall preserves
+modified folders and lists them in `preserved`.
 
 **Cursor interactive CLI project installation:** Copy the complete
 `cursor/` directory into the project's `.cursor/`, merging with
@@ -175,7 +185,9 @@ local conversation index (including AMUX profiles), Pi session JSONL under
 `PI_CODING_AGENT_DIR` (default `~/.pi/agent`), OpenCode SQLite (`opencode.db`)
 under `XDG_DATA_HOME` (default `~/.local/share/opencode`), DSH plain and
 multi-frame `.jsonl.zstd` logs under `DSH_HOME` (default `~/.dsh`), Hermes
-SQLite (`state.db`) segments under `HERMES_HOME` (default `~/.hermes`), and
+SQLite (`state.db`) segments under `HERMES_HOME` (default `~/.hermes`),
+WorkBuddy project JSONL under `WORKBUDDY_CONFIG_DIR` (default `~/.workbuddy-ai`),
+QwenWork Flash SQLite under `~/.qwenworkcn/.harness/flash-cli/qwenwork/`, and
 Cursor CLI sessions (`meta.json` + `agent-transcripts/*.jsonl`) under
 `~/.cursor` (CLI only; Cursor IDE desktop `state.vscdb` and Cursor CLI tool
 results are not included). Only sessions with a local transcript and an

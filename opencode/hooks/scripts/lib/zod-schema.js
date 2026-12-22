@@ -41,8 +41,12 @@ export function jsonSchemaToZod(z, spec, { includeDescription = true } = {}) {
     }
   } else if (spec.type === "integer") {
     field = z.number().int();
+    if (typeof spec.minimum === "number" && typeof field.min === "function") field = field.min(spec.minimum);
+    if (typeof spec.maximum === "number" && typeof field.max === "function") field = field.max(spec.maximum);
   } else if (spec.type === "number") {
     field = z.number();
+    if (typeof spec.minimum === "number" && typeof field.min === "function") field = field.min(spec.minimum);
+    if (typeof spec.maximum === "number" && typeof field.max === "function") field = field.max(spec.maximum);
   } else if (spec.type === "boolean") {
     field = z.boolean();
   } else if (spec.type === "array") {
@@ -50,12 +54,15 @@ export function jsonSchemaToZod(z, spec, { includeDescription = true } = {}) {
     field = typeof z.array === "function"
       ? z.array(itemSchema)
       : (typeof z.any === "function" ? z.any() : z.string());
+    if (typeof spec.maxItems === "number" && typeof field.max === "function") field = field.max(spec.maxItems);
   } else if (spec.type === "object") {
     const hasProps = spec.properties && Object.keys(spec.properties).length > 0;
     if (hasProps && typeof z.object === "function") {
       field = z.object(buildZodArgs(z, spec));
       if (spec.additionalProperties === true && typeof field.passthrough === "function") {
         field = field.passthrough();
+      } else if (spec.additionalProperties === false && typeof field.strict === "function") {
+        field = field.strict();
       }
     } else if (typeof z.record === "function") {
       const valSchema = typeof z.any === "function" ? z.any() : z.string();

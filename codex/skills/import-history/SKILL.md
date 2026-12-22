@@ -13,10 +13,18 @@ runtime requirement without claiming an import started. Node.js 24+ supports
 compressed Codex/DSH logs and SQLite indexes (Antigravity, OpenCode, Hermes).
 
 The initiating host is codex. The supported history sources are Claude
-Code, Codex, Antigravity, Pi, OpenCode, DSH, Hermes and Cursor CLI (Cursor IDE
+Code, Codex, Antigravity, Pi, OpenCode, DSH, Hermes, WorkBuddy, QwenWork and Cursor CLI (Cursor IDE
 desktop `state.vscdb` and Cursor CLI tool results are not included; do not claim
 full Cursor IDE coverage). The program reads local logs; do not paste whole transcripts into the
 conversation or infer project ownership from their text.
+
+When the user asks for WorkBuddy history only, append `--source workbuddy`
+to the preview or agent-preview command. Keep the initiating host unchanged.
+For QwenWork Flash Desktop only, use `--source qwenwork` instead. Its local
+SQLite history requires Node.js 24+ or a Node.js build with SQLite support.
+Both desktops can include tool calls and filtered results. Do not label a
+missing or unreadable database as proof that no conversations exist.
+Do not reroute a rejected upload to a different host or destination.
 
 ## Start
 

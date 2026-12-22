@@ -180,7 +180,10 @@ export function checkSnapshot(context, item) {
   return local;
 }
 
-export async function preview(context, workspacePath, days, { agentReview = false, approved } = {}) {
+export async function preview(context, workspacePath, days, { agentReview = false, approved, source } = {}) {
+  if (source !== undefined && (typeof source !== "string" || !Object.hasOwn(adapters, source))) {
+    throw new Error("Unknown history source.");
+  }
   if (typeof agentReview !== "boolean" || (agentReview && approved !== true)) {
     throw new Error("Explicit approval is required for the current agent to see short session excerpts.");
   }
@@ -197,7 +200,7 @@ export async function preview(context, workspacePath, days, { agentReview = fals
   const projects = await Promise.all((me.projects ?? []).filter(p => p.access !== "viewer")
     .map(p => client.getProject(p.id, deadline(10000))));
   const scanned = Date.now();
-  const found = await discover(workspace, Object.keys(adapters), { recent: true, sourceRoots: context.sourceRoots, agentReview });
+  const found = await discover(workspace, source === undefined ? Object.keys(adapters) : [source], { recent: true, sourceRoots: context.sourceRoots, agentReview });
   const directories = new Map();
   const lookup = dir => {
     if (!directories.has(dir)) directories.set(dir, inspectDirectory(dir, projects, true));

@@ -5,6 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import zlib from "node:zlib";
+import { workBuddyMetadata } from "./workbuddy.mjs";
+import { discoverQwen, qwenMtime, qwenStamp } from "./qwenwork.mjs";
 import {
   cursorMtime,
   cursorStamp,
@@ -41,6 +43,8 @@ export const hosts = {
   dsh: process.env.DSH_HOME || path.join(home, ".dsh"),
   hermes: process.env.HERMES_HOME || path.join(home, ".hermes"),
   cursor: path.join(home, ".cursor"),
+  qwenwork: path.join(home, ".qwenworkcn"),
+  workbuddy: process.env.WORKBUDDY_CONFIG_DIR || path.join(home, ".workbuddy-ai"),
 };
 
 function directories(root) {
@@ -158,6 +162,7 @@ function agyCatalog(root, workspace, add, missing, recent, agentReview) {
  */
 export function stamp(target) {
   if (target && typeof target === "object") {
+    if (target.host === "qwenwork") return qwenStamp(target);
     if (target.host === "opencode") return opencodeStamp(target);
     if (target.host === "hermes") return hermesStamp(target);
     if (target.host === "cursor") return cursorStamp(target);
@@ -170,6 +175,7 @@ export function stamp(target) {
 
 /** Last modification timestamp (ms) scoped to the session itself, never sibling sessions in a shared DB. */
 export function activityMtime(item) {
+  if (item.host === "qwenwork") return qwenMtime(item);
   if (item.host === "opencode") return opencodeMtime(item);
   if (item.host === "hermes") return hermesMtime(item);
   if (item.host === "cursor") return cursorMtime(item);
@@ -222,6 +228,10 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
       }
       continue;
     }
+    if (host === "qwenwork") {
+      if (sourceRoots.qwenwork) discoverQwen(sourceRoots.qwenwork, workspace, add, warnings, counters);
+      continue;
+    }
     if (host === "pi") {
       const roots = [
         ...asArray(sourceRoots.pi),
@@ -262,7 +272,10 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
         }
         try {
           const before = stamp(file);
-          add(host, file, await metadata(host, file, recent), before);
+          const meta = host === "workbuddy"
+            ? await workBuddyMetadata(file, workspace, rows(file))
+            : await metadata(host, file, recent);
+          add(host, file, meta, before);
         } catch { counters.unreadable++; }
       }
     }

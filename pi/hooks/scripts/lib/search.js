@@ -36,12 +36,37 @@ export const SEARCH_SCHEMA = {
     filters: {
       type: "object",
       additionalProperties: true,
-      description: "Recursive AND/OR filter over session_id, timestamp, and sender_id.",
+      description:
+        'Recursive AND/OR filter over session_id (eq/ne/in), timestamp (eq/ne/gt/gte/lt/lte), and sender_id (eq/in). ' +
+        'Scalars mean eq. Example: {"timestamp": {"gte": "2026-12-21T00:00:00Z"}} or ' +
+        '{"AND": [{"session_id": "s1"}, {"sender_id": {"in": ["u1", "u2"]}}]}. ' +
+        'On team Collab records, sender_id (and missing timestamp/session_id) evaluates to UNKNOWN; only TRUE records are returned.',
+    },
+    budget: {
+      type: "object",
+      additionalProperties: false,
+      description: "Optional response budget caps: max_chars (1..1000000) and max_ms (1..60000).",
+      properties: {
+        max_chars: { type: "integer", minimum: 1, maximum: 1000000, description: "Max response characters (1..1000000)." },
+        max_ms: { type: "integer", minimum: 1, maximum: 60000, description: "Max server retrieval time in milliseconds (1..60000)." },
+      },
     },
     caller_session_id: { type: "string", description: "Calling engine session ID." },
   },
   required: ["query"],
 };
+
+function validateBudget(budget) {
+  if (budget === undefined || budget === null) return null;
+  if (typeof budget !== "object" || Array.isArray(budget)) return "Expected budget to be an object.";
+  for (const [k, v] of Object.entries(budget)) {
+    if (k !== "max_chars" && k !== "max_ms") return `Unsupported budget field: ${k}.`;
+    if (v === undefined || v === null) continue;
+    const max = k === "max_chars" ? 1_000_000 : 60_000;
+    if (!Number.isInteger(v) || v < 1 || v > max) return `Expected budget.${k} to be an integer in 1..${max}.`;
+  }
+  return null;
+}
 
 // Validate before forwarding even when the host skips schema validation.
 export function searchInput(args, config) {
@@ -51,5 +76,7 @@ export function searchInput(args, config) {
   }
   if (!SEARCH_TIERS.includes(input.tier)) return { error: "Expected tier light, medium or heavy." };
   if (!SEARCH_TRACKS.includes(input.track)) return { error: "Expected track chat or work." };
+  const budgetErr = validateBudget(input.budget);
+  if (budgetErr) return { error: budgetErr };
   return { input };
 }

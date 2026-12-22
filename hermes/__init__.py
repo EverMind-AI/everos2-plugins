@@ -966,17 +966,8 @@ def _check_personal_tool_allowed(
     scope_kind = args.get("scope_kind")
     scope_id = args.get("scope_id")
     bad_rule_scope = (
-        (
-            _concrete(scope_kind)
-            and scope_kind != "subject"
-            and not (
-                scope_kind == "session"
-                and confirmed_own is not None
-                and scope_id == confirmed_own
-            )
-        )
-        or (scope_kind == "subject" and _concrete(scope_id))
-        or (not _concrete(scope_kind) and _concrete(scope_id))
+        (_concrete(scope_kind) and scope_kind != "subject")
+        or _concrete(scope_id)
     )
     unsafe_rule = tool == "memory_rule" and (
         args.get("action") != "set"
@@ -1104,7 +1095,33 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "filters": {
                     "type": "object",
                     "additionalProperties": True,
-                    "description": "Recursive AND/OR filter over session_id, timestamp, and sender_id.",
+                    "description": (
+                        "Recursive AND/OR filter over session_id (eq/ne/in), "
+                        "timestamp (eq/ne/gt/gte/lt/lte), and sender_id (eq/in). "
+                        'Scalars mean eq. Example: {"timestamp": {"gte": "2026-12-21T00:00:00Z"}} '
+                        'or {"AND": [{"session_id": "s1"}, {"sender_id": {"in": ["u1", "u2"]}}]}. '
+                        "On team Collab records, sender_id (and missing timestamp/session_id) "
+                        "evaluates to UNKNOWN; only TRUE records are returned."
+                    ),
+                },
+                "budget": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "description": "Optional response budget caps: max_chars (1..1000000) and max_ms (1..60000).",
+                    "properties": {
+                        "max_chars": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 1000000,
+                            "description": "Max response characters (1..1000000).",
+                        },
+                        "max_ms": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 60000,
+                            "description": "Max server retrieval time in milliseconds (1..60000).",
+                        },
+                    },
                 },
                 "caller_session_id": {
                     "type": "string",
@@ -1308,8 +1325,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "name": "everos_memory_rule",
         "description": (
             "List (action='list'), create/revise (action='set'), or revoke (action='revoke') "
-            "personal (scope_kind='subject') or session (scope_kind='session') memory rules "
-            "governing future personal/session memories. Pass the user's words in said on set/revoke."
+            "personal (scope_kind='subject') or group-chat (scope_kind='session', group chats only) "
+            "memory rules. Personal rules govern future 1:1 memories (language, narrative perspective, "
+            "or include/exclude content) and your private in-group member profiles (language and "
+            "forbid rules only); group rules govern group shared memories (include/exclude content "
+            "only). Pass the user's words in said on set/revoke."
         ),
         "parameters": {
             "type": "object",
@@ -1326,11 +1346,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "scope_kind": {
                     "type": "string",
                     "enum": ["subject", "session"],
-                    "description": "Rule scope when creating ('subject' default, or 'session').",
+                    "description": "Rule scope when creating ('subject' default for personal rules, or 'session' for group chats only).",
                 },
                 "scope_id": {
                     "type": "string",
-                    "description": "Session ID when creating a session rule.",
+                    "description": "Group-chat session ID when creating a group rule (scope_kind='session').",
                 },
                 "text": {
                     "type": "string",
@@ -1369,7 +1389,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "refs": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Batch of 'chunk:<id>' references to read together.",
+                    "maxItems": 20,
+                    "description": "Batch of up to 20 'chunk:<id>' references to read together.",
                 },
                 "project_id": {
                     "type": "string",
@@ -1416,8 +1437,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "everos_board",
         "description": (
-            "Inspect the project board for tasks (section='tasks'), dispute/drift cards (section='cards'), "
-            "inbox proposals (section='inbox'), or all (section='all')."
+            "Inspect the project board for tasks, dispute/drift cards, or pending inbox proposals. "
+            "Pick section (prefer 'tasks' when querying or filtering tasks) and view (see parameter descriptions)."
         ),
         "parameters": {
             "type": "object",
@@ -1427,12 +1448,19 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "section": {
                     "type": "string",
                     "enum": ["all", "tasks", "cards", "inbox"],
-                    "description": "Board section (default 'all').",
+                    "description": (
+                        "Board section: 'tasks' (tasks only; prefer when querying or filtering tasks), "
+                        "'cards', 'inbox', or 'all' (default)."
+                    ),
                 },
                 "view": {
                     "type": "string",
                     "enum": ["compact", "summary", "full"],
-                    "description": "Task row detail level (default 'compact').",
+                    "description": (
+                        "Detail level: 'summary' (counts only across sections), 'compact' (default; "
+                        "task index rows without text bodies), 'full' (complete task rows with statement, "
+                        "acceptance, progress, handoff, delivery, and linked MRs)."
+                    ),
                 },
                 "query": {
                     "type": "string",
@@ -1519,6 +1547,40 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "cursor": {
                     "type": "string",
                     "description": "Pagination cursor from next_cursor.",
+                },
+                "inbox_limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Inbox page size (default 20 for section='inbox', 10 for section='all'; 1..200).",
+                },
+                "inbox_offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "Number of inbox entries to skip (default 0, max 10000).",
+                },
+                "inbox_newest_first": {
+                    "type": "boolean",
+                    "description": "Order inbox entries newest-first within priority groups (default true); false for oldest-first.",
+                },
+                "inbox_outside": {
+                    "type": "boolean",
+                    "description": (
+                        "Filter inbox entries by outside-source waiting reasons: true for entries "
+                        "waiting on outside/unconfirmed sources only, false for all other waiting reasons."
+                    ),
+                },
+                "inbox_reason": {
+                    "type": "string",
+                    "description": (
+                        "Exact waiting-reason string copied from an inbox entry's "
+                        "reason field (not a keyword search)."
+                    ),
+                },
+                "inbox_author_id": {
+                    "type": "string",
+                    "description": "Filter inbox entries by author subject ID.",
                 },
             },
         },
@@ -3565,7 +3627,9 @@ class EverosMemoryProvider(MemoryProvider):
                 details = f"工作区：{workspace}\n项目：{project}\n身份：{account}"
             else:
                 action = "Request to join" if approval else "Join project"
-                details = f"Workspace: {workspace}\nProject: {project}\nAccount: {account}"
+                details = (
+                    f"Workspace: {workspace}\nProject: {project}\nAccount: {account}"
+                )
             deadline = time.monotonic() + 120
             choice = request_elicitation_consent(
                 details, action, title=f"EverOS · {action}", timeout_seconds=120
@@ -3849,6 +3913,32 @@ class EverosMemoryProvider(MemoryProvider):
                 top_k_val = mcp_args["top_k"]
                 if not isinstance(top_k_val, bool):
                     mcp_args["top_k"] = int(top_k_val)
+            if "budget" in mcp_args and mcp_args["budget"] is not None:
+                budget_val = mcp_args["budget"]
+                if not isinstance(budget_val, dict):
+                    return json.dumps(
+                        {"ok": False, "message": "Expected budget to be an object."}
+                    )
+                for bk, bv in budget_val.items():
+                    if bk not in ("max_chars", "max_ms"):
+                        return json.dumps(
+                            {"ok": False, "message": f"Unsupported budget field: {bk}."}
+                        )
+                    if bv is None:
+                        continue
+                    bmax = 1_000_000 if bk == "max_chars" else 60_000
+                    if (
+                        isinstance(bv, bool)
+                        or not isinstance(bv, int)
+                        or bv < 1
+                        or bv > bmax
+                    ):
+                        return json.dumps(
+                            {
+                                "ok": False,
+                                "message": f"Expected budget.{bk} to be an integer in 1..{bmax}.",
+                            }
+                        )
             if not mcp_args.get("project_id"):
                 mcp_args.pop("project_id", None)
 

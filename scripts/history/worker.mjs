@@ -257,31 +257,64 @@ export async function run(context) {
   }
 }
 
+// A desktop may revoke the command's execution context as soon as its
+// parent exits. Keep the uploader in that command and only run this batch.
+async function submit(context, register) {
+  if (context.host !== "workbuddy" && context.host !== "qwenwork") {
+    const result = await register();
+    if (result.id) launch(context);
+    return result;
+  }
+  const release = acquire(context);
+  if (!release) throw new Error("An import is already running. Check its progress before trying again.");
+  try {
+    const result = await register();
+    if (!result.id) return result;
+    const entry = localTasks(context).find(({ task }) => task.batch_id === result.id);
+    if (!entry) throw new Error("No checkpoint for this import on this device.");
+    const { file, task } = entry;
+    if (["queued", "uploading"].includes(task.state)) {
+      try {
+        await uploadTask(context, file, task, AbortSignal.timeout(6 * 60 * 60 * 1000));
+      } catch (error) {
+        task.state = "interrupted";
+        task.error = describeError(error).slice(0, 240);
+        atomicJson(file, task);
+        throw new Error("Upload interrupted. Check status and resume this batch from the initiating desktop.");
+      }
+    }
+    const report = await status(context, result.id);
+    if (report.id !== result.id || report.request_id !== task.request_id) {
+      throw new Error("Unable to verify this import. Check status from the initiating desktop.");
+    }
+    return { id: report.id, request_id: report.request_id, state: report.state,
+      upload: report.upload, extraction: report.extraction };
+  } finally {
+    release();
+  }
+}
+
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    host: { type: "string" }, workspace: { type: "string" }, days: { type: "string" },
+    host: { type: "string" }, source: { type: "string" }, workspace: { type: "string" }, days: { type: "string" },
     plan: { type: "string" }, description: { type: "string" }, approved: { type: "boolean" }, project: { type: "string" }, preview: { type: "string" }, numbers: { type: "string" }, choices: { type: "string" }, id: { type: "string" }, help: { type: "boolean" },
   } });
-  if (values.help) return { usage: "history.mjs preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7); agent-preview --workspace PATH --days N --approved; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all eight history sources (SQLite and Zstandard logs)." };
+  if (values.help) return { usage: "history.mjs preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; agent-preview --workspace PATH --days N --approved [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all ten history sources (SQLite and Zstandard logs)." };
+  if (values.source !== undefined && (!["preview", "agent-preview"].includes(positionals[0]) ||
+      !Object.hasOwn(adapters, values.source))) throw new Error("Choose a supported --source for preview or agent-preview.");
   const context = taskContext(values.host);
   switch (positionals[0]) {
     case "agent-preview": return preview(context, values.workspace ?? process.cwd(), Number(values.days),
-      { agentReview: true, approved: values.approved });
-    case "preview": return preview(context, values.workspace ?? process.cwd(), Number(values.days));
+      { agentReview: true, approved: values.approved, source: values.source });
+    case "preview": return preview(context, values.workspace ?? process.cwd(), Number(values.days), { source: values.source });
     case "details": return previewDetails(context, values.preview, values.numbers);
     case "briefs": return briefs(context, values.preview, values.project);
     case "review": return reviewHistory(context, values.choices);
     case "review-plan": return reviewPlan(context, values);
     case "review-titles": return reviewTitles(context, values);
-    case "start": {
-      const result = await start(context, values.preview, readJson(values.choices));
-      if (result.id) launch(context);
-      return result;
-    }
+    case "start": return submit(context, () => start(context, values.preview, readJson(values.choices)));
     case "status": return status(context, values.id);
-    case "resume": {
-      const result = await resume(context, values.id); launch(context); return result;
-    }
+    case "resume": return submit(context, () => resume(context, values.id));
     case "run": return run(context);
     default: throw new Error("Choose preview, agent-preview, details, briefs, review, review-plan, review-titles, start, status or resume.");
   }

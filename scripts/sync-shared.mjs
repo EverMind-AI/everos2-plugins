@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** Compare standalone adapters. Only --from HOST FILE... writes files. */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -79,7 +80,47 @@ function compareFile(name, peers, source, problems, writes) {
   }
 }
 
-function main(args) {
+// These hosts assemble their runtimes at install time. Exercise the actual
+// installers in throwaway profiles, never write generated copies into Git.
+async function checkDesktop(host, problems) {
+  const { configure } = await import(`../${host}/install.mjs`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "everos-parity-"));
+  try {
+    const workbuddy = host === "workbuddy";
+    const report = configure("install", workbuddy ? path.join(root, host) : root, dir);
+    const connector = workbuddy ? path.join(dir, "mcp.json") : report.connector;
+    const runtime = path.dirname(JSON.parse(fs.readFileSync(connector)).mcpServers.everos.args[0]);
+    function compare(from, to = from, source = "claude-code") {
+      const file = path.join(runtime, to);
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ||
+          !fs.readFileSync(file).equals(fs.readFileSync(path.join(root, source, from)))) {
+        problems.push(`Different installed copy: ${host}/${to}`);
+      }
+    }
+    for (const name of common) {
+      compare(lib + "/" + name, lib + "/" + (name === "constants.js" ? "base-" : "") + name);
+    }
+    for (const file of ["mcp.js", "join.html", "hooks/scripts/capture.js", "hooks/scripts/flush.js",
+      "hooks/scripts/session-start.js", "hooks/scripts/tool-guard.js"]) compare(file);
+    if (workbuddy) {
+      compare(lib + "/hook-io.js", lib + "/base-hook-io.js");
+      for (const name of ["generic-turn.js", "generic-transcript.js"]) compare(lib + "/" + name, lib + "/" + name, "cursor");
+    } else {
+      compare(lib + "/transcript.js", lib + "/base-transcript.js");
+      compare(lib + "/tool-events.js", lib + "/tool-events.js", "workbuddy");
+      compare(lib + "/generic-turn.js", lib + "/generic-turn.js", "cursor");
+      compare(lib + "/hook-io.js");
+    }
+    const worker = "skills/import-history/scripts/history.mjs";
+    if (!fs.readFileSync(path.join(dir, worker)).equals(fs.readFileSync(path.join(root, "claude-code", worker)))) {
+      problems.push(`Different installed copy: ${host}/${worker}`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function main(args) {
   const check = !args.length || (args.length === 1 && args[0] === "--check");
   if (!check && (args[0] !== "--from" || args.length < 3 || !hosts.includes(args[1]))) {
     throw new Error("Usage: sync-shared.mjs [--check | --from HOST FILE...]");
@@ -95,6 +136,7 @@ function main(args) {
     for (const peers of targets) compareFile(name, peers, source, problems, writes);
   }
   if (check) {
+    for (const host of ["workbuddy", "qwenwork"]) await checkDesktop(host, problems);
     for (const host of hosts) {
       for (const name of fs.readdirSync(path.join(root, host, lib))) {
         if (name.endsWith(".js") && !local.has(name) && !groups.get(name)?.some((peers) => peers.includes(host))) {
@@ -107,11 +149,11 @@ function main(args) {
   for (const [file, text] of writes) {
     fs.writeFileSync(file, text, { mode: file.endsWith("node.sh") ? 0o755 : 0o644 });
   }
-  console.log(check ? `Verified ${hosts.length} standalone plugins.` : `Updated ${writes.length} copies from ${source}.`);
+  console.log(check ? `Verified ${hosts.length} standalone plugins and 2 assembled desktop plugins.` : `Updated ${writes.length} copies from ${source}.`);
 }
 
 try {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

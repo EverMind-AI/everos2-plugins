@@ -85,15 +85,13 @@ runHook("PreToolUse", async (input, { config }) => {
     args.action !== "set"
     || concrete(args.rule_id)
     || concrete(args.id)
-    || (concrete(args.scope_kind) && args.scope_kind !== "subject" && !(args.scope_kind === "session" && confirmedOwn && args.scope_id === confirmedOwn))
-    || (args.scope_kind === "subject" && concrete(args.scope_id))
-    || (!concrete(args.scope_kind) && concrete(args.scope_id))
+    || (concrete(args.scope_kind) && args.scope_kind !== "subject")
+    || concrete(args.scope_id)
   );
   const unsafeRuleSet = tool === "memory_rule_set" && (
     concrete(args.rule_id)
-    || (concrete(args.scope_kind) && args.scope_kind !== "subject" && !(args.scope_kind === "session" && confirmedOwn && args.scope_id === confirmedOwn))
-    || (args.scope_kind === "subject" && concrete(args.scope_id))
-    || (!concrete(args.scope_kind) && concrete(args.scope_id))
+    || (concrete(args.scope_kind) && args.scope_kind !== "subject")
+    || concrete(args.scope_id)
   );
   if (PERSONAL_TOOLS.has(tool) && !projectScope && !unsafeSearch && !unsafeRead && !unsafeRawRead && !unsafeRule && !unsafeRuleSet) return undefined;
   return { deny: `EverOS: this session is in personal mode. Project/team board and Collab tools, project overrides, rule listings, and arbitrary-id memory or session access are not allowed. Start a new session to work in a project.` };

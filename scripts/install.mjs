@@ -6,7 +6,7 @@
  *
  *   node install.mjs <prepare|install|update|uninstall|check> [options]
  *
- *   --hosts <list>   claude-code,codex (default: each of the two whose CLI is on PATH)
+ *   --hosts <list>   claude-code,codex or explicit workbuddy,qwenwork (default: each of the two whose CLI is on PATH)
  *   --source <src>   a local plugin package (default: the directory above this
  *                    script), or a plugin distribution git URL or GitHub
  *                    owner/repo with the same manifests and hosts at its root
@@ -59,6 +59,7 @@ import { fileURLToPath } from "node:url";
 
 const MARKETPLACE = "everos2";
 const PLUGIN = "everos@everos2";
+const DESKTOP_HOSTS = ["workbuddy", "qwenwork"];
 const HOSTS = ["claude-code", "codex"];
 const BINS = { "claude-code": "claude", codex: "codex" };
 const COMMANDS = ["prepare", "install", "update", "uninstall", "check"];
@@ -90,7 +91,10 @@ function parseArgs(argv) {
     else if (flag === "--quiet") options.quiet = true;
     else usage(`unknown option ${flag}`);
   }
-  for (const host of options.hosts ?? []) if (!HOSTS.includes(host)) usage(`unknown host ${host}`);
+  for (const host of options.hosts ?? []) {
+    if (DESKTOP_HOSTS.includes(host) && command !== "prepare") continue;
+    if (!HOSTS.includes(host)) usage(`unknown host ${host}`);
+  }
   if (!(options.timeoutMs > 0)) usage("--timeout must be a positive number of seconds");
   if (command === "prepare") {
     if (options.hosts?.length !== 1 || rest.filter(f => f === "--hosts").length !== 1 ||
@@ -480,6 +484,22 @@ async function main() {
   for (const name of options.hosts ?? HOSTS) {
     const host = makeHost(name, options);
     result.hosts[name] = host.report;
+    if (DESKTOP_HOSTS.includes(name)) {
+      ran++;
+      try {
+        if (source?.kind === "git") throw new Error("Use a local checkout or the engine bundle for desktop hosts.");
+        const dir = source?.value ?? pluginsDir;
+        const root = fs.existsSync(path.join(dir, "clients/plugins", name)) ? path.join(dir, "clients/plugins") : dir;
+        const { configure } = await import(`../${name}/install.mjs`);
+        Object.assign(host.report, configure(options.command, name === "workbuddy" ? path.join(root, name) : root));
+      } catch (error) {
+        host.report.error = error.message;
+        host.report.ok = false;
+      }
+      host.report.state = installationState(host.report);
+      if (!host.report.ok) result.ok = false;
+      continue;
+    }
     if (!onPath(BINS[name])) {
       host.report.skipped = "not on PATH";
       host.report.state = installationState(host.report);

@@ -2,6 +2,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readQwenSnapshot } from "./qwenwork.mjs";
+import { readWorkBuddySnapshot } from "./workbuddy.mjs";
 import { adapters } from "./adapters.mjs";
 import { hosts, rows, stamp, within } from "./catalog.mjs";
 import {
@@ -27,6 +29,8 @@ const hostDirs = {
   dsh: "dsh",
   hermes: "hermes",
   cursor: "cursor",
+  workbuddy: "workbuddy",
+  qwenwork: "qwenwork",
 };
 
 /** Check the connection once before starting a potentially long batch. */
@@ -46,11 +50,15 @@ export async function verifyDestination(config) {
 
 export function localState(item, config, { allowProject = false, sourceRoots = hosts } = {}) {
   const { id, host } = item;
+  const desktop = host === "workbuddy" || host === "qwenwork";
+  if (desktop && item.off) return { blocked: "transcript contains an off command" };
   let hermesBound = null;
   let hermesControlStamp = null;
   let hermesAliases = null;
-  let hermesChainIds = [id];
-  let hermesLineageSet = new Set([id]);
+  // The desktop hook ID may differ from a pre-install database ID.
+  let stateIds = host === "qwenwork" && item.nativeId && item.nativeId !== id
+    ? [id, item.nativeId] : [id];
+  let lineageIds = new Set(stateIds);
   if (host === "hermes") {
     const ctrl = readHermesControlState(item, config, allowProject);
     if (ctrl.blocked) return { blocked: ctrl.blocked };
@@ -59,8 +67,8 @@ export function localState(item, config, { allowProject = false, sourceRoots = h
     hermesAliases = ctrl.aliases ?? null;
     const lin = Array.isArray(ctrl.lineage) && ctrl.lineage.length ? ctrl.lineage : [id];
     const desc = Array.isArray(ctrl.descendants) ? ctrl.descendants : [];
-    hermesLineageSet = new Set(lin);
-    hermesChainIds = [...new Set([...lin, ...desc])];
+    lineageIds = new Set(lin);
+    stateIds = [...new Set([...lin, ...desc])];
   }
   const dirs = [];
   if (process.env.EVEROS_SYNC_STATE_DIR && hostDirs[host]) {
@@ -78,18 +86,22 @@ export function localState(item, config, { allowProject = false, sourceRoots = h
   let chosen;
   let chainJsPersonal = false;
   for (const dataDir of new Set(dirs)) {
-    for (const sid of hermesChainIds) {
+    for (const sid of stateIds) {
       const detail = readStateDetail(dataDir, sid);
       if (!detail.ok) return { blocked: "unreadable privacy state" };
       if (detail.missing) continue;
+      if (host === "qwenwork" && sid !== id) return { blocked: "QwenWork session has a previous local binding" };
       if ((detail.state.connKey && detail.state.connKey !== key) ||
           Object.keys(detail.state.savedConnections ?? {}).length ||
           Object.values(detail.state.turnAuth ?? {}).some(turn => turn.connKey && turn.connKey !== key)) {
         return { blocked: "session belongs to another connection or spans connections" };
       }
       const { state } = applyConnectionScope(detail.state, key);
+      if (desktop && (state.protectHistory || Object.values(state.turnAuth ?? {}).some(turn => turn.denied))) {
+        return { blocked: "Desktop session contains restricted turns" };
+      }
       if (!state.upload || state.hadOffGap) return { blocked: "upload off or private interval" };
-      if (!allowProject && hermesLineageSet.has(sid) && [state, detail.state].some(s => s.destination === "project" || s.boundProject || s.project)) {
+      if (!allowProject && lineageIds.has(sid) && [state, detail.state].some(s => s.destination === "project" || s.boundProject || s.project)) {
         return { blocked: "project session" };
       }
       if (sid !== id) {
@@ -102,7 +114,7 @@ export function localState(item, config, { allowProject = false, sourceRoots = h
   const resolved = chosen ?? { dataDir: dirs[0], state: {} };
   let mergedState = resolved.state;
   const jsProject = mergedState.destination === "project" || Boolean(mergedState.boundProject) || Boolean(mergedState.project);
-  if (chainJsPersonal) {
+  if (chainJsPersonal || (desktop && item.personal)) {
     if (jsProject || hermesBound?.destination === "project") {
       return { blocked: "conflicting session destination" };
     }
@@ -141,6 +153,11 @@ function userText(row) {
 
 export async function readSnapshot(item, workspace, transcript) {
   if (stamp(item) !== item.stamp) throw new Error("Transcript changed after preview. List it again.");
+  if (item.host === "workbuddy" || item.host === "qwenwork") {
+    const scan = item.host === "workbuddy" ? readWorkBuddySnapshot(item, workspace) : readQwenSnapshot(item, workspace);
+    if (stamp(item) !== item.stamp) throw new Error("Transcript changed during sync. List it again.");
+    return scan;
+  }
   if (item.host === "pi" || item.host === "opencode" || item.host === "dsh" || item.host === "hermes" || item.host === "cursor") {
     let scan;
     if (item.host === "pi") scan = readPiSnapshot(item, workspace);

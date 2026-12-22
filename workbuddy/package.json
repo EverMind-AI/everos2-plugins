@@ -1,0 +1,6 @@
+{
+  "name": "@everos-ai/workbuddy-plugin",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" }
+}
