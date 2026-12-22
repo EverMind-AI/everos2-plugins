@@ -103,8 +103,12 @@ function pickChoice(raw, allowed, fallback) {
  *   `~/.config/everos2/plugin.json` (or `EVEROS_PLUGIN_CONFIG`), else defaults
  *   (`memory: "all"`, `lang: "auto"`). Kept separate from `client.json` so keys
  *   and user preferences never share one file.
+ * Pass readOnly for inspection. Resolve the existing identity and check prior
+ * approvals without migrating a legacy file or writing a new approval.
  */
-export function loadConfig(env = process.env, { independent = false, assistant = AGENT_NAME, useDefault = false } = {}) {
+export function loadConfig(env = process.env, {
+  independent = false, assistant = AGENT_NAME, useDefault = false, readOnly = false,
+} = {}) {
   const home = nonBlank(env.HOME) ?? nonBlank(env.USERPROFILE) ?? os.homedir();
   const file = expandHome(nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG) ?? DEFAULT_CLIENT_CONFIG, home);
   const envKey = nonBlank(env.EVEROS_KEY);
@@ -120,7 +124,7 @@ export function loadConfig(env = process.env, { independent = false, assistant =
     // installation or remember any host binding.
     if (envKey && !envUrl) throw new Error("Set EVEROS_URL and EVEROS_KEY together to change service.");
     if (envUrl && !normalizeUrl(envUrl)) throw new Error("Invalid service URL.");
-    selected = store.select(file, assistant, env, independent, useDefault);
+    selected = store.select(file, assistant, env, independent, useDefault, readOnly);
   } catch (err) {
     profileError = err.message;
     selected = { file, name: explicit || "default", entry: {} };
@@ -181,10 +185,13 @@ export function loadConfig(env = process.env, { independent = false, assistant =
     profileSnapshot: selected.snapshot,
     // A captured hook or delayed result belongs only to its starting identity.
     isCurrent() {
-      const now = loadConfig(env, { independent, assistant, useDefault });
+      const now = loadConfig(env, { independent, assistant, useDefault, readOnly: true });
       // An independent request has no key yet. A change to the source
       // binding or default must still invalidate its outstanding consent.
-      return !now.profileError && (!independent || now.profileSnapshot === selected.snapshot) &&
+      // Keys awaiting confirmation are both hidden. Compare the target
+      // fingerprints too, so a pending choice cannot authorize a changed key.
+      return !profileError && !now.profileError && now.needsApproval === pending &&
+        (!independent || now.profileSnapshot === selected.snapshot) &&
         now.url === url && now.key === key &&
         now.profile === profile && now.clientConfig === clientConfig &&
         now.subject === this.subject && now.spaceId === this.spaceId;
@@ -235,3 +242,15 @@ export function resolveLang(configLang, ...texts) {
   }
   return "en";
 }
+
+// Keep the source of local overrides private. Callers only need to know
+// which parts of the selected identity are fixed, never the key itself.
+export function overrides(env = process.env) {
+  const set = key => Boolean(env[key]?.trim());
+  return { file:set("EVEROS_AUTH__CLIENT_CONFIG"), profile:set("EVEROS_PROFILE"),
+    key:set("EVEROS_KEY"), address:set("EVEROS_URL"), notice:Boolean(env.EVEROS_URL || env.EVEROS_KEY) };
+}
+export const fixedProfile = env => {
+  const { file, profile, key, address } = overrides(env);
+  return file || profile || key || address;
+};

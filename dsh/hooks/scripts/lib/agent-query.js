@@ -1,21 +1,8 @@
-import { includesCredential } from "./credentials.js";
+import { includesCredential, redactInvitation } from "./credentials.js";
 import { AGENT_QUERY_MAX_CHARS } from "./constants.js";
 import { stripHostWrappers } from "./query.js";
 import { estimateHistoryTokens, safeSliceEnd } from "./tokens.js";
 
-const HOST_MAP = {
-  "claude-code": "claude_code",
-  codex: "codex",
-  cursor: "cursor",
-  antigravity: "antigravity",
-  opencode: "opencode",
-  pi: "pi",
-  dsh: "dsh",
-  hermes: "hermes",
-};
-
-// Preserve redaction of truncated codes that are too short to recognise as a credential.
-const INVITE_CODE_RE = /evr-inv-[a-z2-7]+/gi;
 const HISTORY_MAX_TOKENS = 4096;
 const HISTORY_MAX_CHARS = 3000; // Mirror BEFORE_CHARS in algo/agent/use.py.
 
@@ -63,10 +50,7 @@ function cutJsonTail(text, room) {
   return text.slice(start);
 }
 
-/** Normalize plugin AGENT_NAME (`claude-code` / `codex`) to engine host identifier. */
-export function engineHostName(agentName) {
-  return HOST_MAP[agentName] ?? String(agentName ?? "");
-}
+export { engineHostName } from "./engine-status.js";
 
 // Fit whole exchanges before the engine clips history newest-first.
 function packHistory(before, fitsEnvelope) {
@@ -76,7 +60,7 @@ function packHistory(before, fitsEnvelope) {
     const role = entry[0] === "assistant" ? "agent" : entry[0];
     if (role !== "user" && role !== "agent") continue;
     if (includesCredential(entry[1])) continue;
-    const text = stripHostWrappers(entry[1]).replace(INVITE_CODE_RE, "[redacted-invite-code]").trim();
+    const text = redactInvitation(stripHostWrappers(entry[1])).trim();
     if (!text) continue;
     if (role === "user" || !turns.length) turns.push([]);
     const turn = turns.at(-1);
@@ -139,7 +123,7 @@ export function buildAgentQuery({
   limit = AGENT_QUERY_MAX_CHARS,
 }) {
   if (includesCredential(message)) return null;
-  const cleanMsg = stripHostWrappers(message).replace(INVITE_CODE_RE, "[redacted-invite-code]").trim();
+  const cleanMsg = redactInvitation(stripHostWrappers(message)).trim();
   if (!cleanMsg) return null;
 
   const normalizedCompactions = Number.isInteger(compactions) && compactions >= 0 ? compactions : 0;

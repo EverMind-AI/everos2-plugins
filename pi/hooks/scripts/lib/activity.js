@@ -1,5 +1,5 @@
 import { automaticDestination } from "./session.js";
-import { execFileSync } from "node:child_process";
+import { gitOutput } from "./git.js";
 import { ACTIVITY_MAX_PATHS, AGENT_NAME, GIT_TIMEOUT_MS } from "./constants.js";
 import { readState, engineSessionIdFor, updateState } from "./state.js";
 
@@ -19,21 +19,7 @@ import { readState, engineSessionIdFor, updateState } from "./state.js";
  * and only while upload is on.
  */
 
-/** Run a git subcommand, returning trimmed stdout or null. Never throws. */
-function defaultGit(args, cwd) {
-  try {
-    const out = execFileSync("git", ["-C", cwd, ...args], {
-      encoding: "utf8",
-      timeout: GIT_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    const trimmed = out.trim();
-    return trimmed === "" ? null : trimmed;
-  } catch {
-    return null;
-  }
-}
+const defaultGit = (args, cwd) => gitOutput(args, cwd, { timeout: GIT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 });
 
 /**
  * The checkout's branch, the commit it started from (where it leaves its

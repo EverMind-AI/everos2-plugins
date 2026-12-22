@@ -36,6 +36,8 @@ const ENGINE_HISTORY_KEYS = [...ENGINE_SESSION_KEYS, ...LOCAL_FRONTIER_KEYS];
 
 const CONNECTION_SCOPED_KEYS = [
   "wrote",
+  "captured",
+  "recalled",
   "recalls",
   "project",
   "boundProject",
@@ -222,6 +224,8 @@ function parseConnectionFields(raw) {
     ...(typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId)
       ? { engineSessionId: raw.engineSessionId } : {}),
     wrote: raw?.wrote === true,
+    ...(raw?.captured === true ? { captured: true } : {}),
+    ...(raw?.recalled === true ? { recalled: true } : {}),
     recalls: Number.isInteger(raw?.recalls) && raw.recalls >= 0 ? raw.recalls : 0,
     ...(isPlainObject(raw?.boundProject) && typeof raw.boundProject.id === "string" && raw.boundProject.id
       ? { boundProject: { id: raw.boundProject.id, name: String(raw.boundProject.name ?? raw.boundProject.id) } }
@@ -324,6 +328,7 @@ export function parseState(raw) {
     prompts: isPlainObject(raw?.prompts) ? raw.prompts : {},
     upload: raw?.upload !== false,
     ...(raw?.upload === false && raw.paused === true ? { paused: true, ...(raw.requestedRead ? { requestedRead: raw.requestedRead } : {}) } : {}),
+    ...(raw?.targetPaused === true ? { targetPaused: true } : {}),
     ...(raw?.protectHistory === true ? { protectHistory: true } : {}),
     ...(typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {}),
     ...(Number.isInteger(raw?.privacyGen) && raw.privacyGen > 0 ? { privacyGen: raw.privacyGen } : {}),

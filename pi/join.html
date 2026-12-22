@@ -46,7 +46,11 @@ small{display:block;color:#5e6e68;line-height:1.5;margin-top:3px;font-size:13px}
 <label><input type="checkbox" id="match" required><span><strong id="allow"></strong><small id="checkNote">Check this code in your own assistant. Never use a code someone sent you.</small></span></label>
 </div>
 <p id="scope"></p>
-<label id="option"><input type="checkbox" id="personal"><span><strong>Also use personal memory outside projects</strong> (optional)<small>Automatically save and recall conversations that do not belong to a project.</small></span></label>
+<section id="option">
+<strong id="memoryTitle">Personal memory</strong>
+<p id="privacy">Only you can view and use your personal memory. Joining a project won’t share it with other members.</p>
+<label><input type="checkbox" id="personal"><strong id="memoryChoice">Also upload conversations outside project folders</strong></label>
+</section>
 <p id="note"></p>
 <button id="submit" disabled>Submit request</button>
 <button id="cancel" type="button">Cancel</button>
@@ -59,8 +63,8 @@ small{display:block;color:#5e6e68;line-height:1.5;margin-top:3px;font-size:13px}
 "use strict";
 const byId = id => document.getElementById(id);
 const form = document.querySelector("form");
-const link = /^#pair=([a-z-]+)\.([a-f0-9]{64})$/.exec(location.hash);
-const names = {codex:"Codex",cursor:"Cursor","claude-code":"Claude Code",hermes:"Hermes",opencode:"OpenCode",antigravity:"Antigravity",dsh:"DSH",pi:"Pi"};
+const link = /^#pair=([a-z][a-z0-9-]{0,63})\.([a-f0-9]{64})$/.exec(location.hash);
+const names = {"codex":"Codex","claude-code":"Claude Code","cursor":"Cursor","antigravity":"Antigravity","opencode":"OpenCode","pi":"Pi","dsh":"DSH","workbuddy":"WorkBuddy","qwenwork":"QwenWork","hermes":"Hermes"};
 const result = byId("result"), match = byId("match"), personal = byId("personal"), nameField = byId("name");
 const error = "We couldn't verify this request. Check your connection in the assistant before trying again.";
 const checkConnection = "Ask your assistant to check your connection. If you aren't connected, ask the inviter to check for an existing request before sending another invitation.";
@@ -117,7 +121,7 @@ function switchingPage(info, assistant) {
   byId("newLabel").textContent=same ? (zh ? "同一服务，可能使用不同身份" : "Same service, possibly another identity") : (zh ? "邀请来自" : "Invitation from");
   byId("from").textContent=info.current;
   byId("to").textContent=info.target;
-  byId("switchNote").textContent=zh ? "只切换 "+assistant+"，保留原连接。其他助手不受影响。核验后可再设为默认。" : "Only "+assistant+" will switch. Your previous connection stays saved. Other assistants keep their current access. You can set a new default after verification.";
+  byId("switchNote").textContent=zh ? "只切换 "+assistant+"，保留原连接。其他助手不受影响。" : "Only "+assistant+" will switch. Your previous connection stays saved. Other assistants keep their current access.";
   byId("nameLabel").hidden=nameField.hidden=byId("option").hidden=true;
   byId("allow").textContent=zh ? "与我的 "+assistant+" 中显示的字符一致" : "These characters match my request in "+assistant;
   if (zh) byId("checkNote").textContent="只确认自己发起的请求。";
@@ -132,7 +136,7 @@ function switchingPage(info, assistant) {
 function switchOutcome(receipt) {
   if (receipt.status==="review") {
     const url=new URL(receipt.url);
-    const challenge=/^#pair=([a-z-]+)\.([a-f0-9]{64})(?:\.connected)?$/.exec(url.hash);
+    const challenge=/^#pair=([a-z][a-z0-9-]{0,63})\.([a-f0-9]{64})(?:\.connected)?$/.exec(url.hash);
     if (!challenge || challenge[1]!==link[1] || url.username || url.password ||
         (url.protocol!=="https:" && url.protocol!=="http:")) throw Error();
     const code=challenge[2].slice(0,8).toUpperCase().match(/.{4}/g).join(" ");
@@ -147,7 +151,7 @@ function switchOutcome(receipt) {
   }
   byId("switch").hidden=true;
   const text={
-    joined:zh ? "已连接此助手，其他助手保持不变。回到助手查看记忆范围或设为默认。" : "Connected for this assistant only. Return to your assistant to check memory or set the default.",
+    joined:zh ? "已连接此助手，其他助手保持不变。回到助手查看记忆范围。" : "Connected for this assistant only. Return to your assistant to check memory.",
     pending_approval:zh ? "已提交，等待管理员审批。获批前没有访问权限。" : "Submitted. You have no access until the administrator approves.",
     cancelled:zh ? "已取消，原连接不变。" : "Cancelled. Your connection is unchanged.",
     failed:zh ? "没能完成切换。请回到助手检查当前连接。" : "Could not finish switching. Check the current connection in your assistant."
@@ -157,29 +161,58 @@ function switchOutcome(receipt) {
 }
 const retry = byId("retry");
 let waiting = false, checkingSince;
+// Browser requests never send cookies or follow redirects to another server.
+function sendBrowserHttp(path, options) {
+  return fetch(path, { ...options, redirect:"error", credentials:"omit", cache:"no-store" });
+}
+
+// Inlined with the browser transport in the standalone confirmation page.
 let browserKey = "";
 function savedAccount() {
   try { return localStorage.getItem("everos.desktop.key") || ""; }
   catch { return ""; }
 }
-async function post(action, extra = {}) {
-  const response = await fetch(location.pathname + "/" + action, {
+
+// Bind the account to the original service review. Other local pages must
+// never receive this credential, even when storage is populated.
+async function sendReview(action, body) {
+  const canUseAccount = location.pathname === "/plugins/join";
+  if (action === "review" && canUseAccount && !browserKey) {
+    const key = savedAccount();
+    if (key.startsWith("evk_")) browserKey = key;
+  }
+  if (action === "confirm" && body.accept && canUseAccount) {
+    if (savedAccount() !== browserKey) throw Error();
+    if (browserKey) body = { ...body, use_browser: true };
+  }
+  const response = await sendBrowserHttp(location.pathname + "/" + action, {
     method:"POST",headers:{"content-type":"application/json",
-      ...(browserKey ? {authorization:"Bearer "+browserKey} : {})},redirect:"error",credentials:"omit",cache:"no-store",
+      ...(browserKey ? {authorization:"Bearer "+browserKey} : {})},
     signal:AbortSignal.timeout(15000),
-    body:JSON.stringify({challenge:link[2],...extra})
+    body:JSON.stringify(body)
   });
-  if (!response.ok) throw Object.assign(Error(), {status:response.status});
-  return (await response.json()).data;
+  if (!response.ok) {
+    const problem = {403:"unavailable",409:"already_submitted",410:"expired",422:"invalid_input"}[response.status] || "unknown";
+    throw Object.assign(Error(), {problem});
+  }
+  const data = (await response.json()).data;
+  if (action === "review" && canUseAccount && !data.legacy && !data.account && savedAccount()) {
+    return { ...data, requires_sign_in: true };
+  }
+  return data;
+}
+
+async function post(action, extra = {}) {
+  return sendReview(action, {challenge:link[2],...extra});
 }
 function fail(reason) {
   form.hidden=true;
-  const status=reason.status;
+  const problem=reason.problem;
   if (!link || !Object.hasOwn(names,link[1]) || switching || choosing) {
     result.textContent=zh ? "无法核对这次请求。请回到助手查看当前连接。" : error;
-  } else if (status===410) {
+  } else if (problem==="expired") {
     result.textContent="This link is no longer active. " + checkConnection;
-  } else if (status===403) {
+  } else if (problem==="unavailable") {
     result.textContent="Review is unavailable here. Open the original link in your browser. If it still won't open, ask your administrator to check the service address and authentication.";
   } else {
     result.textContent="We couldn't check the result. Check the status before starting a new request. This won't resubmit your choice.";
@@ -224,12 +257,6 @@ retry.onclick=()=>{
 let useWritableProjects = false;
 async function review() {
   if (!link || !Object.hasOwn(names,link[1])) throw Error();
-  // Never pass a browser credential to an assistant, a local fallback page
-  // or another origin. Only the authenticated service handles this request.
-  if (location.pathname==="/plugins/join" && !browserKey) {
-    const key=savedAccount();
-    if (key.startsWith("evk_")) browserKey=key;
-  }
   const info=await post("review");
   if (info.assistant!==link[1]) throw Error();
   if (info.status==="awaiting_access") {
@@ -252,7 +279,7 @@ async function review() {
   const base = new URL(info.server || location.href);
   const path = info.server ? base.pathname : base.pathname.replace(/\/plugins\/join\/?$/, "");
   const workspace = base.host + path.replace(/\/+$/, "");
-  const target = [(cn ? "工作区：" : "Workspace: ") + workspace];
+  const target = [(cn ? "服务：" : "Service: ") + workspace];
   if (info.project) target.push((cn ? "项目：" : "Project: ") + info.project);
   else if (!info.legacy) target.push(cn ? "不含项目" : "No project");
   if (current || info.display_name) target.push((cn ? "身份：" : "Account: ") + (current || info.display_name));
@@ -274,7 +301,7 @@ async function review() {
     waiting=true;
     return;
   }
-  if (info.requires_sign_in || (!info.legacy && !signed && savedAccount())) {
+  if (info.requires_sign_in) {
     result.textContent=cn ? "请用原设备为这个助手授权。不会创建新账号。" :
       "Use your original device to authorize this assistant. No new account was created.";
     return;
@@ -285,8 +312,9 @@ async function review() {
     byId("nameLabel").textContent="你的显示名";
     byId("checkNote").textContent="请核对自己助手里的字符，别使用别人发来的验证码。";
     byId("cancel").textContent="取消";
-    byId("option").querySelector("strong").textContent="同时开启项目外的个人记忆";
-    byId("option").querySelector("small").textContent="在未匹配项目的对话中自动记录和召回。";
+    byId("memoryTitle").textContent="个人记忆";
+    byId("privacy").textContent="只有你能查看和使用自己的个人记忆。加入项目不会将你的个人记忆分享给其他成员。";
+    byId("memoryChoice").textContent="同时上传项目目录外的对话";
   }
   byId("allow").textContent=cn ? "字符与 "+assistant+" 一致，允许它以我的身份读写。" :
     "The code matches "+assistant+". Allow it to read and write as me.";
@@ -294,7 +322,7 @@ async function review() {
   nameField.required=info.needs_name;
   useWritableProjects=info.supports_all_writable_projects===true;
   byId("scope").textContent=useWritableProjects ?
-    "Conversations started in a linked repository or folder are automatically recorded in the matching project if you can edit it. This includes projects you join later." :
+    "By default, only conversations in project folders are uploaded to create memories. This requires write access to the matching project, including projects you join later." :
     info.project ? "This connection uses memory only in this project, and only if you can write to it." :
     "Your service determines which matching projects you can record. Check your connection after joining.";
   if (useWritableProjects && info.project) {
@@ -306,12 +334,17 @@ async function review() {
   byId("note").textContent=info.legacy ? "This service does not support personal memory settings. Only matching projects will be used. You may need admin approval." : info.approval ? "An admin must approve your request before memory starts." : "";
   byId("submit").textContent=info.approval ? "Request access and connect after approval" : info.legacy ? "Submit and connect" : "Join and connect "+assistant;
   if (cn && !info.legacy) {
-    byId("scope").textContent=useWritableProjects ? "新对话匹配到有写权限的项目时才会记录，包括今后加入的项目。不会导入历史会话。" : "只会在有写权限的目标项目中记录。";
+    byId("scope").textContent=useWritableProjects ? "默认仅自动上传项目目录下的对话，用于生成记忆。仅限有写权限的项目，包括今后加入的项目。不会导入历史会话。" : "只会在有写权限的目标项目中记录。";
     byId("note").textContent=info.approval ? "申请需要管理员批准。批准前不记录受邀项目的对话。" : "";
     byId("submit").textContent=info.approval ? "提交申请" : "确认加入";
   }
   if (signed) {
-    byId("scope").textContent=cn ? "沿用当前身份，为这个助手授权。只会自动记录匹配到可写项目的新对话，项目外的个人记忆由你选择。" : "Use this account for this assistant. New conversations in matching projects you can edit are recorded. Personal memory outside projects is optional.";
+    if (info.outside_projects===true) {
+      const existing=document.createElement("small");
+      existing.textContent=cn ? "浏览器当前使用的密钥已开启项目外记忆。新助手的独立密钥默认关闭。" :
+        "Personal memory outside projects is on for your browser key. It stays off by default for this assistant’s separate key.";
+      byId("scope").append(existing);
+    }
     if (applied) {
       byId("submit").textContent=cn ? "允许 "+assistant+" 使用此账号" : "Authorize "+assistant;
       byId("note").textContent=application==="pending_approval" ?
@@ -326,7 +359,7 @@ async function review() {
     byId("target").append(tip);
   }
   match.checked=false;
-  personal.checked=signed && info.outside_projects===true;
+  personal.checked=false;
   byId("submit").disabled=true;
   form.hidden=false;
   result.textContent="";
@@ -341,11 +374,6 @@ async function decide(accept) {
   form.hidden=true;
   result.textContent="Sending…";
   const choice={accept};
-  if (accept && location.pathname==="/plugins/join" && savedAccount() && !browserKey) throw Error();
-  if (accept && browserKey) {
-    if (savedAccount()!==browserKey) throw Error();
-    choice.use_browser=true;
-  }
   if(accept && choosing) {choice.index=Number(selection.value);choice.remove=removeConfirmed.checked;}
   if(accept && useWritableProjects) choice.use_all_writable_projects=true;
   if(accept && nameField.required) choice.display_name=nameField.value.trim();
@@ -354,8 +382,8 @@ async function decide(accept) {
   try {
     receipt=await post("confirm", choice);
   } catch (reason) {
-    if (!switching && reason.status===409) return review();
-    if (!switching && reason.status===422 && nameField.required) {
+    if (!switching && reason.problem==="already_submitted") return review();
+    if (!switching && reason.problem==="invalid_input" && nameField.required) {
       waiting=true;
       form.hidden=false;
       nameField.focus();

@@ -1,0 +1,8 @@
+{
+  "en": "Check the current profile and hook counts in agy plugin list --json.",
+  "zh": "请用 agy plugin list --json 查看当前配置和钩子数量。",
+  "manifest": "hooks.json",
+  "group": "everos-memory",
+  "recall": "PreInvocation",
+  "capture": "Stop"
+}

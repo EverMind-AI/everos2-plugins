@@ -1,25 +1,24 @@
-import { PERSONAL_SEARCH_GUIDANCE, PROJECT_ID_OR_LIST, SEARCH_SCHEMA, searchInput } from "./search.js";
-import { resumePairing } from "./pairing.js";
-import { PROJECT_TOOLS, runWorkspaceTool } from "./workspace.js";
-import { onboarding, joinInstructions } from "./connection.js";
-import { includesCredential } from "./credentials.js";
-import { resolveAnchors } from "./anchors.js";
+import { inspectAutomation } from "./automation.js";
+import { PERSONAL_SEARCH_GUIDANCE, PROJECT_ID_OR_LIST, SEARCH_SCHEMA } from "./search.js";
+import { JOIN_TOOL, SCOPE_TOOL, SESSION_PROJECT_TOOL } from "./onboarding-tools.js";
+import { chooseRecording, assignCurrentConversation } from "./onboarding-outcome.js";
+import { prepareProjectUse, invokeSessionTool } from "./invoke.js";
+import { resumePairing } from "./pairing-worker.js";
+import { PROJECT_TOOLS, runWorkspaceTool, STATUS_TOOL } from "./workspace.js";
+import { joinInstructions } from "./connect.js";
 import { isConnected, loadConfig } from "./config.js";
-import { createClient } from "./everos.js";
 import { statusLine } from "./commands.js";
 import { COMMAND_PREFIX } from "./constants.js";
-import { redeemInvite } from "./join.js";
-import { ensureSessionDetail } from "./session.js";
-import { applyConnectionScope, connectionKey, ensureConnectionScope, readStateDetail, sessionIdFor } from "./state.js";
+import { handleInvitation } from "./handle-invitation.js";
+import { readStateDetail } from "./state.js";
 import { projectToolInput } from "./project-tools.js";
-import { checkToolAllowed } from "./tool-guard-core.js";
+import { checkToolAllowed, normalizeToolName } from "./tool-guard-core.js";
 
 resumePairing();
 
-const MCP_CALL_TIMEOUT_MS = 30_000;
 
 function setupHint() {
-  const config = loadConfig();
+  const config = loadConfig(process.env, { readOnly: true });
   return isConnected(config) ? "" : ` ${joinInstructions(config)}`;
 }
 
@@ -48,32 +47,10 @@ export const NATIVE_TOOLS = [
     label: name === "everos_project_init" ? "EverOS Project Init" : "EverOS Connector",
     parameters: inputSchema,
   })),
-  {
-    name: "everos_join",
-    label: "EverOS Join",
-    description:
-      "Use the original invitation or connection code. With no invitation, use connect to sign in. For a project invitation with an existing verified account, wait for the person to decide inside the assistant. Never answer for them or open a page for this choice. For browser requests, open the private review page once in the user's local browser unless already open. In Codex use its built-in browser. Show matching characters privately. If navigation is unavailable, let the user click the private link. Never put a pairing link into a command. Never select personal memory or submit on their behalf. To change, remove or review saved connections, use code connections. The person chooses privately. " +
-      "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, relay the offer once including what the assistant model would see. Wait for consent before following the import-history skill for agent-preview. Never start an import on join." +
-      setupHint(),
-    parameters: {
-      type: "object",
-      properties: {
-        code: { type: "string", description: "Original invitation link, message, 26-character code, evr-inv-…, connect to sign in or connections to review saved choices." },
-        name: { type: "string", description: "Optional display name (defaults to git config user.name)." },
-        email: { type: "string", description: "Optional email address (defaults to git config user.email)." },
-      },
-      required: ["code"],
-    },
-  },
-  {
-    name: "everos_status",
-    label: "EverOS Status",
-    description: "Show whether EverOS is connected and where this session's memory is routed (project or personal, upload on/off).",
-    parameters: {
-      type: "object",
-      properties: {},
-    },
-  },
+  ...[JOIN_TOOL, STATUS_TOOL, SCOPE_TOOL, SESSION_PROJECT_TOOL].map(({name,description,inputSchema}) => ({
+    name, label: name === SESSION_PROJECT_TOOL.name ? "EverOS Session Project" : name === "everos_join" ? "EverOS Join" : name === "everos_status" ? "EverOS Status" : "EverOS Recording Settings",
+    description: description + (name === "everos_join" ? setupHint() : ""), parameters: inputSchema,
+  })),
   {
     name: "everos_memory_search",
     label: "EverOS Memory Search",
@@ -456,8 +433,6 @@ export const NATIVE_TOOLS = [
   },
 ];
 
-let rpcSeq = 1;
-
 function cleanArgs(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const out = {};
@@ -467,196 +442,45 @@ function cleanArgs(raw) {
   return out;
 }
 
-export async function callEngineMcp(config, cwd, toolName, args, signal) {
-  if (includesCredential(args)) return { ok: false, text: "EverOS: remove credentials from the tool input." };
-  if (!isConnected(config)) {
-    return { ok: false, text: onboarding(config) };
-  }
-  const headers = {
-    "content-type": "application/json",
-    authorization: `Bearer ${config.key}`,
-  };
-  if (cwd) {
-    const anchors = resolveAnchors(cwd).map(encodeURIComponent).join(",");
-    if (anchors) headers["x-everos-anchors"] = anchors;
-  }
-  const body = JSON.stringify({
-    jsonrpc: "2.0",
-    id: rpcSeq++,
-    method: "tools/call",
-    params: { name: toolName, arguments: args ?? {} },
-  });
-  let res;
-  try {
-    if (config.isCurrent && !config.isCurrent()) return { ok: false, text: "Connection changed. Retry the request." };
-    res = await fetch(`${config.url}/mcp`, {
-      method: "POST",
-      redirect: "error",
-      headers,
-      body,
-      signal: signal ?? AbortSignal.timeout(MCP_CALL_TIMEOUT_MS),
-    });
-  } catch (error) {
-    const reason = error?.cause?.code ?? error?.message ?? String(error);
-    return { ok: false, text: `EverOS: cannot reach ${config.url} (${reason}).` };
-  }
-  const payload = await res.json().catch(() => null);
-  if (config.isCurrent && !config.isCurrent()) return { ok: false, text: "Connection changed. Retry the request." };
-  if (!res.ok) {
-    const msg = payload?.error?.message ?? `HTTP ${res.status}`;
-    return { ok: false, text: `EverOS: ${msg}` };
-  }
-  if (payload?.error) {
-    return { ok: false, text: `EverOS: ${payload.error.message ?? JSON.stringify(payload.error)}` };
-  }
-  const result = payload?.result ?? {};
-  const blocks = Array.isArray(result.content) ? result.content : [];
-  const text = blocks.map((b) => (typeof b?.text === "string" ? b.text : JSON.stringify(b))).join("\n").trim()
-    || JSON.stringify(result);
-  return { ok: !result.isError, text };
-}
-
-function hasEngineSession(state) {
-  return Boolean(state?.wrote || state?.hasEngineTurns || state?.personalConfirmed);
-}
-
-function isMissingCallingSession(res) {
-  if (!res || res.ok || typeof res.text !== "string") return false;
-  try {
-    const parsed = JSON.parse(res.text);
-    return parsed?.code === "not_found"
-      && typeof parsed?.message === "string"
-      && parsed.message.includes("Calling session not found");
-  } catch {
-    return false;
-  }
-}
+export { callEngineMcp } from "./invoke.js";
 
 export async function executeNativeTool(toolName, args, { cwd, hostSessionId, config: providedConfig, signal, switchPrompt, env = process.env } = {}) {
-  const config = providedConfig ?? loadConfig(env);
+  let config = providedConfig ?? loadConfig(env, { readOnly: toolName === "everos_status" || toolName === JOIN_TOOL.name });
   const denied = checkToolAllowed(toolName, args, hostSessionId, config);
   if (denied) return { ok: false, text: denied };
 
+  if (toolName === SESSION_PROJECT_TOOL.name) return assignCurrentConversation(args, {config, hostSessionId, cwd, signal});
+  if (toolName === SCOPE_TOOL.name) return chooseRecording(args, config, switchPrompt);
   if (toolName === "everos_join") {
     // Never let a model-supplied tool argument overwrite a different saved engine URL.
-    const res = await redeemInvite({
-      rawCode: args?.code ?? "",
-      review: true,
-      switchPrompt: switchPrompt ?? (() => "browser"),
-      name: args?.name ?? null,
-      email: args?.email ?? null,
-      force: false,
-      config,
-      cwd: cwd ?? process.cwd(),
-      env,
-      signal,
-    });
+    const res = await handleInvitation(args, { switchPrompt, config, cwd, env, signal, sessionId: hostSessionId,
+      hookGuide: current => inspectAutomation(current).hookGuide });
     return { ok: res.ok, text: res.message };
   }
 
+  const ready = await prepareProjectUse({
+    config, env, tool: normalizeToolName(toolName), args, session: hostSessionId, signal,
+  });
+  if (ready.access.deny || ready.pending) return { ok: false, text: ready.access.deny || ready.pending };
+  config = ready.config;
   if (PROJECT_TOOLS.some((t) => t.name === toolName)) {
     const scope = projectToolInput(toolName, args, hostSessionId, config);
     if (scope.deny) return { ok: false, text: scope.deny };
-    return runWorkspaceTool(toolName, args, { config, cwd, signal, env });
+    return runWorkspaceTool(toolName, args, { config, cwd, signal, env, sessionId: hostSessionId, ask: switchPrompt });
   }
 
   const detail = readStateDetail(config.dataDir, hostSessionId || "unknown");
-  const scopedState = detail.ok ? applyConnectionScope(detail.state, connectionKey(config)).state : detail.state;
 
   if (toolName === "everos_status") {
-    const live = await runWorkspaceTool(toolName, {}, { config, signal, env });
+    const live = await runWorkspaceTool(toolName, args ?? {}, { config, signal, env, sessionId: hostSessionId,
+      readHooks: (observed, current) => inspectAutomation(current, null, observed) });
+    if (!live.ok || live.local || !detail.ok) return live;
     const conn = live.text;
-    if (!detail.ok) {
-      return {
-        ok: true,
-        text: `${conn}\nEverOS: session state is unreadable; uploading and memory tools are paused for safety. Run ${COMMAND_PREFIX}off or ${COMMAND_PREFIX}on to reset.`,
-      };
-    }
     return { ok: true, text: `${conn}\n${statusLine(detail.state, config)}` };
   }
 
-  const effectiveCwd = detail.ok && scopedState.destination === "personal" ? null : cwd;
-
-  async function scoped(name, input) {
-    const scope = projectToolInput(name, input, hostSessionId, config);
-    if (scope.deny) return { ok: false, text: scope.deny };
-    const sent = scope.updatedInput ?? input;
-    const res = await callEngineMcp(config, effectiveCwd, name, sent, signal);
-    if (!isMissingCallingSession(res) || !hostSessionId) return res;
-
-    // Self-heal once when a locally cached project binding references an engine
-    // session that has not been opened yet (or was purged and needs rotation).
-    const sessionField = name === "memory_search" ? "caller_session_id" : "session";
-    const latestDetail = readStateDetail(config.dataDir, hostSessionId);
-    if (!latestDetail.ok || !latestDetail.state.upload) return res;
-    const { state: latest } = applyConnectionScope(latestDetail.state, connectionKey(config));
-    if (latest.destination === "personal") return res;
-    const ownSession = latest.engineSessionId || sessionIdFor(hostSessionId);
-    if (sent?.[sessionField] !== ownSession) return res;
-    if (config.isCurrent && !config.isCurrent()) return { ok: false, text: "Connection changed. Retry the request." };
-
-    const connScoped = ensureConnectionScope(config.dataDir, hostSessionId, config);
-    if (!connScoped.ok) return res;
-    try {
-      await ensureSessionDetail(createClient(config), {
-        hostSessionId,
-        dataDir: config.dataDir,
-        cwd: effectiveCwd ?? process.cwd(),
-        memory: config.memory,
-        signal: signal ?? AbortSignal.timeout(MCP_CALL_TIMEOUT_MS),
-        debug: () => {},
-      });
-    } catch {
-      return res;
-    }
-    if (config.isCurrent && !config.isCurrent()) return { ok: false, text: "Connection changed. Retry the request." };
-
-    // Drop a pre-rotation own session ID from `input` only when it matched
-    // `ownSession`; foreign IDs never reach this line.
-    const retryInput = input?.[sessionField] === ownSession
-      ? Object.fromEntries(Object.entries(input).filter(([k]) => k !== sessionField))
-      : input;
-    const retryScope = projectToolInput(name, retryInput, hostSessionId, config);
-    if (retryScope.deny) return { ok: false, text: retryScope.deny };
-    const retrySent = retryScope.updatedInput ?? retryInput;
-    if (!retrySent?.[sessionField]) return res;
-    return callEngineMcp(config, effectiveCwd, name, retrySent, signal);
-  }
-
-  if (toolName === "everos_memory_search") {
-    if (!detail.ok || !detail.state.upload) {
-      return { ok: false, text: "EverOS: memory search is paused for this session." };
-    }
-    const { input: cleaned, error } = searchInput(cleanArgs(args), config);
-    if (error) return { ok: false, text: error };
-    if (!cleaned.project_id) delete cleaned.project_id;
-    const scopedProjectSearch = typeof cleaned.project_id === "string" && cleaned.project_id !== "*";
-    const ownSession = hostSessionId ? (scopedState.engineSessionId || sessionIdFor(hostSessionId)) : null;
-    const canSendPersonalSession = !scopedProjectSearch
-      && Boolean(ownSession)
-      && hasEngineSession(scopedState)
-      && (scopedState.destination !== "personal" || scopedState.personalConfirmed === true);
-    const mcpArgs = {
-      ...cleaned,
-      query: String(args?.query ?? ""),
-      ...(canSendPersonalSession && !cleaned.caller_session_id
-        ? { caller_session_id: ownSession }
-        : {}),
-    };
-    return scoped("memory_search", mcpArgs);
-  }
-
-  if (toolName === "everos_project_context") {
-    const mcpArgs = {
-      ...(args?.project_id ? { project_id: args.project_id } : {}),
-    };
-    return scoped("navigation", mcpArgs);
-  }
-
-  const mapped = NATIVE_TO_MCP[toolName];
-  if (mapped) {
-    return scoped(mapped, cleanArgs(args));
-  }
-
-  return scoped(toolName, cleanArgs(args));
+  const input = toolName === "everos_project_context"
+    ? (args?.project_id ? { project_id: args.project_id } : {})
+    : cleanArgs(args);
+  return invokeSessionTool(NATIVE_TO_MCP[toolName] ?? toolName, input, { config, cwd, hostSessionId, signal });
 }

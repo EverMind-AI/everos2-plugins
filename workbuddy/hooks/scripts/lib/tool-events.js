@@ -1,9 +1,8 @@
 // Only copy the public call fields. WorkBuddy also stores internal messages,
 // provider metadata and reasoning alongside each event.
-import {
-  hasMemoryCleanupCall, includesCredential, isSetupMessage, TOOL_RESULT_MAX_CHARS,
-  extractText, truncateMiddle,
-} from "./shared.js";
+import { hasMemoryCleanupCall, includesCredential, isSetupMessage } from "./credentials.js";
+import { TOOL_RESULT_MAX_CHARS } from "./constants.js";
+import { extractText, truncateMiddle } from "./generic-turn.js";
 
 const identifier = value => typeof value === "string" && /^[\w.:/-]{1,256}$/.test(value) && !includesCredential(value);
 const privateField = /(?:password|passwd|secret|api[_-]?key|access[_-]?key|token|authorization|cookie|private[_-]?key)["']?(?:\s*[:=]|\s+\S)/i;

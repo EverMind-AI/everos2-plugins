@@ -1,8 +1,9 @@
+import { captureEnabled, requiresTranscriptFloor } from "./hooks/scripts/lib/session-policy.js";
 import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
 import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
-import { consumePrivateInput, privateInput } from "./hooks/scripts/lib/private-input.js";
-import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
+import { consumePrivateInput, invitationForAssistant, privateInput } from "./hooks/scripts/lib/private-input.js";
+import { createClient, deadline } from "./hooks/scripts/lib/memory-api.js";
 import { readLegacyAliases } from "./hooks/scripts/lib/history-ids.js";
 import {
   compactionMessage,
@@ -87,12 +88,13 @@ export default function everosPiExtension(pi) {
           hostSessionId: sessionIdOf(ctx),
           signal,
           switchPrompt: async ({ question, label, choices }) => {
-            if (!ctx?.hasUI || typeof ctx.ui?.confirm !== "function") return "browser";
+            if (!ctx?.hasUI || !ctx.ui) return "browser";
             if (choices) {
               if (typeof ctx.ui.select !== "function") return "browser";
               const answer = await ctx.ui.select(question, choices);
               return choices.includes(answer) && !signal?.aborted ? choices.indexOf(answer) : "cancel";
             }
+            if (typeof ctx.ui.confirm !== "function") return "browser";
             return await ctx.ui.confirm(label, question) === true && !signal?.aborted ? "here" : "cancel";
           },
         });
@@ -114,7 +116,7 @@ export default function everosPiExtension(pi) {
         const text = `/everos ${String(args ?? "").trim()}`.trim();
         const cmd = parseCommand(text) ?? { name: "status", arg: "" };
         const before = readStateDetail(config.dataDir, sessionId);
-        if (cmd.name === "sync" || (cmd.name === "on" && (!before.ok || !before.state.upload))) {
+        if (requiresTranscriptFloor(cmd.name, before)) {
           try {
             const entries = loadHostHistory(ctx);
             if (cmd.name === "sync" && !cmd.error && isConnected(config)) {
@@ -146,6 +148,7 @@ export default function everosPiExtension(pi) {
     const text = String(event.text ?? "").trim();
     const cmd = parseCommand(text);
     if (!["profile", "confirm", "web"].includes(cmd?.name) && !privateInput(text)) return;
+    if (invitationForAssistant(text)) return;
     const notify = message => ctx.ui?.notify?.(message, "info");
     try {
       if (event.source !== "interactive" || event.images?.length) {
@@ -351,7 +354,7 @@ export default function everosPiExtension(pi) {
         }
         if (cmp) {
           observeHostCompaction(config.dataDir, sessionId, cmp, { fileId: `mem:pi:${sessionId}`, connKey });
-          if (isConnected(config) && detail.ok && detail.state.upload) {
+          if (isConnected(config) && captureEnabled(detail)) {
             const client = createClient(config);
             const cmpMsg = compactionMessage(cmp, { empty: blank });
             await writeCapturedTurn(client, {
@@ -364,7 +367,7 @@ export default function everosPiExtension(pi) {
           }
         }
       }
-      if (isConnected(config) && detail.ok && detail.state.upload) {
+      if (isConnected(config) && captureEnabled(detail)) {
         const client = createClient(config);
         if (ending && config.memory !== "agent_memory") {
           await endActivity(client, { hostSessionId: sessionId, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug });

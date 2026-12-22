@@ -1,0 +1,13 @@
+{
+  "name": "everos-plugin-build",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:history": "node build-history.mjs",
+    "check:history": "node build-history.mjs --check"
+  },
+  "devDependencies": {
+    "acorn": "8.19.2",
+    "esbuild": "0.25.12"
+  }
+}

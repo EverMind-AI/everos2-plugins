@@ -1,0 +1,5 @@
+{
+  "en": "Check Pi’s active extensions. Use /reload if stale.",
+  "zh": "请检查 Pi 已加载的扩展，版本落后时用 /reload 刷新。",
+  "entry": "index.js"
+}

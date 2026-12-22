@@ -1,27 +1,33 @@
-import { webLogin } from "./web-login.js";
-import { isConnected } from "./config.js";
-import { confirmShared, onboarding } from "./connection.js";
+import { sessionEvent } from "./host-input.js";
+import { serviceFailure } from "./service-errors.js";
+import { localStatusReason, sessionBinding, switchHint } from "./session-policy.js";
+import { webLogin } from "./browser-login.js";
+import { isConnected, loadConfig } from "./config.js";
+import { confirmShared, onboarding } from "./connect.js";
 import { connectionDetails, connectionSummary, displayName, pauseMessage, useChinese } from "./connection-summary.js";
-import { pairingStatus } from "./pairing.js";
+import { applicationNotice } from "./pending-join.js";
+import { pairingStatus } from "./pairing-worker.js";
+import { resumeApplications } from "./claim-credential.js";
+import { projectSyncChoices } from "./session-project.js";
 import { syncHistory } from "./sync-history.js";
 import { capabilityLine, probeEngineStatus } from "./engine-status.js";
-import { assistantScope, createClient, deadline, describeError } from "./everos.js";
-import { automaticDecision, lockPersonal, openSession, seal, sessionLocation, wantedWriteMode } from "./session.js";
+import { assistantScope, createClient, deadline, describeError } from "./memory-api.js";
+import { automaticDecision, lockPersonal, seal, sessionLocation } from "./session.js";
 import {
   applyConnectionScope,
   connectionKey,
   ensureConnectionScope,
   mutateState,
   readStateDetail,
-  readState,
   sessionIdFor,
-  replaceEngineIdentity,
+  readState,
   updateState,
 } from "./state.js";
 import { transcriptFloor } from "./transcript.js";
 import {
   COMMAND_DEADLINE_MS,
   COMMAND_PREFIX,
+  LOCAL_COMMAND_PREFIX,
   STATE_COMMAND_LOCK_TIMEOUT_MS,
   SYNC_DEADLINE_MS,
 } from "./constants.js";
@@ -118,7 +124,7 @@ async function on(hostSessionId, input, { config }, resumeOnly = false) {
       : "EverOS: memory is fully off. Only the explicit upload-on command can reset it.";
   }
   const entryPrivacyGen = pre.ok ? (pre.state.privacyGen ?? 0) : null;
-  const transcriptPath = input?.transcript_path ?? (pre.ok ? pre.state.transcriptPath : null);
+  const transcriptPath = sessionEvent(input).transcript ?? (pre.ok ? pre.state.transcriptPath : null);
   const floor = await transcriptFloor(transcriptPath);
 
   let abortedBySwitch = false;
@@ -173,23 +179,25 @@ async function status(hostSessionId, { config, debug, env }, cwd) {
   if (!detail.ok) {
     return `EverOS: session state is unreadable; uploading and memory tools are paused for safety. Run ${typed("off")} or ${typed("on")} to reset this session's state.`;
   }
-  const current = detail.state;
-  if (!current.upload) {
-    // A profile switch while paused must not show another identity's project.
-    const local = applyConnectionScope(current, connectionKey(config)).state;
-    return statusLine(local, config);
-  }
+  const reason = localStatusReason(detail, connectionKey(config));
+  if (reason === "target_paused") return switchHint;
+  if (reason) return statusLine(applyConnectionScope(detail.state, connectionKey(config)).state, config);
+  const changes = await resumeApplications({config, env, trigger: "status", signal:deadline(4500)}).catch(() => []);
+  if (changes.some(row => row.changed)) config = loadConfig(env);
+  const application = applicationNotice(changes, useChinese(config, env));
+  if (application) return application;
   const pair = pairingStatus(config, env);
   // Keep the original literal status command useful on remote machines that
   // cannot reach the private selector. Ordinary onboarding shows no commands.
   if (config.needsApproval && !pair) {
-    const prefix = {pi: "/everos ", dsh: "/everos-", opencode: "/everos:"}[config.assistant] ?? "everos ";
+    const prefix = LOCAL_COMMAND_PREFIX;
     const hint = useChinese(config, env) ? "仅当选择页无法打开且本人确认要复用时，可发送 " :
       "Only if the chooser is unreachable and you want to reuse this identity, send ";
     return onboarding(config, env) + "\n" + hint + prefix + "confirm " + config.needsApproval.slice(0, 8);
   }
   if (!isConnected(config)) return pair?.next ?? onboarding(config, env);
   const bound = ensureConnectionScope(config.dataDir, hostSessionId, config);
+  if (bound.paused) return switchHint;
   if (!bound.ok || !bound.state.upload) return "EverOS: session settings changed. Check status again.";
   // Recheck before every read, including the scope lookup following /me.
   // Turning uploads off while a read is in flight must also cancel its result.
@@ -207,8 +215,8 @@ async function status(hostSessionId, { config, debug, env }, cwd) {
   if (!isCurrent()) return "EverOS: the connection or session settings changed. Check status again.";
   if (result.error) {
     if (pair) return pair.next;
-    if (result.error.code === "pending_approval") return "EverOS: waiting for approval. No need to apply again.";
-    if (result.error.status === 401) return "EverOS: the saved connection is no longer valid. Sign in again to restore access.";
+    if (serviceFailure(result.error) === "pending_approval") return "EverOS: waiting for approval. No need to apply again.";
+    if (serviceFailure(result.error) === "unauthenticated") return "EverOS: the saved connection is no longer valid. Sign in again to restore access.";
     return "EverOS: unable to verify the connection. Check the service and network. Your settings are unchanged.";
   }
   let updated = updateState(config.dataDir, hostSessionId, { engineStatus });
@@ -256,7 +264,7 @@ async function personal(hostSessionId, input, { config, debug }) {
   if (!isConnected(config)) return onboarding(config);
   try {
     const pre = readStateDetail(config.dataDir, hostSessionId);
-    const transcriptPath = input?.transcript_path ?? (pre.ok ? pre.state.transcriptPath : null);
+    const transcriptPath = sessionEvent(input).transcript ?? (pre.ok ? pre.state.transcriptPath : null);
     const floor = await transcriptFloor(transcriptPath);
     const client = createClient(config);
     const signal = deadline(COMMAND_DEADLINE_MS);
@@ -280,137 +288,71 @@ async function sync(hostSessionId, command, input, { config, debug }) {
   if (command.error) return `EverOS: ${command.error}`;
   const projectArg = command.project;
   if (projectArg !== undefined && readState(config.dataDir, hostSessionId).destination === "personal") {
-    return "EverOS: this session is locked to personal memory and cannot switch to a project. Start a new session to sync to a project.";
+    return "EverOS: this session is locked to personal memory and cannot switch to a project. Start a new session in the requested project.";
   }
   if (!isConnected(config)) return onboarding(config);
   const preDetail = readStateDetail(config.dataDir, hostSessionId);
   if (!preDetail.ok) {
     return `EverOS: session state is unreadable; could not persist this session's settings. The requested settings were not saved. Run ${typed("on")} or ${typed("off")} first to reset this session's state.`;
   }
+  if (projectArg !== undefined) return projectSyncChoices(projectArg, config);
+  const deleted = useChinese(config)
+    ? "EverOS：这段会话已删除，已停止同步。要恢复旧内容，请在「导入历史」里重新筛选并确认。"
+    : "EverOS: sync failed because this session was deleted. To restore older messages, select them again in Import history and confirm your selection.";
+  // Automatic capture can continue in a replacement. A manual sync has no
+  // selection proving which part of an old transcript may be restored.
+  const retained = preDetail.state.engineSessionId;
+  if (!command.personal && retained && retained !== sessionIdFor(hostSessionId)) return deleted;
   let entryPrivacyGen = preDetail.state.privacyGen ?? 0;
   const connKey = connectionKey(config);
   const client = createClient(config);
   const signal = deadline(SYNC_DEADLINE_MS);
-  const active = applyConnectionScope(preDetail.state, connKey).state;
-  const id = active.engineSessionId ?? sessionIdFor(hostSessionId);
-  const mode = wantedWriteMode(config.memory);
-  let engineLastSeq = null;
-  let syncGen = null;
-
   try {
     if (command.personal) {
-      const refused = await lockPersonal(client, hostSessionId, config, signal, entryPrivacyGen);
+      const refused = await lockPersonal(client, hostSessionId, config, signal, entryPrivacyGen, null, null, { replayingHistory: true });
       if (refused) return refused;
       entryPrivacyGen += 1;
     }
-    if (projectArg !== undefined) {
-      const projects = (await client.me(signal))?.projects ?? [];
-      const matches = projects.filter((p) => p.id === projectArg || p.name.toLowerCase() === projectArg.toLowerCase());
-      if (matches.length > 1) {
-        return `EverOS: project is ambiguous: ${matches.map((p) => `${p.name} (${p.id})`).join(", ")}. Run ${typed("sync")} with a project_id.`;
-      }
-      const target = matches[0];
-      if (!target) {
-        const writable = projects.filter((p) => p.access !== "viewer");
-        return `EverOS: no writable project matches "${projectArg}". Writable projects: ${writable.map((p) => p.name).join(", ") || "none"}.`;
-      }
-      if (target.access === "viewer") return `EverOS: project ${target.name} is read-only (viewer); you cannot write this session to it.`;
-
-      let session;
-      try {
-        session = await client.getSession(id, signal);
-        if (session?.project_id === undefined) throw new Error("the engine did not confirm this session's destination");
-      } catch (error) {
-        if (error.status !== 404 && error.status !== 410) throw error;
-      }
-      if (session && session.project_id !== target.id) {
-        const previous = projects.find((p) => p.id === session.project_id)?.name ?? session.project_id;
-        const where = session.project_id
-          ? `in project ${previous} and cannot be moved in place`
-          : "uploaded to your personal memory and cannot be moved to a project in place";
-        return `EverOS: this session is already ${where}. Forget it in the EverOS Console first, then run ${typed("sync")} ${target.id} again.`;
-      }
-      // Verify no newer /off or privacy switch landed while waiting on /me and /sessions
-      // BEFORE creating a new session on the engine or flipping upload back to true.
-      const beforeOpen = readStateDetail(config.dataDir, hostSessionId);
-      if (!beforeOpen.ok || (beforeOpen.state.privacyGen ?? 0) !== entryPrivacyGen) {
-        return "EverOS: sync cancelled because upload state changed while starting.";
-      }
-      engineLastSeq = session && Number.isInteger(session.last_seq) ? session.last_seq : 0;
-      let opened = session;
-      if (!session) {
-        opened = await openSession(client, { hostSessionId, dataDir: config.dataDir, cwd: input.cwd ?? process.cwd(), memory: config.memory, projectId: target.id, bindingKey: connKey, signal, debug });
-        engineLastSeq = opened.last_seq ?? 0;
-      }
-      const project = { id: target.id, name: target.name };
-      const writeMode = ["auto", "work", "chat"].includes(opened?.mode) ? opened.mode : (mode ?? "auto");
-      let abortedBySwitch = false;
-      const saved = mutateState(
-        config.dataDir,
-        hostSessionId,
-        (cur) => {
-          if ((cur.privacyGen ?? 0) !== entryPrivacyGen) {
-            abortedBySwitch = true;
-            return null;
-          }
-          const scoped = applyConnectionScope(cur, connKey).state;
-          return {
-            ...(opened.id === id ? scoped : replaceEngineIdentity(scoped, opened.id)),
-            ...(input.transcript_path ? { transcriptPath: input.transcript_path } : {}),
-            destination: "project",
-            boundProject: project,
-            project,
-            writeMode,
-            upload: true,
-            privacyGen: entryPrivacyGen + 1,
-          };
-        },
-        { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS },
-      );
-      if (abortedBySwitch) {
-        return "EverOS: sync cancelled because upload state changed while starting.";
-      }
-      if (!saved.ok) {
-        return "EverOS: could not save session state during sync (state is busy or unwritable). Please retry.";
-      }
-      syncGen = saved.state.privacyGen ?? 0;
-    } else {
-      let abortedBySwitch = false;
-      const saved = mutateState(
-        config.dataDir,
-        hostSessionId,
-        (cur) => {
-          if ((cur.privacyGen ?? 0) !== entryPrivacyGen) {
-            abortedBySwitch = true;
-            return null;
-          }
-          const scoped = applyConnectionScope(cur, connKey).state;
-          return { ...scoped, ...(input.transcript_path ? { transcriptPath: input.transcript_path } : {}), upload: true, privacyGen: entryPrivacyGen + 1 };
-        },
-        { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS },
-      );
-      if (abortedBySwitch) {
-        return "EverOS: sync cancelled because upload state changed while starting.";
-      }
-      if (!saved.ok) {
-        return "EverOS: could not save session state during sync (state is busy or unwritable). Please retry.";
-      }
-      syncGen = saved.state.privacyGen ?? 0;
+    let abortedBySwitch = false;
+    const saved = mutateState(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if ((cur.privacyGen ?? 0) !== entryPrivacyGen) {
+          abortedBySwitch = true;
+          return null;
+        }
+        const scoped = applyConnectionScope(cur, connKey).state;
+        return { ...scoped, ...(sessionEvent(input).transcript ? { transcriptPath: sessionEvent(input).transcript } : {}), upload: true, privacyGen: entryPrivacyGen + 1 };
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS },
+    );
+    if (abortedBySwitch) {
+      return "EverOS: sync cancelled because upload state changed while starting.";
     }
-
-    const result = await syncHistory(client, hostSessionId, input, { config, debug }, signal, syncGen, engineLastSeq);
+    if (!saved.ok) {
+      return "EverOS: could not save session state during sync (state is busy or unwritable). Please retry.";
+    }
+    const syncGen = saved.state.privacyGen ?? 0;
+    const result = await syncHistory(client, hostSessionId, input, { config, debug }, signal, syncGen, null);
     return command.personal ? result + " " + PERSONAL_GUIDANCE : result;
   } catch (error) {
+    if (serviceFailure(error) === "gone" || serviceFailure(error) === "replaced") return deleted;
     debug(`sync failed: ${error.message}`);
     return `EverOS: sync failed: ${describeError(error)}.`;
   }
 }
 
 export async function runCommand(command, input, ctx) {
-  const hostSessionId = input.session_id ?? "unknown";
+  const event = sessionEvent(input);
+  const hostSessionId = event.id ?? "unknown";
   if (["pause", "resume"].includes(command.name) &&
-      (typeof input.session_id !== "string" || !input.session_id.trim() || input.session_id.length > 512)) {
+      (typeof event.id !== "string" || !event.id.trim() || event.id.length > 512)) {
     return { stop: "EverOS: could not identify this conversation. No setting was changed." };
+  }
+  if (["sync", "on", "resume", "personal"].includes(command.name) &&
+      sessionBinding(readState(ctx.config.dataDir, hostSessionId), connectionKey(ctx.config)) === "pause") {
+    return { stop: switchHint };
   }
   const said = {
     profile: async () => {
@@ -423,7 +365,7 @@ export async function runCommand(command, input, ctx) {
         // A delayed Stop must never auto-save an earlier unconfirmed message.
         // Preserve /off. Only new turns (or explicit sync) cross this boundary.
         const pre = readStateDetail(config.dataDir, hostSessionId);
-        const transcriptPath = input?.transcript_path ?? (pre.ok ? pre.state.transcriptPath : null);
+        const transcriptPath = sessionEvent(input).transcript ?? (pre.ok ? pre.state.transcriptPath : null);
         const floor = await transcriptFloor(transcriptPath);
         const result = mutateState(config.dataDir, hostSessionId, cur => {
           const nextGen = (cur.privacyGen ?? 0) + 1;
@@ -443,7 +385,7 @@ export async function runCommand(command, input, ctx) {
     on: () => on(hostSessionId, input, ctx),
     pause: () => off(hostSessionId, ctx, true),
     resume: () => on(hostSessionId, input, ctx, true),
-    status: () => status(hostSessionId, ctx, input.cwd),
+    status: () => status(hostSessionId, ctx, event.cwd),
     personal: () => personal(hostSessionId, input, ctx),
     sync: () => sync(hostSessionId, command, input, ctx),
   };

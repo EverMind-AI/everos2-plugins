@@ -1,0 +1,12 @@
+{
+  "en": "Check the EverOS command hooks in QwenWork settings and restart QwenWork.",
+  "zh": "请在 QwenWork 设置中检查 EverOS 钩子并重启 QwenWork。",
+  "commands": {
+    "SessionStart": "session-start.js",
+    "UserPromptSubmit": "recall.js",
+    "PreToolUse": "tool-guard.js",
+    "Stop": "capture.js",
+    "SessionEnd": "flush.js",
+    "PreCompact": "flush.js"
+  }
+}

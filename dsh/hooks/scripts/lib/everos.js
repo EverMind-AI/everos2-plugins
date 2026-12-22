@@ -1,3 +1,4 @@
+import { sendHttp } from "./http.js";
 /**
  * Minimal client for the EverOS 2.0 engine (`/api/v3`). Native fetch, no dependencies.
  *
@@ -6,7 +7,7 @@
  * Error envelope:   { request_id, error: { code, message, retryable, details } }
  */
 
-import { includesCredential } from "./credentials.js";
+import { includesCredential } from "./input-format.js";
 import { sameIdentity } from "./connection-policy.js";
 import { reviewNotice } from "./agent-memory.js";
 
@@ -35,7 +36,7 @@ export function describeError(error) {
 }
 
 export function createClient(config) {
-  const { url, key, fetchImpl = fetch } = config;
+  const { url, key, fetchImpl } = config;
   function checkTarget() {
     if (config.isCurrent && (!key || !config.isCurrent())) {
       throw new EverosError(0, "CONNECTION_CHANGED", "The connection changed. Retry in the current profile.");
@@ -50,7 +51,7 @@ export function createClient(config) {
       throw new EverosError(400, "CREDENTIAL_IN_INPUT", "EverOS: remove credentials from the input.");
     }
     try {
-      res = await fetchImpl(`${url}/api/v3${path}`, {
+      res = await sendHttp(`${url}/api/v3${path}`, {
         method,
         redirect: "error",
         signal,
@@ -62,7 +63,7 @@ export function createClient(config) {
           ...(body === undefined || form ? {} : { "content-type": "application/json" }),
         },
         body: encoded,
-      });
+      }, fetchImpl);
     } catch (cause) {
       // TIMEOUT and NETWORK_ERROR mean different things to a caller that only
       // needs the request to arrive: a timeout means the socket was open and
@@ -96,6 +97,9 @@ export function createClient(config) {
     identity(signal) { return call("GET", "/me", undefined, signal, true); },
     // Only local, typed tools construct routes. No raw HTTP operation is exposed to a host.
     workspace(method, path, body, signal) { return call(method, path, body, signal); },
+    listJoinRequests(signal) { return call("GET", "/me/join-requests", undefined, signal); },
+    changeRecording(update, signal) { return call("PATCH", "/me/assistant-scope", update, signal); },
+    claimRecordingOffer(signal) { return call("POST", "/me/assistant-scope/prompt", {}, signal); },
     assistantScope(signal) { return call("GET", "/me/assistant-scope", undefined, signal, true); },
     async recordingCheck(hashes, signal) {
       const result = await call("POST", "/me/recording-check", { anchor_hashes: hashes }, signal);
@@ -123,7 +127,16 @@ export function createClient(config) {
     createImport(body, signal) { return call("POST", "/imports", body, signal); },
     getImport(id, signal) { return call("GET", `/imports/${encodeURIComponent(id)}`, undefined, signal); },
     listImports(signal) { return call("GET", "/imports", undefined, signal); },
-    updateImport(id, body, signal) { return call("POST", `/imports/${encodeURIComponent(id)}`, body, signal); },
+    async updateImport(id, body, signal) {
+      const path = `/imports/${encodeURIComponent(id)}`;
+      try {
+        return await call("POST", path, body, signal);
+      } catch (error) {
+        // Only an explicit method rejection is safe to repeat on a legacy service.
+        if (error.status !== 405 || signal?.aborted) throw error;
+        return call("PATCH", path, body, signal);
+      }
+    },
     /** What this session works on now; answers who else changes the same files and the tasks it looks like. */
     reportActivity(projectId, body, signal) {
       return call("POST", `/collab/projects/${encodeURIComponent(projectId)}/activity`, body, signal);
@@ -193,4 +206,17 @@ export async function assistantScope(client, signal) {
     throw error;
   }
   return null;
+}
+
+// A credential change or a pause during either await invalidates this page.
+export async function originalSessionPage(config, id, from, signal, guard) {
+  const response = await sendHttp(`${config.url}/api/v3/sessions/${encodeURIComponent(id)}/messages?from=${from}&limit=1000`, {
+    redirect: "error", headers: { authorization: `Bearer ${config.key}` }, signal,
+  }, config.fetchImpl);
+  guard();
+  if (from === 1 && (response.status === 404 || response.status === 410)) return null;
+  const body = await response.json();
+  guard();
+  if (!response.ok) throw new EverosError(response.status, body?.error?.code, body?.error?.message ?? "Cannot read original session messages");
+  return { turns: body?.data?.turns, sessionId: body?.data?.session_id };
 }

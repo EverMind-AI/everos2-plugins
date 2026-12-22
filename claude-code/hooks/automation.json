@@ -1,0 +1,8 @@
+{
+  "en": "Check the EverOS entries in Claude Code /hooks.",
+  "zh": "请在 Claude Code 的 /hooks 中查看 EverOS。",
+  "manifest": "hooks/hooks.json",
+  "group": "hooks",
+  "recall": "UserPromptSubmit",
+  "capture": "Stop"
+}

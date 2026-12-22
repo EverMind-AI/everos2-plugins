@@ -1,6 +1,16 @@
 ---
-description: "Sync this session's history for the current connection to personal memory or a project"
+description: "Choose between assigning this conversation to a project and importing selected history"
 argument-hint: "[--personal | project name or id]"
 disable-model-invocation: true
 ---
-The EverOS plugin answers this command in its UserPromptSubmit hook, before any model sees it, so reaching you means that hook did not run (Node 20 or later must be on PATH). Tell the user so in one sentence, and that nothing was changed.
+With a project name or ID, offer to assign this conversation from now on,
+import a separately reviewed history selection, or cancel. The command
+alone changes nothing. Only use `everos_session_project` for an explicit
+assignment to a verified project ID. Keep recording settings and existing
+destinations. For an import use the import-history skill separately.
+
+The legacy user-only forms without a project and with `--personal` can
+enable upload and sync eligible history. Never invoke them for the user.
+If the hook did not run, say that the command did not execute and use the
+[Claude Code installation guide](https://github.com/EverMind-AI/everos2-plugins/blob/main/claude-code/INSTALL.md)
+to check plugin loading.

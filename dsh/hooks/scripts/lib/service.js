@@ -1,95 +1,33 @@
+import { sendHttp } from "./http.js";
 // Deployment policy belongs here. Only a locally configured endpoint can
 // receive browser claims. An invitation cannot grant that capability.
-import { normalizeUrl, readJsonObject, isLoopback } from "./config.js";
+import { normalizeUrl } from "./config.js";
+import { includesCredential } from "./input-format.js";
 import { sameIdentity } from "./connection-policy.js";
 
-const PRODUCTION_GATEWAY = "https://evermemos-gateway-v2.aws.evermind.ai";
-const PRODUCTION_WEB = "https://everos.evermind.ai/everos2";
-
-function endpoint(value) {
-  if (typeof value !== "string" || /[?#@\s]/.test(value)) return null;
-  const url = normalizeUrl(value);
-  if (!url || (!url.startsWith("https://") && !isLoopback(url))) return null;
-  return url;
-}
-
-// These are local settings only. An invite, project file or MCP argument
-// cannot select a different Cloud deployment or set the login link.
-export function cloudSettings(config, env = process.env) {
-  const prefs = readJsonObject(config.pluginConfig);
-  const gateway = endpoint(env.EVEROS_CLOUD_URL?.trim() || prefs.cloud_url || PRODUCTION_GATEWAY);
-  const web = endpoint(env.EVEROS_CLOUD_WEB_URL?.trim() || prefs.cloud_web_url ||
-    (gateway === PRODUCTION_GATEWAY ? PRODUCTION_WEB : null));
-  return { gateway, web };
-}
-
-// Only locally configured Cloud origins can start browser pairing. Old code-only
-// and self-hosted invitations continue down the original redemption path.
-export function cloudInvite(raw, config, env) {
-  const { web, gateway } = cloudSettings(config, env);
-  const text = String(raw ?? "").trim();
-  if (text === "cloud" || text === "connect") return "cloud";
-  if (/^[a-z2-7]{26}$/i.test(text)) {
-    // Preserve a legacy hexadecimal secret on a configured OSS connection.
-    if (/^[a-f2-7]+$/i.test(text) && config.url && normalizeUrl(config.url) !== gateway) return null;
-    return gateway && web ? text.toUpperCase() : false;
-  }
-  const urls = text.match(/https?:\/\/[^\s<>"']+\/join\/[^\s<>"']+/gi) ?? [];
-  if (!urls.length) return null;
-  if (urls.length !== 1 || !web) return false;
-  const link = new URL(urls[0].replace(/[),。，。]+$/, ""));
-  if (link.origin !== new URL(web).origin || link.username || link.password || link.hash || link.search) return false;
-  const code = /^\/join\/([a-z2-7]{26}|evr-inv-[a-z2-7]+)$/i.exec(link.pathname)?.[1];
-  return !code ? false : code.length === 26 ? code.toUpperCase() : code.toLowerCase();
-}
-
-export function redemptionRoute(target, gateway, device) {
-  if (!gateway || (target === PRODUCTION_GATEWAY && gateway !== target)) return null;
-  if (target === gateway) return device ? "connect/redeem" : "invites/redeem";
-  return "collab/invites/redeem";
-}
-
-// A pending OSS invite issues a disabled key. Its /me will return 403 until
-// approval. Cloud project invitations never issue or replace credentials.
-export async function verifyConnection({ target, data, device, cloud, key, fetchImpl, signal, onVerified }) {
-  if (!key || !data.subject_id || (cloud && !data.space_id)) return false;
-  if (device && (data.kind !== "device" || data.status !== "joined" || data.project_id)) return false;
-  if (cloud && !device && (!data.project_id || !data.key_reused || data.key || data.kind === "device")) return false;
-  try {
-    const response = await fetchImpl(`${target}/api/v3/me`, {
-      headers: { authorization: `Bearer ${key}` }, redirect: "error", signal,
-    });
-    if (!response.ok) return false;
-    const me = (await response.json())?.data;
-    const space = response.headers?.get?.("x-everos-space-id");
-    if (!sameIdentity({ subject: data.subject_id, spaceId: data.space_id }, { ...me, space_id: space })) return false;
-    onVerified?.({ ...me, space_id: space });
-    return true;
-  } catch {
-    return false;
-  }
-}
+import { signInAction, signInCommand } from "./input-format.js";
+import { deploymentFor } from "./registry.js";
+import { invitationProtocol } from "./invite-protocol.js";
+export { verifyConnection, projectAccess, label, matchesTarget, invitationPage } from "./identity.js";
+import { cloudSettings, cloudInvite, redemptionRoute } from "./endpoints.js";
+export { cloudSettings, cloudSettings as loginEndpoints, cloudInvite, redemptionRoute };
 
 export function serviceFor(config, target, env = process.env) {
-  const { gateway, web } = cloudSettings(config, env);
-  const paired = Boolean(gateway && target === gateway);
-  return {
-    browserLogin: paired,
-    web: paired ? web : null,
-    acceptsForm: !paired,
-    requiresProof: (device, data) => paired || device || data.kind === "device" || Boolean(data.space_id),
-    bindCode: (invitation, payload, code) => invitation || (paired && payload?.k === "project" ? code : null),
-    route: device => redemptionRoute(target, gateway, device),
-    requiresPairing: device => paired && !device,
-    validateReply: (data, sentAuth) => !paired || !sentAuth || data.key_reused,
-    verify: (data, device, key, fetchImpl, signal, onVerified) => verifyConnection({
-      target, data, device: device || (!paired && data.kind === "device"),
-      cloud: paired || Boolean(data.space_id), key, fetchImpl, signal, onVerified,
-    }),
-  };
+  const deployment = deploymentFor(config, target, env);
+  return invitationProtocol(deployment, target);
 }
 
-export function visibleIdentity(origin, me) {
+export function accessClaims(config, target, env = process.env) {
+  const address = target ?? cloudSettings(config, env).gateway;
+  return address && serviceFor(config, address, env).claims;
+}
+
+export function identityTarget(address, me) {
+  return me.space_id || new URL(address).host;
+}
+
+export function visibleIdentity(address, me) {
+  const origin = new URL(address).origin;
   return { server: origin, subject_id: me.subject.id, ...(me.space_id && { space_id: me.space_id }) };
 }
 
@@ -98,9 +36,9 @@ export function visibleIdentity(origin, me) {
 export async function credentialStatus(config, target, fetchImpl, signal, onVerified) {
   if (!config.key || normalizeUrl(config.url) !== target) return "missing";
   try {
-    const res = await fetchImpl(target + "/api/v3/me", {
+    const res = await sendHttp(target + "/api/v3/me", {
       headers: { authorization: "Bearer " + config.key }, redirect: "error", signal,
-    });
+    }, fetchImpl);
     if (res.status === 401) return "rejected";
     const result = await res.json();
     if (res.status === 403 && result?.error?.code === "pending_approval") return "pending_approval";
@@ -140,18 +78,35 @@ export function connectionEntry(config, env = process.env) {
   if (!gateway || !web) {
     return { canPair: false, hint: "Sign-in is unavailable for the configured service. Check the service address or use a personal connection code." };
   }
-  return { canPair: true, hint: "Without an invitation, call everos_join with code connect to start sign-in. Show only the private link returned by the tool and the matching code to the user. The configured web entry is " + web + "." };
+  if (!config.url) {
+    const zh = config.lang === "zh" || (config.lang !== "en" && /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || ""));
+    return { canPair: false, hint: zh
+      ? "请选择「登录或注册 EverOS」或「使用已有邀请或服务地址」。"
+      : "Offer “Sign in or register for EverOS” or “Use an invitation or service address”. Wait for the person's choice." };
+  }
+  return { canPair: true, hint: "Use everos_join with code connect for the selected service. The configured web entry is " + web + "." };
 }
 
 export function resolveAccess(rawCode, config, url, env, { decodeInvitePayload, decodeInviteEngine, extractInviteCode }) {
   const problem = inputProblem(rawCode);
   if (problem) return { ok: false, message: problem };
+  const text = typeof rawCode === "string" ? rawCode.trim() : "";
+  const address = text === "connect" && url ? url :
+    /^(?:https?:\/\/[^\s?#@]+|(?:localhost|[a-z0-9.-]+):[0-9]+(?:\/[^\s?#@]*)?)$/i.test(text) && !/\/join\//i.test(text) ? text : null;
+  if (address && !extractInviteCode(text)) {
+    const { gateway, web } = cloudSettings(config, env);
+    const targetUrl = normalizeUrl(address) === web ? gateway : normalizeUrl(address);
+    if (!targetUrl || (url && normalizeUrl(url) !== targetUrl) || (env.EVEROS_URL?.trim() && normalizeUrl(env.EVEROS_URL) !== targetUrl)) {
+      return { ok: false, message: "Check your EverOS service address. No credentials were sent." };
+    }
+    return { pair: signInCommand, address: true, reuseSelected: true, targetUrl, service: serviceFor(config, targetUrl, env) };
+  }
   let invitation;
   try { invitation = cloudInvite(rawCode, config, env); } catch { invitation = false; }
   if (invitation === false || (invitation && url && normalizeUrl(url) !== cloudSettings(config, env).gateway)) {
     return { ok: false, message: "EverOS: use the original invitation for the configured EverOS service. No credentials were sent." };
   }
-  if (invitation === "cloud" || invitation?.length === 26) {
+  if (invitation === signInCommand || invitation?.length === 26) {
     // Generic sign-in first checks the selected service. A dedicated sign-in
     // or an invitation always targets its configured service instead.
     const reuseSelected = String(rawCode).trim() === "connect";
@@ -169,6 +124,14 @@ export function resolveAccess(rawCode, config, url, env, { decodeInvitePayload, 
   const embedded = decodeInviteEngine(code);
   if (invitation && (source?.k !== "project" || !embedded || embedded !== cloudSettings(config, env).gateway)) {
     return { ok: false, message: "EverOS: the project invitation does not match the configured EverOS service." };
+  }
+  const links = String(rawCode).match(/https?:\/\/[^\s<>"']+#invite=evr-inv-[a-z2-7]+/gi) ?? [];
+  for (const link of links) {
+    const target = new URL(link);
+    if (!embedded || target.username || target.password || target.search ||
+        normalizeUrl(target.href) !== embedded || target.hash.slice(8).toLowerCase() !== code) {
+      return { ok: false, message: "EverOS: the invitation and service addresses do not match. Nothing was submitted." };
+    }
   }
   const explicit = normalizeUrl(url);
   const targetUrl = explicit ?? embedded ?? normalizeUrl(config.url);
@@ -192,5 +155,12 @@ export function resolveAccess(rawCode, config, url, env, { decodeInvitePayload, 
 
 // A browser invitation must never be enriched with a local Git identity.
 export function usesBrowserIdentity(raw) {
-  return /^(?:cloud|connect|connections|[a-z2-7]{26})$/i.test(String(raw || "").trim()) || /\/join\//.test(raw);
+  const text = String(raw || "").trim();
+  return [signInAction, signInCommand].includes(text.toLowerCase()) || /^(?:connect|connections|[a-z2-7]{26})$/i.test(text) || /\/join\//.test(text);
+}
+
+export function connectorHint(web) {
+  return web
+    ? "Open " + web + " in your browser. Select the project, Sources, then the connector to authorize it."
+    : "Open this project's connector settings in EverOS to authorize it.";
 }

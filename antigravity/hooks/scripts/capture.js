@@ -1,8 +1,9 @@
 #!/usr/bin/env node
+import { captureEnabled } from "./lib/session-policy.js";
 import { runHook } from "./lib/hook-io.js";
 import { isConnected } from "./lib/config.js";
 import { reportActivity } from "./lib/activity.js";
-import { createClient, deadline } from "./lib/everos.js";
+import { createClient, deadline } from "./lib/memory-api.js";
 import {
   isDiskTurnAuthorized,
   prepareCaptureGuard,
@@ -25,7 +26,7 @@ runHook("Stop", async (input, { config, debug }) => {
   if (input.transcript_path && initial.ok) {
     updateState(config.dataDir, sessionId, { transcriptPath: input.transcript_path });
   }
-  if (!isConnected(config) || !initial.ok || !initial.state.upload) return undefined;
+  if (!isConnected(config) || !captureEnabled(initial)) return undefined;
 
   const transcriptPath = input.transcript_path ?? initial.state.transcriptPath;
   const scan = transcriptPath ? await scanCompactions(transcriptPath) : null;

@@ -1,3 +1,4 @@
+import { projectOperations } from "./project-api.js";
 import path from "node:path";
 import { resolveAnchors } from "./anchors.js";
 
@@ -13,7 +14,7 @@ function location(cwd) {
   return { kind, value: value.join("=") };
 }
 
-export async function initProject({ args, cwd, projects, request, review, requireProject, stop, steps }) {
+export async function initProject({ args, cwd, projects, request, api = projectOperations(request), review, requireProject, stop, steps }) {
   const anchor = location(cwd);
   if (!anchor) stop("Open the repository in the assistant, or pass the absolute working directory. Check the origin for embedded credentials or query parameters.");
   if (args.cwd && path.resolve(args.cwd) !== cwd) stop("Workspace not available. Reopen the working directory.");
@@ -23,7 +24,7 @@ export async function initProject({ args, cwd, projects, request, review, requir
   const named = [];
   for (const p of projects) {
     if (p.archived_at) continue;
-    const detail = await request("GET", "/projects/" + encodeURIComponent(p.id));
+    const detail = await api.getProject(p.id);
     if (detail.id !== p.id) stop("Project changed. Check the connection.");
     if (detail.anchors?.some(a => a.kind === anchor.kind && a.value === anchor.value)) matches.push(p);
     if (p.name === name) named.push(p);
@@ -42,17 +43,16 @@ export async function initProject({ args, cwd, projects, request, review, requir
 
   let id = existing?.id;
   if (!id) {
-    const made = await request("POST", "/projects", { name });
+    const made = await api.createProject(name);
     if (!made?.id || !made.created) stop("Project name already in use. Review the project again.");
     id = made.id;
     steps.push("created project");
   }
-  const root = "/projects/" + encodeURIComponent(id);
   if (!matches.length) {
-    await request("POST", root + "/anchors", anchor);
+    await api.attachAnchor(id, anchor);
     steps.push("attached location");
   }
-  const bound = await request("GET", root);
+  const bound = await api.getProject(id);
   if (bound.id !== id || !bound.anchors?.some(a => a.kind === anchor.kind && a.value === anchor.value)) {
     stop("Location could not be verified. Check project permissions.");
   }
@@ -61,12 +61,11 @@ export async function initProject({ args, cwd, projects, request, review, requir
     mcp: { on: true },
   };
   for (const [feature, desired] of Object.entries(features)) {
-    const route = "/collab" + root + "/" + feature;
     const enabled = state => Object.keys(desired).every(k => state?.[k] === desired[k]);
-    if (!enabled(await request("GET", route))) {
-      await request("PUT", route, desired);
+    if (!enabled(await api.readFeature(id, feature))) {
+      await api.setFeature(id, feature, desired);
       steps.push("enabled " + feature);
-      if (!enabled(await request("GET", route))) stop("Settings were not saved. Check the project.");
+      if (!enabled(await api.readFeature(id, feature))) stop("Settings were not saved. Check the project.");
     }
   }
   return { project_id: id, project: bound.name, anchor, verified: true, enabled: plan.enable, changes: steps,

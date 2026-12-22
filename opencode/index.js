@@ -1,3 +1,4 @@
+import { captureEnabled, requiresTranscriptFloor } from "./hooks/scripts/lib/session-policy.js";
 import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -5,8 +6,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
 import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
-import { consumePrivateInput, consumeProjectReply, privateInput } from "./hooks/scripts/lib/private-input.js";
-import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
+import { consumePrivateInput, consumeProjectReply, invitationForAssistant, privateInput } from "./hooks/scripts/lib/private-input.js";
+import { createClient, deadline } from "./hooks/scripts/lib/memory-api.js";
 import {
   compactionMessage,
   firstCleanupStartIndex,
@@ -160,7 +161,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
     if (!sessionId || typeof sessionId !== "string") return { stop: "EverOS: the host did not identify this session; no setting was changed." };
     const config = loadConfig();
     const before = readStateDetail(config.dataDir, sessionId);
-    if (command.name === "sync" || (command.name === "on" && (!before.ok || !before.state.upload))) {
+    if (requiresTranscriptFloor(command.name, before)) {
       try {
         await loadHostHistory(sessionId);
       } catch (error) {
@@ -232,6 +233,11 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         if (reply) return await finishControl(reply);
         const cmd = parseCommand(text);
         if (privateInput(text) && !["profile", "confirm", "web"].includes(cmd?.name)) {
+          if (invitationForAssistant(text)) {
+            mem.lastPrompt = "";
+            mem.lastTurnId = null;
+            return;
+          }
           return await finishControl(await consumePrivateInput({ session_id: sessionId, cwd: baseCwd, prompt: text }, config));
         }
         if (cmd) {
@@ -245,7 +251,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         mem.lastTurnId = msgNonce;
         mem.lastPromptSig = crypto.createHash("sha256").update(`${msgNonce}:${text}`).digest("hex").slice(0, 16);
         const detail = readStateDetail(config.dataDir, sessionId);
-        if (detail.ok && detail.state.upload) {
+        if (captureEnabled(detail)) {
           recordSessionMessage(sessionId, {
             role: "user",
             content: text,
@@ -317,7 +323,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         if (event.type === "message.updated" && props.info?.role === "assistant") {
           if (props.info?.summary) return;
           const detail = readStateDetail(config.dataDir, sessionId);
-          if (!detail.ok || !detail.state.upload) return;
+          if (!captureEnabled(detail)) return;
           const rawContent = Array.isArray(props.parts) ? props.parts : (props.info?.content ?? "");
           const toolCalls = props.info?.tool_calls ?? props.info?.toolCalls;
           const text = extractText(rawContent);
@@ -340,7 +346,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         if (event.type === "session.idle") {
           if (!isConnected(config)) return;
           const detail = readStateDetail(config.dataDir, sessionId);
-          if (!detail.ok || !detail.state.upload) return;
+          if (!captureEnabled(detail)) return;
           const mem = getCtx(sessionId);
           if (clientApi?.session?.messages) {
             try { await loadHostHistory(sessionId); }
@@ -413,7 +419,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
             }
             if (cmp) {
               observeHostCompaction(config.dataDir, sessionId, cmp, { fileId: `mem:opencode:${sessionId}`, connKey });
-              if (isConnected(config) && detail.ok && detail.state.upload) {
+              if (isConnected(config) && captureEnabled(detail)) {
                 const engine = createClient(config);
                 const cmpMsg = compactionMessage(cmp, { empty: blank });
                 await writeCapturedTurn(engine, {
@@ -426,7 +432,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
               }
             }
           }
-          if (isConnected(config) && detail.ok && detail.state.upload) {
+          if (isConnected(config) && captureEnabled(detail)) {
             const engine = createClient(config);
             if (event.type === "session.deleted" && config.memory !== "agent_memory") {
               await endActivity(engine, { hostSessionId: sessionId, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug });

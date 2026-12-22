@@ -1,15 +1,21 @@
-import { onboarding } from "./connection.js";
+import { sessionEvent } from "./host-input.js";
+import { applicationNotice } from "./pending-join.js";
+import { localStatusReason, switchHint } from "./session-policy.js";
+import { onboarding } from "./connect.js";
 import { pauseMessage, useChinese } from "./connection-summary.js";
-import { fileURLToPath } from "node:url";
+import { historySkill } from "./installation.js";
 import { statusLine } from "./commands.js";
-import { isConnected, isLoopback } from "./config.js";
+import { resumeApplications } from "./claim-credential.js";
+import { transportWarning } from "./onboarding-api.js";
+import { isConnected, loadConfig } from "./config.js";
 import { maybeConsolidate } from "./consolidate.js";
 import { probeEngineStatus } from "./engine-status.js";
-import { createClient, deadline, describeError } from "./everos.js";
+import { createClient, deadline, describeError } from "./memory-api.js";
 import { neutralizeFenceTokens } from "./render.js";
 import { automaticDecision } from "./session.js";
-import { COMMAND_PREFIX, ME_TIMEOUT_MS } from "./constants.js";
+import { COMMAND_PREFIX, HISTORY_IMPORT, ME_TIMEOUT_MS } from "./constants.js";
 import {
+  connectionKey,
   claimWarning,
   ensureConnectionScope,
   readStateDetail,
@@ -47,7 +53,7 @@ export function teamRules(project, sessionId, dataDir, { nativeOnly = false, han
   const id = project?.id;
   const search = nativeOnly ? "everos_memory_search" : "memory_search";
   const scope = typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id)
-    ? `Use project_id="${id}" for this session's team tools that accept it, including reads and writes. A manual binding takes precedence over the directory.`
+    ? `Use project_id="${id}" for this session's team tools by default and for all writes. For an explicit question about another project, look up its ID with everos_connector(action=list) and read with that project_id alone, omitting session identifiers. Keep this session's assignment.`
     : "Confirm the actual project ID before using team tools.";
   const guidance = [
     ...(handoffs ? [HANDOFF_BRIEF] : []),
@@ -94,7 +100,8 @@ export { pauseMessage };
  * calls and prompts recovery via `/everos:off` or `/everos:on`.
  */
 export async function sessionNotice(input, { config, debug, nativeOnly = false }) {
-  const sessionId = input.session_id ?? "unknown";
+  const event = sessionEvent(input);
+  const sessionId = event.id ?? "unknown";
   const detail = readStateDetail(config.dataDir, sessionId);
   if (!detail.ok) {
     return {
@@ -102,11 +109,33 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
       on: false,
     };
   }
-  if (input.transcript_path) updateState(config.dataDir, sessionId, { transcriptPath: input.transcript_path });
+  if (event.transcript) updateState(config.dataDir, sessionId, { transcriptPath: event.transcript });
   if (detail.state.requestedRead) updateState(config.dataDir, sessionId, { requestedRead: undefined });
   const warnOnce = (message) => ({ message: claimWarning(config.dataDir, sessionId) ? message : null, on: false });
   if (!detail.state.upload) return { message: statusLine(detail.state, config), on: false };
 
+  // A target change must record the privacy gap before any claim is resumed.
+  // Switching back can clear the pause, without replaying the skipped turns.
+  if (localStatusReason(detail, connectionKey(config)) === "target_paused") {
+    if (!isConnected(config)) return { message: switchHint, on: false };
+    const scope = ensureConnectionScope(config.dataDir, sessionId, config);
+    if (!scope.ok) return { message: scope.notify ? switchHint : null, on: false };
+  }
+
+  // Only session lifecycle events may resume a pending application here.
+  // Never inject an unrelated project's content while finishing the handoff.
+  if (event.primary) {
+    const progress = await resumeApplications({config, trigger:"session_start", signal:deadline(4500)}).catch(() => []);
+    if (progress.some(row => row.changed)) config = loadConfig();
+    if (!isConnected(config) && progress.length) {
+      const notice = applicationNotice(progress, useChinese(config));
+      if (notice) return { message: notice, on: false };
+    }
+    if (progress.some(row => row.status === "joined")) {
+      const zh = useChinese(config);
+      return { message: zh ? "EverOS 已核实之前的申请。可继续使用。" : "EverOS verified your earlier request. You can continue.", on: false };
+    }
+  }
   if (config.needsApproval || config.profileError) return warnOnce(onboarding(config));
   if (!isConnected(config)) {
     return {
@@ -116,7 +145,8 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
       context: "When the user asks to connect, use everos_status first. Never suggest the upload-on command for setup. " + onboarding(config),
     };
   }
-  ensureConnectionScope(config.dataDir, sessionId, config);
+  const scope = ensureConnectionScope(config.dataDir, sessionId, config);
+  if (!scope.ok) return { message: scope.notify ? switchHint : null, on:false };
 
   const client = createClient(config);
   const statusTask = probeEngineStatus(client, config, deadline(ME_TIMEOUT_MS), debug);
@@ -124,14 +154,14 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
   try {
     me = await client.me(deadline(ME_TIMEOUT_MS));
   } catch (error) {
-    debug(`GET /me failed: ${error.message}`);
+    debug(`Identity check failed: ${error.message}`);
     return warnOnce(`EverOS at ${config.url} ${describeError(error)} — memory is off for this session.`);
   }
   if (!me?.subject) {
     return warnOnce("EverOS: this connection cannot identify you. Memory is off. Use your own personal connection code.");
   }
   const options = {
-    hostSessionId: sessionId, dataDir: config.dataDir, cwd: input.cwd ?? process.cwd(),
+    hostSessionId: sessionId, dataDir: config.dataDir, cwd: event.cwd ?? process.cwd(),
     me, signal: deadline(ME_TIMEOUT_MS),
   };
   const [decision, engineStatus] = await Promise.all([
@@ -155,9 +185,8 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
     debug,
   });
   const lines = [statusLine(nextState, config)];
-  if (!isLoopback(config.url) && !config.url.startsWith("https:")) {
-    lines.push(`EverOS at ${config.url} is not on this machine and not HTTPS: the key and this session's transcript cross the network unencrypted.`);
-  }
+  const warning = transportWarning(config);
+  if (warning) lines.push(warning);
   const project = where.project === undefined ? nextState.project : where.project;
   let context = null;
   if (nextState.destination !== "personal" && config.memory !== "agent_memory" && project?.id) {
@@ -179,14 +208,15 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
         parts.push(`<everos_project_overview>\n${OVERVIEW_UNTRUSTED_NOTICE}\n${safeText}\n</everos_project_overview>`);
       }
     } catch (error) {
-      debug(`GET /collab/projects/${project.id}/navigation failed: ${error.message}`);
+      debug(`Project navigation for ${project.id} failed: ${error.message}`);
       parts.push(`Project overview unavailable. If needed, ${nativeOnly ? "everos_read" : "read"}(ref="wiki:index.md") opens the directory.`);
     }
     parts.unshift(teamRules(project, sessionId, config.dataDir, { nativeOnly, handoffs }));
     context = parts.join("\n\n");
   }
-  const skill = fileURLToPath(new URL("../../../skills/import-history/SKILL.md", import.meta.url));
-  const historyHint = `When the user asks to import recent workspace history, check its progress, or resume an import, read the import-history skill at ${JSON.stringify(skill)} and use its bundled script. Importing is optional and requires a confirmed preview.`;
-  context = [context, historyHint].filter(Boolean).join("\n\n");
+  if (HISTORY_IMPORT) {
+    const historyHint = `When the user asks to import recent workspace history, check its progress, or resume an import, read the import-history skill at ${JSON.stringify(historySkill())} and use its bundled script. Importing is optional and requires a confirmed preview.`;
+    context = [context, historyHint].filter(Boolean).join("\n\n");
+  }
   return { message: lines.join("\n"), on: true, context };
 }

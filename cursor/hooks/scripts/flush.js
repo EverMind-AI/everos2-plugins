@@ -1,8 +1,9 @@
 #!/usr/bin/env node
+import { captureEnabled } from "./lib/session-policy.js";
 import { runHook } from "./lib/hook-io.js";
 import { isConnected } from "./lib/config.js";
 import { endActivity, reportActivity } from "./lib/activity.js";
-import { createClient, deadline } from "./lib/everos.js";
+import { createClient, deadline } from "./lib/memory-api.js";
 import {
   isDiskTurnAuthorized,
   observeHostCompaction,
@@ -28,7 +29,7 @@ runHook("sessionEnd", async (input, { config, debug }) => {
 
   const state = detail.state;
   const connKey = connectionKey(config);
-  if (isConnected(config) && state.upload) {
+  if (isConnected(config) && captureEnabled(detail)) {
     const client = createClient(config);
     const transcriptPath = input.transcript_path ?? state.transcriptPath;
     if (transcriptPath) {

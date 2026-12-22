@@ -1,8 +1,9 @@
 #!/usr/bin/env node
+import { captureEnabled } from "./lib/session-policy.js";
 import { runHook } from "./lib/hook-io.js";
 import { isConnected } from "./lib/config.js";
 import { endActivity } from "./lib/activity.js";
-import { createClient, deadline } from "./lib/everos.js";
+import { createClient, deadline } from "./lib/memory-api.js";
 import { seal } from "./lib/session.js";
 import { ensureConnectionScope, pruneState, readStateDetail } from "./lib/state.js";
 import { FLUSH_DISPATCH_MS } from "./lib/constants.js";
@@ -22,8 +23,8 @@ runHook("SessionEnd", async (input, ctx) => {
     return undefined;
   }
   const detail = readStateDetail(config.dataDir, input.session_id);
-  if (isConnected(config) && detail.ok && detail.state.upload) {
-    ensureConnectionScope(config.dataDir, input.session_id, config);
+  if (isConnected(config) && captureEnabled(detail)) {
+    if (!ensureConnectionScope(config.dataDir, input.session_id, config).ok) return undefined;
     const client = createClient(config);
     // the session's live activity ends with it, rather than thirty minutes on
     if (event === "SessionEnd" && config.memory !== "agent_memory") {

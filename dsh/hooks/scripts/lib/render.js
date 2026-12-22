@@ -10,7 +10,7 @@ import {
   renderAgentMemory,
   reviewNotice,
 } from "./agent-memory.js";
-import { emptyLedger } from "./state.js";
+import { emptyLedger } from "./state-data.js";
 
 export { BLOCK_MAX_TOKENS, ITEM_MAX_TOKENS, SAID_MAX_TOKENS, estimateTokens };
 

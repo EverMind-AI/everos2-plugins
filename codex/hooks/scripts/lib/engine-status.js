@@ -113,3 +113,8 @@ export function capabilityLine(state, config) {
   }
   return line;
 }
+
+// Preserve the engine's historical protocol spelling at the service boundary.
+export function engineHostName(agentName) {
+  return agentName === "claude-code" ? "claude_code" : String(agentName ?? "");
+}

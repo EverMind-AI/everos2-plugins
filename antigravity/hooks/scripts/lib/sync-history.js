@@ -1,3 +1,4 @@
+import { sessionEvent } from "./host-input.js";
 import { createHash } from "node:crypto";
 import { parseCommand } from "./command-input.js";
 import {
@@ -7,11 +8,9 @@ import {
 } from "./compaction.js";
 import { AGENT_NAME, COMMAND_PREFIX, STATE_COMMAND_LOCK_TIMEOUT_MS } from "./constants.js";
 import { createBatchCommitter } from "./progress.js";
-import { addMessages, ensureSessionDetail } from "./session.js";
-import { connectionKey, mutateState, readStateDetail } from "./state.js";
-import { scanCompactions, scanToTaggedMessages, transcriptFloor } from "./transcript.js";
-
-const SYNC_COMMAND = COMMAND_PREFIX + "sync";
+import { addMessages, ensureSessionDetail, openPersonalReplay } from "./session.js";
+import { connectionKey, mutateState, readStateDetail, sessionIdFor } from "./state.js";
+import * as localTranscript from "./transcript.js";
 
 function pythonJson(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
@@ -64,10 +63,18 @@ export function forCurrentConnection(rows, state, key) {
 }
 
 /** Replay a single transcript snapshot after its destination and upload switch are authorized. */
-export async function syncHistory(client, hostSessionId, input, { config, debug, snapshot, onSynced, messageIds, onPrepared }, signal, syncGen, engineLastSeq) {
+export async function syncHistory(client, hostSessionId, input, {
+  config, debug, snapshot, onSynced, messageIds, onPrepared,
+  sourceHost = AGENT_NAME, transcript = localTranscript, commandPrefix = COMMAND_PREFIX, sessionControls,
+  retainedPersonalId,
+}, signal, syncGen, engineLastSeq) {
+  const { scanCompactions, scanToTaggedMessages, transcriptFloor } = transcript;
+  const SYNC_COMMAND = commandPrefix + "sync";
   const connKey = connectionKey(config);
   const state = readStateDetail(config.dataDir, hostSessionId).state;
-  const transcriptPath = input.transcript_path ?? state.transcriptPath;
+  const expectedSessionId = state.engineSessionId ?? sessionIdFor(hostSessionId);
+  const event = sessionEvent(input);
+  const transcriptPath = event.transcript ?? state.transcriptPath;
   const userId = config.subject ?? "user";
 
   // Parse transcript ONCE so emptiness check, compaction policy, message
@@ -75,11 +82,11 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
   const scan = snapshot ?? await scanCompactions(transcriptPath);
   const rows = scanToTaggedMessages(scan, {
     userId,
-    agentId: AGENT_NAME,
+    agentId: sourceHost,
     prompts: state.prompts,
     includeCompactions: "all",
     emptyCompactionSummary: false,
-  }).filter((t) => t.message.role !== "user" || parseCommand(t.message.content) === null);
+  }).filter((t) => t.message.role !== "user" || parseCommand(t.message.content, { sessionControls }) === null);
 
   const allTagged = forCurrentConnection(rows, state, connKey);
   if (rows.length && !allTagged.length) {
@@ -87,7 +94,7 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
   }
 
   const saveEmptyFloor = async () => {
-    if (messageIds) return;
+    if (messageIds || !transcriptFloor) return;
     const floor = await transcriptFloor(transcriptPath);
     if (!floor) return;
     mutateState(
@@ -109,16 +116,25 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
     return "EverOS: upload is on for this session; no local messages to sync yet.";
   }
 
+  let confirmedPersonal = false;
   if (engineLastSeq === null) {
     const preOpen = readStateDetail(config.dataDir, hostSessionId);
     if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
-    const info = await ensureSessionDetail(client, {
-      replayingHistory: true,
-      hostSessionId, dataDir: config.dataDir, cwd: input.cwd ?? process.cwd(), memory: config.memory, signal, debug,
-    });
-    engineLastSeq = info.lastSeq;
+    if (retainedPersonalId) {
+      if (preOpen.state.destination !== "personal" || preOpen.state.engineSessionId !== retainedPersonalId) {
+        throw new Error("Session changed before retrying the personal import.");
+      }
+      engineLastSeq = await openPersonalReplay(client, retainedPersonalId, sourceHost, config.memory, signal, debug);
+      confirmedPersonal = true;
+    } else {
+      const info = await ensureSessionDetail(client, {
+        replayingHistory: true, sourceHost,
+        hostSessionId, dataDir: config.dataDir, cwd: event.cwd ?? process.cwd(), memory: config.memory, signal, debug,
+      });
+      engineLastSeq = info.lastSeq;
+    }
   }
 
   const allowedCompactions = syncCompactionPolicy(scan, state, {
@@ -174,7 +190,14 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
         walAborted = true;
         return null;
       }
-      return { ...cur, syncIntent };
+      if (retainedPersonalId && (cur.engineSessionId !== retainedPersonalId || cur.destination !== "personal")) {
+        walAborted = true;
+        return null;
+      }
+      // For a new retained session the probe was missing. Only the verified
+      // open above can confirm personal membership before the first write.
+      const confirmed = confirmedPersonal && !cur.personalConfirmed;
+      return { ...cur, syncIntent, ...(confirmed && { personalConfirmed: true }) };
     },
     { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS },
   );
@@ -199,6 +222,8 @@ export async function syncHistory(client, hostSessionId, input, { config, debug,
     messages,
     signal,
     debug,
+    replayingHistory: true,
+    expectedSessionId,
     expectedPrivacyGen: syncGen,
     expectedConnKey: connKey,
     onBatchCommitted,

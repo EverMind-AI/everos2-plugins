@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { captureEnabled } from "./lib/session-policy.js";
 import { runHook } from "./lib/hook-io.js";
 import { parseCommand } from "./lib/commands.js";
 import { privateInput } from "./lib/private-input.js";
@@ -10,7 +11,7 @@ runHook("beforeSubmitPrompt", async (input, ctx) => {
   const turnId = input.generation_id ?? `cursor_${Date.now()}`;
   if (prompt && input.session_id && !parseCommand(prompt) && !privateInput(prompt)) {
     const detail = readStateDetail(ctx.config.dataDir, input.session_id);
-    if (detail.ok && detail.state.upload) {
+    if (captureEnabled(detail)) {
       updateState(ctx.config.dataDir, input.session_id, {
         prompts: {
           ...detail.state.prompts,

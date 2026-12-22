@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EverOS</title>
+<style>
+:root{font:16px/1.55 system-ui;color:#162e2d;background:#f6f8f7}
+main{width:min(36rem,88vw);margin:7vh auto}h1{font-size:1.55rem;line-height:1.25}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:1rem;background:white;border:1px solid #ccd9d6;border-radius:.6rem}
+button{background:#08665b;color:white;border:none;padding:.7rem 1rem;border-radius:.5rem;font:inherit;cursor:pointer}
+button+button{background:#e0e8e7;color:inherit;margin-left:.6rem}button:disabled{opacity:.6;cursor:default}
+</style>
+<main>
+<strong>EverOS</strong>
+<h1 id="heading"></h1>
+<p role="status" id="state"></p>
+<pre id="plan" hidden></pre>
+<div id="controls" hidden><button id="yes"></button><button id="no"></button></div>
+</main>
+<script>
+/* inline browser-http */
+const el = name => document.getElementById(name);
+const zh = navigator.language.startsWith("zh");
+const show = (en,cn) => { el("state").textContent = zh ? cn : en; };
+const pair = /^#pair=[a-z][a-z0-9-]{0,63}\.([a-f0-9]{64})$/.exec(location.hash);
+history.replaceState(null,"",location.pathname);
+async function post(step, data={}) {
+  const reply = await sendBrowserHttp(location.pathname + "/" + step, {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({challenge:pair[1], ...data}),
+  });
+  if (!reply.ok) throw Error();
+  return (await reply.json()).data;
+}
+const expired = () => show("Unable to verify this request. Check the result in your assistant before retrying.",
+  "无法核实此请求。请先在助手里查看实际状态，再决定是否重试。");
+async function review() {
+  if (!pair || location.hostname !== "127.0.0.1") return expired();
+  const info = await post("review");
+  el("heading").textContent = info.label;
+  el("plan").textContent = info.question;
+  el("plan").hidden = false;
+  show("Only confirm a request you started. Check the account, project and effect below.",
+    "仅确认你本人发起的请求。请核对账号、项目和变更内容。");
+  el("yes").textContent = info.choices[0];
+  el("no").textContent = info.choices[1];
+  el("controls").hidden = false;
+  async function finish(accept) {
+    el("controls").hidden = true;
+    show("Checking…","正在核对…");
+    const {status} = await post("confirm",{accept});
+    if (status === "applied") show("Change submitted. Check the final result in your assistant.","已提交，请回到助手查看最终结果。");
+    else if (status === "cancelled") show("Cancelled. Nothing changed.","已取消，未更改。");
+    else expired();
+  }
+  el("yes").onclick = () => finish(true).catch(expired);
+  el("no").onclick = () => finish(false).catch(expired);
+}
+review().catch(expired);
+</script></html>

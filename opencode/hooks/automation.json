@@ -1,0 +1,5 @@
+{
+  "en": "Check the active opencode.json plugin list for a single EverOS entry.",
+  "zh": "请检查当前 opencode.json 的插件列表，确认只加载了一份 EverOS。",
+  "entry": "index.js"
+}

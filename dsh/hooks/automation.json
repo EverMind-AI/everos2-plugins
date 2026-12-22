@@ -1,0 +1,5 @@
+{
+  "en": "Check EverOS in the current DSH profile and reload the profile if stale.",
+  "zh": "请检查 DSH 当前配置中的 EverOS，版本落后时重新加载该配置。",
+  "entry": "index.js"
+}

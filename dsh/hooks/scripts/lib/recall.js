@@ -1,4 +1,6 @@
-import { consumePrivateInput, consumeProjectReply, privateInput } from "./private-input.js";
+import { sessionEvent } from "./host-input.js";
+import { consumePrivateInput, consumeProjectReply, privateInput, invitationForAssistant } from "./private-input.js";
+import { switchHint } from "./session-policy.js";
 import { buildAgentQuery, engineHostName } from "./agent-query.js";
 import { isAgentMemoryItem } from "./agent-memory.js";
 import { parseCommand, runCommand } from "./commands.js";
@@ -6,13 +8,13 @@ import { requestedRead, setupRequest } from "./command-input.js";
 import { compactionCountForEngine, observeCompactionsInRecall } from "./compaction.js";
 import { isConnected, resolveLang } from "./config.js";
 import { supportsWorkQuery, validCachedStatus } from "./engine-status.js";
-import { createClient, deadline, describeError } from "./everos.js";
+import { createClient, deadline, describeError } from "./memory-api.js";
 import { automaticDestination, ensureSessionDetail } from "./session.js";
 import { buildQuery, shouldRecall } from "./query.js";
 import { render, renderLive, summaryLine } from "./render.js";
 import {
   AGENT_MEMORY_TYPES,
-  AGENT_NAME,
+  AGENT_NAME, HOST_REVIEW,
   PROFILE_EVERY_RECALLS,
   RECALL_DEADLINE_MS,
   SEARCH_LIMIT,
@@ -245,10 +247,12 @@ function renderAndCommit({ config, debug, sessionId, snapshot, found, profile, p
       return null;
     }
     rendered = renderWithLedger(ledgerOf(cur));
-    if (!rendered?.emitted) return null;
+    // Count rendered memory separately from search attempts, including timeouts.
+    const observed = Boolean(rendered?.block) && !cur.recalled;
+    if (!rendered?.emitted) return observed ? { ...cur, recalled: true } : null;
     const { ledger, changed } = mergeLedger(cur.ledger, rendered.emitted);
-    if (!changed) return null;
-    return { ...cur, ...(ledger ? { ledger } : {}) };
+    if (!changed && !observed) return null;
+    return { ...cur, ...(observed ? { recalled: true } : {}), ...(ledger ? { ledger } : {}) };
   });
   if (stale) {
     debug("discarded stale recall result: session upload/privacy/compaction/connection changed while in flight");
@@ -301,13 +305,14 @@ function takeLiveWork({ config, sessionId, connKey }) {
  */
 export async function recall(input, { config, debug }) {
   const startedAt = Date.now();
-  const prompt = input.prompt ?? "";
-  const sessionId = input.session_id ?? "unknown";
-  const turnId = input.prompt_id ?? input.turn_id ?? null;
+  const event = sessionEvent(input);
+  const prompt = event.prompt;
+  const sessionId = event.id ?? "unknown";
+  const turnId = event.turn;
 
   const initialDetail = readStateDetail(config.dataDir, sessionId);
   const command = parseCommand(prompt);
-  if (["codex", "claude-code", "cursor", "antigravity"].includes(AGENT_NAME)) {
+  if (HOST_REVIEW) {
     const reply = await consumeProjectReply(input, config, initialDetail);
     if (reply) {
       recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
@@ -316,6 +321,7 @@ export async function recall(input, { config, debug }) {
   }
   if (privateInput(prompt)) {
     recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
+    if (invitationForAssistant(prompt)) return undefined;
     // Typed profile additions, confirmations and web logins are local
     // controls. Do not let a command failure fall through to inference.
     if (["profile", "confirm", "web"].includes(command?.name)) {
@@ -327,8 +333,8 @@ export async function recall(input, { config, debug }) {
     }
     return { stop: await consumePrivateInput(input, config) };
   }
-  if (input.transcript_path && !["personal", "sync"].includes(command?.name) && initialDetail.ok && initialDetail.state.transcriptPath !== input.transcript_path) {
-    updateState(config.dataDir, sessionId, { transcriptPath: input.transcript_path });
+  if (event.transcript && !["personal", "sync"].includes(command?.name) && initialDetail.ok && initialDetail.state.transcriptPath !== event.transcript) {
+    updateState(config.dataDir, sessionId, { transcriptPath: event.transcript });
   }
   if (command) return runCommand(command, input, { config, debug });
   if (setupRequest(prompt)) {
@@ -345,7 +351,7 @@ export async function recall(input, { config, debug }) {
     return undefined;
   }
   if (!initialDetail.state.upload || !isConnected(config) || config.needsApproval || config.profileError) {
-    const allowRead = initialDetail.state.paused && requestedRead(prompt);
+    const allowRead = initialDetail.state.paused && typeof turnId === "string" && turnId.trim() && requestedRead(prompt);
     const deniedRes = recordTurnAuth(config.dataDir, sessionId, turnId, {
       privacyGen: initialDetail.state.privacyGen ?? 0,
       denied: true,
@@ -363,8 +369,12 @@ export async function recall(input, { config, debug }) {
   }
 
   const scoped = ensureConnectionScope(config.dataDir, sessionId, config);
+  if (!scoped.ok) {
+    recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
+    return scoped.paused && scoped.notify ? { systemMessage: switchHint } : undefined;
+  }
   const connKey = connectionKey(config);
-  const scopedDetail = scoped.ok ? { ok: true, state: scoped.state } : readStateDetail(config.dataDir, sessionId);
+  const scopedDetail = scoped;
   if (!scopedDetail.ok || !scopedDetail.state.upload) {
     debug("upload turned off or state unreadable after connection scope check; aborting");
     return undefined;
@@ -374,12 +384,12 @@ export async function recall(input, { config, debug }) {
 
   // With no turn to authorize and no possible context, a local command or
   // short prompt needs no request, including a scope lookup.
-  if (!turnId && !input.transcript_path && !scopedState.transcriptPath && !shouldRecall(prompt)) return undefined;
+  if (!turnId && !event.transcript && !scopedState.transcriptPath && !shouldRecall(prompt)) return undefined;
 
   const client = createClient(config);
   let failureCheckingScope;
   const permission = await automaticDestination(client, {
-    hostSessionId: sessionId, dataDir: config.dataDir, cwd: input.cwd ?? process.cwd(),
+    hostSessionId: sessionId, dataDir: config.dataDir, cwd: event.cwd ?? process.cwd(),
     signal: deadline(config.recallTimeoutMs),
   }).catch((err) => { failureCheckingScope = err; return null; });
   if (!permission) {
@@ -393,7 +403,7 @@ export async function recall(input, { config, debug }) {
 
   // Stamp turn authorization before short-prompt filtering so Stop
   // knows which privacy generation and connection authorized this turn.
-  const transcriptPath = input.transcript_path ?? scopedState.transcriptPath;
+  const transcriptPath = event.transcript ?? scopedState.transcriptPath;
   if (turnId) {
     const authRes = recordTurnAuth(config.dataDir, sessionId, turnId, { privacyGen: initialPrivacyGen, connKey });
     if (!authRes.written) return undefined;
@@ -442,11 +452,11 @@ export async function recall(input, { config, debug }) {
   let project = state.destination === "project" ? state.boundProject : undefined;
   let ownSession = null;
   try {
-    const opened = await ensureSessionDetail(client, { permission, hostSessionId: sessionId, dataDir: config.dataDir, cwd: input.cwd ?? process.cwd(), memory: config.memory, signal, debug });
+    const opened = await ensureSessionDetail(client, { permission, hostSessionId: sessionId, dataDir: config.dataDir, cwd: event.cwd ?? process.cwd(), memory: config.memory, signal, debug });
     const verified = readStateDetail(config.dataDir, sessionId);
     if (!verified.ok) return undefined;
     project = verified.state.destination === "personal" ? null : verified.state.project;
-    if (opened.project !== undefined && input.session_id) ownSession = opened.id;
+    if (opened.project !== undefined && event.id) ownSession = opened.id;
   } catch (error) {
     debug(`recall session identity failed: ${error.message}`);
     if (state.destination === "auto") updateState(config.dataDir, sessionId, { project: undefined });
@@ -466,9 +476,9 @@ export async function recall(input, { config, debug }) {
       ? { systemMessage: `EverOS at ${config.url} is not answering within the recall deadline.` }
       : undefined;
   }
-  const body = searchBody(prompt, ownSession ? input.session_id : null, config.dataDir, project, config, {
+  const body = searchBody(prompt, ownSession ? event.id : null, config.dataDir, project, config, {
     useEnvelope,
-    cwd: input.cwd ?? "",
+    cwd: event.cwd ?? "",
     before: ownSession && !replaced ? before : [],
     compactions: ownSession ? compactionCountForEngine(current.state) : 0,
     at: new Date(startedAt).toISOString(),

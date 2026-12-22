@@ -1,0 +1,8 @@
+{
+  "en": "Check Cursor Hooks and the active project settings for EverOS.",
+  "zh": "请查看 Cursor 当前项目的钩子设置和 EverOS 插件状态。",
+  "manifest": "hooks/hooks.json",
+  "group": "hooks",
+  "recall": "beforeSubmitPrompt",
+  "capture": "stop"
+}

@@ -1,24 +1,7 @@
-// No connection messages in recall, history, memory or forwarded tools.
-// Bare legacy secrets are indistinguishable from hashes outside a join call.
-const CREDENTIAL_RE =
-  /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
-// Bare 26-char Cloud team codes are RFC4648 Base32: match all-uppercase or
-// lowercase with at least one Base32 digit so ordinary 26-letter identifiers
-// (camelCase / PascalCase / snake_case / English words) are never blocked.
-const BARE_TEAM_CODE_RE =
-  /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
-const JOIN_TOOL_TAIL = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
-// Also keep a copied confirmation out of recall and transcript conversion
-// when the copy is quoted and must never be executed as a command.
-const PRIVATE_CONTROL = /\beveros[: -](?:web +[0-9]{6}|confirm +[a-f0-9]{8}|profile +add +here +[a-f0-9]{16,128})\b/i;
+import { includesCredential } from "./input-api.js";
+export { includesCredential, includesCredentialFragment, redactInvitation, redactInviteCodes } from "./input-api.js";
 
-export function includesCredential(value) {
-  const text = typeof value === "string" ? value : JSON.stringify(value);
-  return CREDENTIAL_RE.test(text) || PRIVATE_CONTROL.test(text) || BARE_TEAM_CODE_RE.test(text)
-    || /(?:\binvite\b|\u9080\u8bf7\u7801)["'\s:=]*[a-z2-7]{26}(?![a-z0-9])/i.test(text)
-    // "code" and "join" also precede identifiers in normal programming questions.
-    || /\b(?:[Jj][Oo][Ii][Nn]|[Cc][Oo][Dd][Ee])\b["'\s:=]*[a-z2-7]{26}(?![a-zA-Z0-9_])/.test(text);
-}
+const JOIN_TOOL_TAIL = /^(?:mcp_everos_everos_|mcp_everos_)?everos_join$/i;
 
 function isJoinToolName(name) {
   const raw = unwrapString(name);

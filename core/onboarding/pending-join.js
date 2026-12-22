@@ -1,0 +1,245 @@
+// Durable approval receipts are private to the requesting assistant. Only a
+// digest of the invitation is kept. A browser verifier proves the recipient,
+// a submission proof can recover a receipt but can never mint a credential.
+import { requestContext } from "#everos/invitation";
+import { changedApplication } from "../connection/connection-policy.js";
+import { matchesClaim } from "#everos/target";
+import { createHash, randomBytes } from "node:crypto";
+import { records, saveRecords } from "#everos/application-store";
+export { savePrivate, discardApplications } from "#everos/application-store";
+import { AGENT_NAME } from "../../ports/constants.js";
+import { loadConfig, overrides } from "#everos/configuration";
+import { credentialStatus, label, projectAccess, serviceFor } from "#everos/identity";
+import { withJoinLock, write as writeProfile } from "#everos/profiles";
+
+export const digest = value => createHash("sha256").update(value).digest("hex");
+export const baseline = cfg => digest(JSON.stringify([cfg.clientConfig, cfg.profile, cfg.url, cfg.key, cfg.profileSnapshot]));
+const same = (a, b) => a.context === b.context && a.server === b.server;
+
+// A presentation marker is never a credential or proof of membership. It
+// cannot be used to select a user or project. Recheck /me on each use.
+function completionId({server, space_id, subject_id, project_id}) {
+  if (!server || !subject_id || !project_id) return null;
+  return digest(JSON.stringify([server, space_id ?? null, subject_id, project_id]));
+}
+
+export function hasIntroduction(config, row) {
+  const id = completionId(row);
+  if (!id || !config.clientConfig) return false;
+  try { return records(config).some(r => r.completed === id && !r.introduced); }
+  catch { return false; }
+}
+
+// Called under the cross-process join lock. Preserve the consumed bit even
+// on an identical invitation or a lost browser acknowledgement.
+export function rememberCompletion(config, row, introduce = false) {
+  const id = completionId(row);
+  if (!id || !config.clientConfig) return false;
+  const items = records(config);
+  const known = items.find(r => r.completed === id);
+  if (known && (known.introduced || !introduce)) return false;
+  if (known) known.introduced = true;
+  else items.push({completed:id, introduced:introduce});
+  saveRecords(config, items);
+  return true;
+}
+
+export function claimIntroduction(config, row) {
+  return withJoinLock(config.globalFile ?? config.clientConfig, AbortSignal.timeout(2500), () => {
+    if (!config.isCurrent?.() || row.server !== config.url) return false;
+    return hasIntroduction(config, row) && rememberCompletion(config, row, true);
+  });
+}
+
+export function findApplication(cfg, server, code) {
+  const key = { server, context: requestContext(code) };
+  return records(cfg).find(row => same(row, key) && row.baseline === baseline(cfg));
+}
+
+// Callers hold the existing cross-process join lock. Changing revision lets
+// another simultaneous trigger reuse our check instead of issuing a second one.
+export function keepApplication(cfg, row, remove = false) {
+  const remaining = records(cfg).filter(other => !same(row, other));
+  if (!remove) remaining.push({ ...row, baseline: baseline(cfg), independent: Boolean(cfg.independent),
+    revision: randomBytes(16).toString("hex") });
+  saveRecords(cfg, remaining);
+}
+
+export function applicationResult(row, status, access) {
+  const result = { status, server: row.server };
+  for (const key of ["project_id", "project_name", "space_id", "subject_id"]) {
+    if (label(row[key])) result[key] = label(row[key]);
+  }
+  if (access) result.access = access;
+  return result;
+}
+
+// Progress belongs to the application. An existing key may still be valid for
+// a different project, and a new applicant may not have received a key yet.
+export function applicationNotice(progress, zh) {
+  const notices = {
+    pending_approval: ["申请正在等待管理员审批，无需重复申请。", "Waiting for administrator approval. No need to reapply."],
+    awaiting_confirmation: ["仍需本人核验，尚未确认提交。请从本次工具结果的「本人核验 / Verify」打开核验页。", "Waiting for personal verification. Submission is unconfirmed. Use the private Verify link in the original tool result."],
+    rejected: ["申请未获批准。", "The request was declined."],
+    revoked: ["原申请已撤销或已失效。", "The request was revoked or expired."],
+    needs_confirmation: ["身份或目标已变，请重新核对原申请。", "Your identity or destination changed. Review the original request."],
+    unverified: ["暂时无法核实原申请，请稍后查进度，无需重复申请。", "Could not verify your request. Check progress later without reapplying."],
+  };
+  const messages = new Set(progress.filter(row => row.status !== "joined")
+    .map(({status}) => (notices[status] ?? notices.unverified)[zh ? 0 : 1]));
+  return [...messages].join(" ");
+}
+
+export function receiptFields(data) {
+  return { project_id: data.project_id, project_name: label(data.project_name), request_id: data.request_id,
+    subject_id: data.subject_id, space_id: data.space_id };
+}
+
+export function matchesReceipt(row, data) {
+  return ["request_id", "project_id", "space_id", "subject_id"].every(k => !row[k] || data[k] === row[k]);
+}
+
+async function checkMembership(cfg, row, env, fetchImpl, signal, active, stage) {
+  const service = serviceFor(cfg, row.server, env);
+  const key = row.candidate || cfg.key;
+  if (!service.acceptsReceipt(row) || (!row.candidate && cfg.key && cfg.url !== row.server)) {
+    return applicationResult(row, "needs_confirmation");
+  }
+  // A recipient proof permits *read-only* recovery after the request body
+  // reached the server but the response (including a new key) was lost.
+  if (row.proof || (row.request_id && key)) {
+    const { data, failure } = await service.progress(row, key, fetchImpl, signal);
+    if (failure) return applicationResult(row, failure);
+    if (!data || !matchesReceipt(row, data)) return applicationResult(row, "unverified");
+    if (data.status === "rejected") return applicationResult(row, "rejected");
+    if (data.status === "revoked") return applicationResult(row, "revoked");
+    if (data.status === "pending_approval") return applicationResult(row, "pending_approval");
+    if (data.status !== "joined") return applicationResult(row, "unverified");
+    row = { ...row, ...receiptFields(data), project_name: label(data.project_name) ?? row.project_name };
+  }
+  if (!key || !row.subject_id) return applicationResult(row, "needs_confirmation");
+  let identity;
+  const status = await credentialStatus({ url: row.server, key, subject: row.subject_id, spaceId: row.space_id },
+    row.server, fetchImpl, signal, me => { identity = me; });
+  if (status === "pending_approval") return applicationResult(row, status);
+  if (status === "rejected") return applicationResult(row, "revoked");
+  if (status !== "verified") return applicationResult(row, "unverified");
+  const access = projectAccess(identity, row.project_id);
+  if (row.project_id && !access) return applicationResult(row, "unverified");
+  if (!active()) return applicationResult(row, "needs_confirmation");
+  if (row.candidate) {
+    stage(() => { writeProfile(cfg.clientConfig, { url: row.server, key, subject: row.subject_id, spaceId: row.space_id,
+      profile: cfg.profile, assistant: AGENT_NAME, independent: cfg.independent, authorized: true,
+      expected: cfg.profileSnapshot, globalFile: cfg.globalFile, env }); });
+  }
+  return { ...applicationResult(row, "joined", access), changed: Boolean(row.candidate) };
+}
+
+// A revision reserves just one application. No file lock spans service I/O.
+// A crashed process leaves the original proof recoverable after the deadline.
+const checkWindow = 60000;
+
+export function holdForVerification(cfg, row) {
+  keepApplication(cfg, { ...row, check_until: Date.now() + checkWindow });
+}
+
+function beginCheck(config, record, env) {
+  const rows = records(config);
+  const row = rows.find(r => same(r, record));
+  if (!row) return {};
+  const now = Date.now();
+  if (row.revision !== record.revision ||
+      (row.check_until > now && row.check_until <= now + checkWindow)) {
+    return { result: applicationResult(row, row.lastStatus ?? "pending_approval") };
+  }
+  const cfg = loadConfig(env, { independent: row.independent, readOnly: true });
+  const blocked = { result: applicationResult(row, "needs_confirmation") };
+  if (cfg.profileError || cfg.needsApproval || !cfg.isCurrent() ||
+      (row.verifier && !matchesClaim(cfg, row, env))) return blocked;
+  const verify = baseline(cfg) !== row.baseline;
+  if (verify) {
+    const fixed = overrides(env);
+    if (fixed.key || fixed.address || fixed.profile) return blocked;
+    const action = changedApplication(cfg, row);
+    if (action !== "verify") {
+      if (action === "remove") keepApplication(config, row, true);
+      return blocked;
+    }
+  }
+  row.revision = randomBytes(16).toString("hex");
+  row.check_until = now + checkWindow;
+  saveRecords(config, rows);
+  return { cfg, row, verify };
+}
+
+async function recheck({config, env, fetchImpl, signal}, record, claim) {
+  const locked = run => withJoinLock(config.globalFile ?? config.clientConfig, undefined, run);
+  const { result, cfg, row, verify } = await locked(() =>
+    signal.aborted ? { result: applicationResult(record, "unverified") } : beginCheck(config, record, env));
+  if (!row) return result;
+  const owns = other => same(other, row) && other.revision === row.revision;
+  const current = () => cfg.isCurrent() && (!row.verifier || matchesClaim(cfg, row, env)) &&
+    records(cfg).some(owns);
+  // A consumed grant must survive a failed /me or a process exit. Persist it
+  // privately, without promoting it to the selected connection.
+  const checkpoint = () => locked(() => {
+    if (!current()) return false;
+    saveRecords(cfg, records(cfg).map(r => owns(r) ? row : r));
+    return true;
+  });
+  let apply;
+  const stage = write => { apply = write; };
+  const unknown = applicationResult(row, "unverified");
+  let answer = unknown;
+  try {
+    let verified = !verify;
+    if (verify) {
+      let identity;
+      const status = await credentialStatus(cfg, row.server, fetchImpl, signal, me => { identity = me; });
+      verified = status === "verified" && identity?.subject?.id === row.subject_id &&
+        (identity.space_id ?? null) === (row.space_id ?? null);
+    }
+    if (verified && !signal.aborted && current()) {
+      const check = row.verifier ? claim : checkMembership;
+      answer = await check(cfg, row, env, fetchImpl, signal, current, stage, checkpoint);
+    }
+  } catch { answer = unknown; }
+
+  return locked(() => {
+    const rows = records(cfg);
+    const saved = rows.find(owns);
+    if (!saved) return unknown;
+    delete saved.check_until;
+    const valid = current();
+    if (!valid || signal.aborted || answer.status === "needs_confirmation" ||
+        (verify && answer === unknown)) {
+      // In particular, never rebase a failed rekey onto the new credential.
+      saveRecords(cfg, rows);
+      return !valid ? applicationResult(row, "needs_confirmation") : signal.aborted ? unknown : answer;
+    }
+    delete row.check_until;
+    if (answer.status === "joined" && apply) answer = apply() ?? answer;
+    const terminal = !["pending_approval", "unverified", "awaiting_confirmation", "needs_confirmation"].includes(answer.status);
+    keepApplication(cfg, { ...row, lastStatus: answer.status }, terminal);
+    if (answer.status === "joined" && !row.join_only) rememberCompletion(cfg, answer);
+    return answer;
+  });
+}
+
+// A normal message never polls. Only requests for this project are eligible.
+export async function resumeTracked({ config, trigger, projectId, env = process.env, fetchImpl,
+  signal = AbortSignal.timeout(15000) }, claim) {
+  if (!["session_start", "status", "project_use"].includes(trigger) || (trigger === "project_use" && !projectId) ||
+      !config?.clientConfig || config.assistant !== AGENT_NAME || config.profileError || config.needsApproval) return [];
+  let pending;
+  try { pending = records(config).filter(row => !row.completed && (!projectId || row.project_id === projectId)); }
+  catch { return trigger === "project_use" ? [] : [{ status: "unverified" }]; }
+  const results = [];
+  for (const record of pending) {
+    try {
+      const result = await recheck({ config, env, fetchImpl, signal }, record, claim);
+      if (result) results.push(result);
+    } catch { results.push(applicationResult(record, "unverified")); }
+  }
+  return results;
+}

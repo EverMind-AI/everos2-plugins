@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runHook } from "./lib/hook-io.js";
 import { projectToolInput } from "./lib/project-tools.js";
-import { joinUpdatedInput } from "./lib/join.js";
+import { joinUpdatedInput } from "./lib/join-input.js";
 import { checkToolAllowed, isEverosToolName, normalizeToolName } from "./lib/tool-guard-core.js";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");

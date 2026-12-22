@@ -1,10 +1,9 @@
-/**
- * Every tunable in one place. Nothing here is user-configurable; see config.js
- * for what is. This is the one lib file that differs between the Claude Code
- * and the Codex plugin: the agent name and the command prefix below. Every
- * other file under lib/ that both plugins have is byte-identical
- * (tests/manifests.test.js checks it).
- */
+// The build binds these capabilities for each host from build/plugin-registry.mjs.
+export const SESSION_CONTROLS = false;
+export const FILTER_SETUP = false;
+export const HISTORY_IMPORT = true;
+export const HOST_REVIEW = false;
+export const BUILTIN_BROWSER = false;
 
 /** The session's agent on the engine (`POST /sessions {agent: {name}}`) and the sender of assistant / tool messages. */
 export const AGENT_NAME = "pi";
@@ -14,6 +13,7 @@ export const AGENT_NAME = "pi";
  * skills, picked with `$` (see commands.js).
  */
 export const COMMAND_PREFIX = "/everos ";
+export const LOCAL_COMMAND_PREFIX = "/everos ";
 
 /** Where `everos_join` and the desktop app write the engine address and key; `EVEROS_AUTH__CLIENT_CONFIG` overrides it, as for the engine. */
 export const DEFAULT_CLIENT_CONFIG = "~/.config/everos2/client.json";

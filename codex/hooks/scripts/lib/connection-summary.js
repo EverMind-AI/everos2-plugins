@@ -1,8 +1,8 @@
-// Status is a read-only view. A verified identity and permission to remember
+// The summary is a read-only view. A verified identity and permission to remember
 // something are separate from the host actually capturing a conversation.
 import { includesCredential } from "./credentials.js";
-import { assistantScope, createClient } from "./everos.js";
-import { recordingBlock, sameIdentity } from "./connection-policy.js";
+import { assistantScope, createClient } from "./memory-api.js";
+import { sameIdentity, verifiedProjects, writable, validScope } from "./connection-policy.js";
 
 export function useChinese(config, env = process.env) {
   return config.lang === "zh" || (config.lang !== "en" && /^zh(?:[-_.]|$)/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || ""));
@@ -24,7 +24,8 @@ export function connectionSummary(me, scope, {
   const name = displayName(me?.subject, key);
   const who = name ? say(` as “${name}”`, `，当前身份为「${name}」`) : "";
   const parts = [say(`EverOS: ${reused ? "already connected" : "connected"}${who}.`, `${reused ? "已在使用" : "已连接"} EverOS${who}。`)];
-  const projects = Array.isArray(me?.projects) ? me.projects.filter(p => p?.id && !p.archived_at) : [];
+  const membership = verifiedProjects(me);
+  const projects = membership?.filter(p => !p.archived_at) ?? [];
   const projectName = p => {
     const label = displayName(p, key);
     return label ? say(`“${label}”`, `「${label}」`) : "";
@@ -35,10 +36,11 @@ export function connectionSummary(me, scope, {
       ? say(`You have access to ${projectName(joined) || "the invited project"}.`, `你已能访问${projectName(joined) || "受邀项目"}。`)
       : say("Project access has not been verified yet.", "尚未核实受邀项目的访问权限。"));
   }
-  if (!scope || !Array.isArray(me.projects)) {
+  if (!validScope(scope) || !membership) {
     parts.push(say("Automatic memory is paused until the settings can be checked.", "暂时无法核实设置，自动记忆已暂停。"));
   } else {
-    const allowed = projects.filter(p => !recordingBlock(scope, projects, p.id));
+    const permitted = scope.project_ids === null ? null : new Set(scope.project_ids);
+    const allowed = projects.filter(p => writable(p) && (!permitted || permitted.has(p.id)));
     if (sessionProject === null) {
       parts.push(say("This conversation is outside projects.", "本次对话不属于任何项目。"));
     } else if (sessionProject !== undefined) {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { recordingEnabled, captureEnabled } from "./lib/session-policy.js";
 import crypto from "node:crypto";
 import { runHook } from "./lib/hook-io.js";
 import { parseCommand } from "./lib/commands.js";
@@ -29,14 +30,14 @@ runHook("PreInvocation", async (input, ctx) => {
   if (isCommand || privateInput(prompt)) return recall(input, ctx);
 
   const detail = readStateDetail(ctx.config.dataDir, sessionId);
-  if (!detail.ok || !detail.state.upload) return recall(input, ctx);
+  if (!captureEnabled(detail)) return recall(input, ctx);
 
   const stepMarker = input.initialNumSteps ?? input.stepIdx ?? "";
   const turnSig = crypto.createHash("sha256").update(`${stepMarker}:${prompt}`).digest("hex").slice(0, 16);
 
   let duplicate = false;
   const saved = mutateState(ctx.config.dataDir, sessionId, (cur) => {
-    if (!cur.upload) return null;
+    if (!recordingEnabled(cur)) return null;
     if (cur.prompts?._lastRecalledSig === turnSig) {
       duplicate = true;
       return null;

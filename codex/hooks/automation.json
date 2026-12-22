@@ -1,0 +1,8 @@
+{
+  "en": "Check EverOS in Codex Hooks settings.",
+  "zh": "请在 Codex 的钩子设置中查看 EverOS。",
+  "manifest": "hooks/hooks.json",
+  "group": "hooks",
+  "recall": "UserPromptSubmit",
+  "capture": "Stop"
+}

@@ -1,20 +1,14 @@
 // WorkBuddy Desktop (macOS) reads MCP servers and command hooks from two
 // different user files. Keep unrelated servers, matchers and hooks intact.
 import fs from "node:fs";
-import { withDesktopSkills } from "../scripts/desktop-skills.mjs";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-const events = {
-  SessionStart: "session-start.js",
-  UserPromptSubmit: "recall.js",
-  PreToolUse: "tool-guard.js",
-  Stop: "capture.js",
-  SessionEnd: "flush.js",
-  PreCompact: "flush.js",
-};
+import { withDesktopSkills } from "./desktop-skills.mjs";
+import { events, runtimeFiles, runtimeMatches } from "./runtime.mjs";
+
 const marker = " # everos-workbuddy-hook";
 const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 
@@ -35,50 +29,10 @@ function save(file, value) {
   } finally { fs.rmSync(tmp, { force: true }); }
 }
 
-// Build from the same canonical files in a checkout and in an engine bundle.
-// Publish a complete revision before changing either desktop configuration file.
-function runtimeFiles(source) {
-  const canonical = path.resolve(source, "../claude-code");
-  const scripts = "hooks/scripts";
-  const lib = scripts + "/lib";
-  const files = new Map();
-  function add(rel, from) { files.set(rel, fs.readFileSync(from, "utf8")); }
-  add("mcp.js", path.join(canonical, "mcp.js"));
-  add("join.html", path.join(canonical, "join.html"));
-  for (const name of new Set(Object.values(events))) {
-    const rel = scripts + "/" + name;
-    add(rel, path.join(name === "recall.js" ? source : canonical, rel));
-  }
-  for (const name of fs.readdirSync(path.join(canonical, lib)).sort()) {
-    if (!/\.c?js$/.test(name)) continue;
-    const rel = lib + "/" + name;
-    add(rel, path.join(name === "transcript.js" ? source : canonical, rel));
-  }
-  const shared = lib + "/shared.js";
-  const imports = fs.readFileSync(path.join(source, shared), "utf8");
-  files.set(shared, imports.replaceAll("../../../../cursor/hooks/scripts/lib/", "./")
-    .replaceAll("../../../../claude-code/hooks/scripts/lib/", "./"));
-  add(lib + "/tool-events.js", path.join(source, lib, "tool-events.js"));
-  const io = lib + "/hook-io.js";
-  files.set(lib + "/base-hook-io.js", files.get(io));
-  add(io, path.join(source, io));
-  const constants = lib + "/constants.js";
-  files.set(lib + "/base-constants.js", files.get(constants));
-  files.set(constants, 'export * from "./base-constants.js";\nexport const AGENT_NAME = "workbuddy";\nexport const COMMAND_PREFIX = "everos ";\n');
-  for (const name of ["generic-turn.js", "generic-transcript.js"]) {
-    add(lib + "/" + name, path.resolve(source, "../cursor", lib, name));
-  }
-  add("package.json", path.join(source, "package.json"));
-  return files;
-}
-
 function prepareRuntime(parent, files, root) {
   if (fs.existsSync(root)) {
-    for (const [rel, data] of files) {
-      const file = path.join(root, rel);
-      if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== data) {
-        throw new Error("Incomplete WorkBuddy runtime. Uninstall and reinstall the adapter.");
-      }
+    if (!runtimeMatches(root, files)) {
+      throw new Error("Incomplete WorkBuddy runtime. Uninstall and reinstall the adapter.");
     }
     return;
   }
@@ -96,7 +50,7 @@ function prepareRuntime(parent, files, root) {
 }
 
 export function configure(action, source, dir = process.env.WORKBUDDY_CONFIG_DIR || path.join(os.homedir(), ".workbuddy-ai")) {
-  const apply = () => withDesktopSkills(action, "workbuddy", path.dirname(path.resolve(source)), dir,
+  const apply = () => withDesktopSkills(action, "workbuddy", source, dir,
     () => configureDesktop(action, source, dir));
   if (action === "check") return apply();
   fs.mkdirSync(dir, { recursive: true });
@@ -178,10 +132,7 @@ function configureDesktop(action, source, dir) {
       error: "Legacy EverOS MCP bridge detected. Run node scripts/install.mjs update --hosts workbuddy from the plugins directory." };
   }
   let installed = Boolean(bridge) && isDeepStrictEqual(servers.everos, bridge.next);
-  if (check) installed &&= [...payload].every(([rel, content]) => {
-    const file = path.join(root, rel);
-    return fs.existsSync(file) && fs.readFileSync(file, "utf8") === content;
-  });
+  if (check) installed &&= runtimeMatches(root, payload);
   if (!remove && !check) prepareRuntime(parent, payload, root);
   if (!check) {
     if (!remove) servers.everos = bridge.next;

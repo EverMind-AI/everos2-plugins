@@ -1,4 +1,4 @@
-import { hasMemoryCleanupCall, isSetupMessage } from "./credentials.js";
+import { hasMemoryCleanupCall, isSetupMessage, redactInviteCodes } from "./credentials.js";
 import fs from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -10,7 +10,7 @@ import {
 } from "./constants.js";
 import { stripInjectedMemory } from "./render.js";
 import { stripHostWrappers } from "./query.js";
-import { parseCommand, setupRequest } from "./command-input.js";
+import { parseHistoryCommand as parseCommand, setupRequest } from "./command-input.js";
 
 export function parseTranscript(text) {
   const entries = [];
@@ -493,13 +493,7 @@ function toEverosMessagesIndexed(
   // saw. The engine itself only refuses role="tool" with NO tool_call_id (422),
   // which the filter above already makes unrepresentable. Across 3407 real 1.x
   // turns this dropped 26 of 26081 tool rows.
-  const redact = (s) =>
-    typeof s === "string"
-      ? s
-          .replace(/evr-inv-[a-z2-7]+/gi, "[redacted-invite-code]")
-          .replace(/\bevk_[A-Za-z0-9_-]{8,}\b/g, "[redacted-api-key]")
-          .replace(/("code"\s*:\s*")([0-9a-f]{32})(")/gi, "$1[redacted-invite-code]$3")
-      : s;
+  const redact = redactInviteCodes;
   const known = knownToolCalls ?? new Set();
   const kept = [];
   let bucket = [];
@@ -520,7 +514,7 @@ function toEverosMessagesIndexed(
     // Drop the whole setup turn, including assistant replies, tool output
     // and any later compaction that might summarize the private exchange.
     if (hasMemoryCleanupCall(message) || isSetupMessage(message) ||
-        (message.role === "user" && setupRequest(message.content))) {
+        (message.role === "user" && setupRequest(message.content, true))) {
       onCleanupCall?.(anonTurnStart, row.entryIndex);
       bucketDirty = true;
       continue;

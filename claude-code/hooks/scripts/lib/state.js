@@ -7,6 +7,7 @@ import {
   STATE_MAX_PROMPTS,
   STATE_TTL_DAYS,
 } from "./constants.js";
+import { preserveSession, sessionBinding } from "./session-policy.js";
 import { applyConnectionScope, isValidDiskState, parseState } from "./state-data.js";
 export {
   LEDGER_KEYS, applyConnectionScope, emptyLedger, ledgerOf, mergeLedger, replaceEngineIdentity,
@@ -42,7 +43,7 @@ function sleepSync(ms) {
 export function connectionKey(config, subject = config?.subject ?? null) {
   if (!config || (!config.url && !config.key)) return null;
   const keyTag = config.key ? createHash("sha256").update(config.key).digest("hex").slice(0, 12) : null;
-  return JSON.stringify([config.url ?? null, config.profile ?? "default", subject ?? config.subject ?? null, keyTag]);
+  return JSON.stringify([config.url ?? null, config.profile ?? "default", subject ?? config.subject ?? null, keyTag, ...(config.spaceId ? [config.spaceId] : [])]);
 }
 
 /**
@@ -249,13 +250,25 @@ export function ensureConnectionScope(dataDir, hostSessionId, config) {
   const nextKey = connectionKey(config);
   if (!nextKey) return { ok: true, switched: false, state: readState(dataDir, hostSessionId) };
   let switched = false;
+  let paused = false;
+  let notify = false;
   const res = mutateState(dataDir, hostSessionId, (cur) => {
+    const decision = sessionBinding(cur, nextKey);
+    if (decision === "pause") {
+      paused = true;
+      if (cur.targetPaused) return null;
+      notify = true;
+      return { ...cur, targetPaused:true, hadOffGap:true, protectHistory:true,
+        privacyGen:(cur.privacyGen ?? 0) + 1 };
+    }
+    if (decision === "rotate") return { ...cur, targetPaused:undefined, connKey:nextKey };
+    if (cur.targetPaused) return { ...cur, targetPaused:undefined };
     const applied = applyConnectionScope(cur, nextKey);
     if (!applied.changed) return null;
     switched = applied.switched;
     return applied.state;
   });
-  return { ok: res.ok, switched, state: res.state ?? readState(dataDir, hostSessionId) };
+  return { ok: res.ok && !paused, switched, paused, notify, state: res.state ?? readState(dataDir, hostSessionId) };
 }
 
 /** Record which privacy generation and connection authorized (or denied) `turnId` at UserPromptSubmit. */
@@ -268,7 +281,7 @@ export function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, con
         cur.turnAuth?.[turnId]?.denied || (connKey && cur.connKey && cur.connKey !== connKey))) return null;
     const gap = denied ? {
       hadOffGap: true,
-      requestedRead: cur.paused && allowRead && !cur.upload ? String(turnId || "current") : undefined,
+      requestedRead: cur.paused && allowRead && !cur.upload && typeof turnId === "string" && turnId.trim() ? turnId : undefined,
       ...(protect ? { protectHistory: true, privacyFloor: undefined } : {}),
     } : {};
     // Some hosts send Stop without an id. Never reuse the previous
@@ -358,18 +371,7 @@ export function pruneState(dataDir, ttlDays = STATE_TTL_DAYS) {
         }
         if (!isValidDiskState(parsed)) continue; // structurally corrupt state must stay paused until explicit recovery
         const state = parseState(parsed);
-        const keepTarget = (s) => s.boundProject || s.engineSessionId || s.destination === "personal" ||
-          s.autoPaused || s.personalCheck === "blocked" || Array.isArray(s.personalCheck);
-        if (
-          !state.upload
-          || state.hadOffGap
-          || (state.privacyGen ?? 0) > 0
-          || Boolean(state.privacyFloor)
-          || keepTarget(state)
-          || Object.values(state.savedConnections ?? {}).some(keepTarget)
-        ) {
-          continue;
-        }
+        if (preserveSession(state)) continue;
         fs.unlinkSync(file);
         removed += 1;
       } finally {

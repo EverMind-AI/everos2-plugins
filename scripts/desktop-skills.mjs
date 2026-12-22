@@ -1,5 +1,5 @@
 // Desktop apps discover individual skill folders in a shared user directory.
-// Keep the authoritative instructions and standalone worker in the MCP adapter.
+// Use only files shipped in the current standalone package.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,40 +10,16 @@ const worker = "scripts/history.mjs";
 const stat = file => fs.lstatSync(file, { throwIfNoEntry: false });
 
 function payload(plugins, host, name) {
-  const source = path.join(plugins, "claude-code/skills", name);
-  let text = fs.readFileSync(path.join(source, "SKILL.md"), "utf8");
+  // The previous installer passed the parent of the standalone package.
+  const root = stat(path.join(plugins, "install.mjs"))?.isFile() ? plugins : path.join(plugins, host);
+  const source = path.join(root, "skills", name);
+  const text = fs.readFileSync(path.join(source, "SKILL.md"), "utf8");
   if (!text.startsWith("---\nname: " + name + "\n")) throw new Error("Invalid skill source: " + name);
-  const files = new Map();
+  const files = new Map([["SKILL.md", text]]);
   if (name === "import-history") {
-    text = text.replaceAll("claude-code", host);
-    text = text.replace(/   Tell the user the number of selected sessions,[\s\S]*?extraction is complete\./,
-      "   Run start and resume in the foreground. Allow enough time for all selected sessions. " +
-      "Report the returned upload counts and extraction state separately. " +
-      "A queued response alone does not prove that uploading started. " +
-      "If the command times out or progress is unclear, check status for this batch. " +
-      "Resume only when asked, using the original batch ID.");
-    if (!text.includes("Run start and resume in the foreground")) throw new Error("Missing desktop upload instructions.");
-    if (!text.includes("--host " + host) || !text.includes("--source " + host)) throw new Error("Missing desktop history command.");
+    if (!text.includes("--host " + host)) throw new Error("Invalid history host: " + host);
     files.set(worker, fs.readFileSync(path.join(source, worker), "utf8"));
-  } else if (name === "everos-manage") {
-    text = text.replace(/^  - Host entry syntax: .*$/m, "  - Host entry syntax: `everos <cmd>` (for example, `everos status`).")
-      .replace(/^-.+For Codex hook review, .*\n/m, "")
-      .replace("Prefer the built-in browser and\n   use only the side panel in Codex.", "Prefer the built-in browser.");
   }
-  if (host === "qwenwork") {
-    const [title, hint] = {
-      "everos-manage": ["Manage EverOS", "Check my connection and explain the recording scope."],
-      handoff: ["EverOS handoff", "Show my incoming handoffs without claiming a task."],
-      "project-memory": ["EverOS project memory", "Summarize the project decisions and cite the sources."],
-      "import-history": ["Review EverOS history", "Preview supported sessions from the past two days without uploading."],
-    }[name];
-    text = text.replace(/^description: (.*)$/m, (_, description) => [
-      "name_en: " + title, "description: " + JSON.stringify(description),
-      "description_en: " + JSON.stringify(description), "argument-hint: " + hint,
-      "argument-hint-en: " + hint, "user-invocable: true",
-    ].join("\n"));
-  }
-  files.set("SKILL.md", text);
   return files;
 }
 

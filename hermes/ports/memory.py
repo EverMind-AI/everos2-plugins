@@ -1,0 +1,88 @@
+"""Memory service, session controls and consolidation storage contracts."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from typing import Any, Protocol
+
+from .client import EverosError
+
+Record = dict[str, Any]
+Change = Callable[[Record], Record | None]
+
+
+class ControlBlockedError(EverosError):
+    """A persisted privacy decision prevents this request."""
+
+
+class ProjectBoundError(ControlBlockedError):
+    """A project binding already prevents changing to personal mode."""
+
+
+class ResourceMissingError(EverosError):
+    """The service has no matching resource."""
+
+
+class SessionGoneError(EverosError):
+    """The original session was removed and must not be recreated in place."""
+
+
+class SessionConflictError(EverosError):
+    """Retry only after checking the existing session or turn."""
+
+
+class PermissionLostError(EverosError):
+    """The service no longer allows an operation that was in progress."""
+
+
+class SessionStore(Protocol):
+    session_id: str
+    subject: str | None
+    space_id: str | None
+    connection: str
+
+    def has_snapshot(self) -> bool: ...
+
+    def inherit(self, parent: SessionStore) -> None: ...
+    def current_connection(self) -> str: ...
+    def read(self) -> Record: ...
+    def locked(self, *, repair: bool = False) -> AbstractContextManager[Record]: ...
+    def network(self) -> AbstractContextManager[None]: ...
+    def save(self, state: Record) -> None: ...
+
+
+class SessionReader(Protocol):
+    def get_session(self, session_id: str, *, timeout: float) -> Record: ...
+
+
+class SessionCloser(SessionReader, Protocol):
+    def me(self, *, timeout: float) -> Record: ...
+    def add_messages(
+        self, *, session_id: str, messages: list[Record], end_of_session: bool
+    ) -> Record: ...
+
+
+class HistoryClient(SessionReader, Protocol):
+    url: str
+    key: str
+
+    def me(self, *, timeout: float) -> Record: ...
+    def assistant_scope(self, *, timeout: float) -> Record: ...
+    def recording_check(
+        self, *, anchor_hashes: list[str], timeout: float
+    ) -> str | None: ...
+
+
+class ConsolidationClient(Protocol):
+    def list_memories(self, params: Record, *, timeout: float) -> Record: ...
+    def me(self, *, timeout: float) -> Record: ...
+    def get_task(self, task_id: str, *, timeout: float) -> Record: ...
+    def consolidate(self, *, since: str | None, timeout: float) -> Record: ...
+
+
+class ConsolidationStore(Protocol):
+    def read(self) -> Record: ...
+    def mutate(self, change: Change, *, stage: str) -> tuple[bool, Record]: ...
+    def backoff(self) -> bool: ...
+    def retry_delay(self, failures: int) -> int: ...

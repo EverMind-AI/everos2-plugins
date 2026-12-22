@@ -1,13 +1,8 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { parseCommand } from "./command-input.js";
-import {
-  applyCompactionReset,
-  compactionsForTurn,
-  hasPendingSyncIntent,
-  hasTrustedFrontier,
-  isTurnAuthorizedForCapture,
-} from "./compaction.js";
+import { authorizeDiskTurn } from "./capture-policy.js";
+export { prepareCaptureGuard, selectTurnCompactions, observeHostCompaction } from "./capture-policy.js";
 import {
   extractText,
   parseTimestampMs,
@@ -18,7 +13,6 @@ import {
 } from "./generic-turn.js";
 import { hasMemoryCleanupCall } from "./credentials.js";
 import { AGENT_NAME } from "./constants.js";
-import { connectionKey, mutateState, readStateDetail } from "./state.js";
 
 
 function lineDigest(text) {
@@ -515,30 +509,6 @@ export function memoryTranscriptFloor(sessionKey, scan) {
   };
 }
 
-/**
- * Check whether an automatic capture is authorized under current state (upload,
- * connection scope, privacy generation, and pending syncIntent WAL).
- */
-export function prepareCaptureGuard(dataDir, sessionId, config, { turnId = null, scan = null, transcriptPath = null } = {}) {
-  if (scan?.lastUserWasCommand) return { ok: false, reason: "control_command" };
-  const detail = readStateDetail(dataDir, sessionId);
-  if (!detail.ok || !detail.state.upload) return { ok: false, reason: "upload_off_or_unreadable" };
-  const state = detail.state;
-  const connKey = connectionKey(config);
-  if (connKey && state.connKey && state.connKey !== connKey) {
-    return { ok: false, reason: "connection_changed" };
-  }
-  if (scan && hasPendingSyncIntent(state, scan, transcriptPath)) {
-    return { ok: false, reason: "pending_sync_intent" };
-  }
-  const captureGen = state.privacyGen ?? 0;
-  if (turnId && scan) {
-    const allowed = isTurnAuthorizedForCapture(state, { turnId, captureGen, connKey, transcriptPath, scan });
-    if (!allowed) return { ok: false, reason: "turn_not_authorized" };
-  }
-  return { ok: true, state, connKey, privacyGen: captureGen };
-}
-
 function firstUserPromptForTurn(scan, turnId) {
   if (!scan?.events || !turnId) return "";
   for (const ev of scan.events) {
@@ -553,90 +523,12 @@ function firstUserPromptForTurn(scan, turnId) {
   return "";
 }
 
-/**
- * Authorize a disk transcript turn when the host's recall/turnAuth identifier
- * (`authTurnId`, e.g. Cursor `generation_id` or Antigravity `turnSig`) differs
- * from the transcript's disk turn identifier (`diskTurnId`).
- *
- * Precedence:
- * 1. Exact match or standard `prepareCaptureGuard` pass (covers `privacyGen=0`,
- *    explicit `turnAuth[diskTurnId]`, and turns strictly past `privacyFloor`).
- * 2. Hard deny if `diskTurnId` was explicitly denied or falls at/before an
- *    active same-file `privacyFloor`.
- * 3. When no same-file `privacyFloor` exists (e.g. `/personal`, `/confirm`, or
- *    early `/off -> /on` ran before the transcript file existed), `guard.ok`
- *    already proved `authTurnId` is authorized for this `privacyGen`: allow the
- *    disk turn only when its user prompt matches `expectedPrompt`.
- */
-export function isDiskTurnAuthorized(
-  dataDir,
-  sessionId,
-  config,
-  { guard, scan, transcriptPath, diskTurnId, authTurnId, expectedPrompt = "" },
-) {
-  if (!scan || !diskTurnId) return { ok: false, reason: "no_disk_turn" };
-  if (diskTurnId === authTurnId) return { ok: true };
-  const diskGuard = prepareCaptureGuard(dataDir, sessionId, config, {
-    turnId: diskTurnId,
-    scan,
-    transcriptPath,
+// Only the host understands its prompt envelope. Authorization uses the
+// same verified session, turn, privacy and connection facts as live writes.
+export function isDiskTurnAuthorized(dataDir, sessionId, config, options) {
+  return authorizeDiskTurn(dataDir, sessionId, config, {
+    ...options,
+    expected: stripInjectedEverosContext(String(options.expectedPrompt ?? "")).trim(),
+    actual: firstUserPromptForTurn(options.scan, options.diskTurnId),
   });
-  if (diskGuard.ok) return { ok: true };
-  const state = guard.state;
-  if (state?.turnAuth?.[diskTurnId]?.denied === true) {
-    return { ok: false, reason: "disk_turn_denied" };
-  }
-  const floor = state?.privacyFloor;
-  const sameFileFloor = Boolean(
-    floor
-    && floor.privacyGen === guard.privacyGen
-    && transcriptPath
-    && floor.path === transcriptPath
-    && (
-      (floor.fileId && scan.fileId && floor.fileId === scan.fileId)
-      || (Number.isFinite(floor.ino) && Number.isFinite(scan.ino) && floor.ino === scan.ino)
-    )
-  );
-  if (sameFileFloor) {
-    return { ok: false, reason: "disk_turn_before_privacy_floor" };
-  }
-  const expected = stripInjectedEverosContext(String(expectedPrompt ?? "")).trim();
-  const actual = firstUserPromptForTurn(scan, diskTurnId);
-  if (expected && actual && expected === actual) {
-    return { ok: true };
-  }
-  return { ok: false, reason: diskGuard.reason };
-}
-
-/**
- * Select eligible compactions for a captured turn (respecting trusted frontier
- * and post-off summary redaction).
- */
-export function selectTurnCompactions(scan, turnId, state, transcriptPath) {
-  const trusted = hasTrustedFrontier(state, scan, transcriptPath);
-  const onlyMidTurn = !trusted && Boolean(state?.hasEngineTurns || state?.wrote);
-  const eligible = compactionsForTurn(scan, turnId, state, transcriptPath, { onlyMidTurn });
-  return {
-    allowedIds: new Set(eligible.map((c) => c.id)),
-    emptySummary: Boolean(state?.hadOffGap),
-  };
-}
-
-/**
- * Record an observed host compaction event (e.g. OpenCode `session.compacted`,
- * Pi `session_before_compact`, Cursor `preCompact`), clearing the local
- * AgentMemory ledger and bumping `compactionGen` idempotently.
- */
-export function observeHostCompaction(dataDir, sessionId, compaction, { fileId = null, connKey = null, scan = null } = {}) {
-  if (!compaction?.id) return { changed: false };
-  let changed = false;
-  const effectiveScan = scan ?? { compactions: [compaction], fileId };
-  mutateState(dataDir, sessionId, (cur) => {
-    if (connKey && cur.connKey && cur.connKey !== connKey) return null;
-    const res = applyCompactionReset(cur, effectiveScan, [compaction]);
-    if (!res.reset) return null;
-    changed = true;
-    return res.next;
-  });
-  return { changed };
 }

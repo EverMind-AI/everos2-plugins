@@ -19,7 +19,7 @@ export function userText(text) {
 
 // Retain the prompt boundary even when its content cannot be captured.
 // Otherwise a Stop after a control command can replay the preceding turn.
-export function parseTranscript(text, { inspect } = {}) {
+export function parseTranscript(text, { inspect, filterSetup } = {}) {
   const rows = [];
   const calls = new Map();
   let sessionId;
@@ -62,7 +62,7 @@ export function parseTranscript(text, { inspect } = {}) {
       start = rows.length;
       sessionId = row.sessionId;
       calls.clear();
-      skip = !row.id || !content || Boolean(parseCommand(content)) || setupRequest(content);
+      skip = !row.id || !content || Boolean(parseCommand(content)) || setupRequest(content, filterSetup);
       if (skip) rows.push({ role: "ignored", entryIndex });
     }
     if (skip) continue;

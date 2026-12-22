@@ -1,4 +1,4 @@
-import { isSetupMessage, omitMemoryCleanupTurns } from "./credentials.js";
+import { isSetupMessage, omitMemoryCleanupTurns, redactInviteCodes } from "./credentials.js";
 import crypto from "node:crypto";
 import { parseCommand } from "./command-input.js";
 import { MESSAGE_ID_MAX_LEN, TOOL_RESULT_MAX_CHARS } from "./constants.js";
@@ -6,17 +6,7 @@ import { MESSAGE_ID_MAX_LEN, TOOL_RESULT_MAX_CHARS } from "./constants.js";
 const INJECTED_EVEROS_CONTEXT = /<everos_context\b[^>]*>[\s\S]*?<\/everos_context>/gi;
 const INJECTED_EVEROS_BLOCK =
   /(?:<everos_(?:memory|team_rules|live_work|project_overview)\b[^>]*>[\s\S]*?<\/everos_(?:memory|team_rules|live_work|project_overview)>|\[EverOS command result — tell the user verbatim[^\]]*\][\s\S]*?(?=\n\n|$))/gi;
-const INVITE_CODE_RE = /evr-inv-[a-z2-7]+/gi;
-const API_KEY_RE = /\bevk_[A-Za-z0-9_-]{8,}\b/g;
-const BARE_HEX_CODE_RE = /("code"\s*:\s*")([0-9a-f]{32})(")/gi;
-
-export function redactInviteCodes(text) {
-  if (typeof text !== "string") return text;
-  return text
-    .replace(INVITE_CODE_RE, "[redacted-invite-code]")
-    .replace(API_KEY_RE, "[redacted-api-key]")
-    .replace(BARE_HEX_CODE_RE, "$1[redacted-invite-code]$3");
-}
+export { redactInviteCodes };
 
 /** Strip plugin-injected EverOS context blocks from captured user messages. */
 export function stripInjectedEverosContext(text) {

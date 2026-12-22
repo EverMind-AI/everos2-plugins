@@ -1,0 +1,12 @@
+{
+  "en": "Check the EverOS command hooks in WorkBuddy settings and restart WorkBuddy.",
+  "zh": "请在 WorkBuddy 设置中检查 EverOS 钩子并重启 WorkBuddy。",
+  "commands": {
+    "SessionStart": "session-start.js",
+    "UserPromptSubmit": "recall.js",
+    "PreToolUse": "tool-guard.js",
+    "Stop": "capture.js",
+    "SessionEnd": "flush.js",
+    "PreCompact": "flush.js"
+  }
+}

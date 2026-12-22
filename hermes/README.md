@@ -4,58 +4,47 @@ Zero-dependency Python `MemoryProvider` plugin that connects [Hermes Agent](http
 
 ## Features
 
-- **Connect in chat.** Ask Hermes to connect to EverOS, or give it one invitation.
-  The assistant checks the saved connection automatically. If needed, open
-  the private link and review the invitation and memory options yourself.
-  See the [agent guide](../CONNECT.md). If approval is required, wait for
-  the original request. A personal code from Agent tools can restore a lost
-  connection without signing in as a new person.
-- **Automatic recall (`prefetch`)**: Searches EverOS 2.0 before every non-trivial turn and injects `<everos_memory>` (with fence neutralization and invite-code leak protection).
-- **Automatic capture (`sync_turn`) & sealing (`on_pre_compress`, `on_session_end`, `shutdown`)**: Opens the session with git remote + workspace path anchors, uploads completed turns including OpenAI-format tool calls/results (redacting any `evr-inv-...` codes), and seals the session on compaction/exit.
-- **Search settings**. Both prefetch and `everos_memory_search` use `tier` (light, medium, heavy, default medium) and `track` (chat, work, default work) from [plugin preferences](../README.md). Manual calls can override either setting without changing project scope.
-- **Explicit tools**: full consolidated `everos_*` native toolset (`everos_join`, `everos_status`, `everos_project_init`, `everos_connector`, `everos_memory_search`, `everos_memory_audit`, `everos_memory_correct`, `everos_memory_purge`, `everos_memory_rule`, `everos_read`, `everos_project_context`, `everos_board`, `everos_current`, `everos_decide`, `everos_push`, `everos_wiki_create`, `everos_task`, `everos_task_handoff`, `everos_task_deliver`).
+- **Connect in chat.** Ask Hermes to connect to EverOS or give it an
+  invitation privately. Hermes checks existing access first. Use the
+  [agent guide](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md)
+  to continue with the original request, including after a pending approval.
+  Once a request is pending, Hermes stops waiting. It checks the original
+  request when a session starts or resumes, you ask for progress, or you
+  try to use that project. You can keep working without signing in again
+  or resubmitting. A pending request grants no project access.
+- **Automatic recall** uses `prefetch` to bring relevant EverOS memory into
+  eligible turns. Controls and the verified conversation scope apply.
+- **Automatic capture** uses `sync_turn` for eligible completed turns and
+  their tool calls. The original project and identity stay fixed. Changing
+  profiles does not move earlier conversations. Memory outside projects
+  follows the active credential's setting. Joining never imports history.
+- **Search settings**. Both prefetch and `everos_memory_search` use `tier` (light, medium, heavy, default medium) and `track` (chat, work, default work) from [plugin preferences](https://github.com/EverMind-AI/everos2-plugins/blob/main/README.md). Manual calls can override either setting without changing project scope.
+- **Explicit tools** include `everos_join`, `everos_status`, `everos_recording_settings`, `everos_session_project`, `everos_project_init`, `everos_connector`, `everos_memory_search`, `everos_memory_audit`, `everos_memory_correct`, `everos_memory_purge`, `everos_memory_rule`, `everos_read`, `everos_project_context`, `everos_board`, `everos_current`, `everos_decide`, `everos_push`, `everos_wiki_create`, `everos_task`, `everos_task_handoff` and `everos_task_deliver`.
 - **Registered skills**: `everos-manage`, `project-memory`, `handoff`, and `import-history`.
 
 ## Install
 
-Ask **“Connect me to EverOS2.0”** or share one invitation privately. An
-enabled provider can check `everos_status` before installing anything.
-If Hermes already has another memory provider, ask before replacing it.
-For a disabled EverOS provider, review the setting instead of reinstalling.
-Use one of these commands only after choosing the source and allowing
-the installation.
+See [Install or update Hermes](INSTALL.md) for provider selection,
+upgrades and loading checks. Verify identity, capture and recall
+separately. Preserve settings and the original request on a reload.
+`everos_status` reports `observed_in_session` only after a confirmed automatic
+write or memory returned to Hermes, separately for each operation. A fresh
+provider starts with `not_verified`. A paused conversation reports `paused`.
 
-```bash
-# From the public GitHub plugins repository:
-hermes plugins install EverMind-AI/everos2-plugins/hermes --enable
-# Or from a local checkout of EverMind-AI/everos2-plugins:
-hermes plugins install "file:///path/to/everos2-plugins#hermes" --enable
-```
+## Working across projects
 
-Or copy this directory into `$HERMES_HOME/plugins/everos/`, then enable it in `$HERMES_HOME/config.yaml`:
-
-```yaml
-memory:
-  provider: everos
-```
-
-Start a new Hermes session if the tools have not loaded yet. Reuse the
-original invitation or continue with a working connection. If the service
-changes, review both destinations on your own screen. A new connection
-starts in Hermes only. After verifying it, you can make it the shared default.
-
-If an older service opens a page only reachable on the remote assistant's
-computer, open **Join** on that service in your own browser and use the
-invitation there. After any required approval, get a personal connection
-code from **Agent tools** on the same account. Enter only that code when
-`python3 client.py --stdin` prompts you. Reusing the invitation would
-open the same unreachable page. To preserve another connection, use
-`/everos:profile add here` with the personal code after checking both targets.
+Ask Hermes to read another project by name. It checks access and keeps
+the current conversation in its original project. For a fresh, unsaved
+conversation with no project, ask to record future turns in a specific
+project. Hermes checks write access and recording settings first. This
+leaves the directory and past messages untouched. To move work from an
+already assigned conversation, start a new one in the other project.
+Review historical conversations separately before importing any.
 
 ## Session controls
 
-Use these native slash commands in the Hermes input menu. They are user commands,
-not model-callable memory tools. Each command requires the host's current session ID.
+Use these optional commands in the Hermes input menu. Only the user can run
+them. Each command requires the current Hermes session ID.
 
 | Command | Behavior |
 | --- | --- |
@@ -63,15 +52,19 @@ not model-callable memory tools. Each command requires the host's current sessio
 | `/everos:on` | Resumes from the next user message. Messages from the off period are skipped. |
 | `/everos:personal` | Locks an unbound or already-personal session to personal memory, without enabling upload or backfilling. Refuses a session already bound to a project. Project/team tools are disabled. |
 | `/everos:profile list` | Review saved identities without showing keys. Use `here NAME` only for Hermes, `default NAME` for the default, `add here` followed by a personal connection code or invitation from the requested service for separate access (`add here connect` uses the configured sign-in website), `remove NAME` to review removal or `cancel` to cancel the request. Only the user may choose. |
-| `/everos:status` | Shows whether connection credentials are configured, upload state and the locally confirmed destination without a network request. |
-| `/everos:sync [project name or id]` | Enables upload and syncs eligible history for the current connection. This can include messages from when memory was off. Use `--personal` for personal memory. Existing session bindings cannot move. |
+| `/everos:status` | Checks identity, original applications and recording settings. A paused session can report its pause locally. |
+| `/everos:sync <project name or id>` | Shows three choices. Assign an eligible conversation from now on, review history for import, or cancel. Showing these choices sends no messages and changes no settings. |
+| `/everos:sync` or `/everos:sync --personal` | Explicitly enables upload and syncs eligible local history for the current identity. This can include messages from when memory was off. Use `--personal` for personal memory. Existing session bindings cannot move. |
 
 Controls persist across provider instances and restarts in `hermes-session-state/`
 beside the EverOS client config. Missing or unreadable state is handled conservatively:
 a missing session ID is rejected; damaged state blocks activity until an explicit
 `off` or `on` resets it. No other session's setting changes.
 
-After switching identities, sync stops at the switch. If the time of a message is unknown it cannot be included across that boundary.
+Switching service or identity pauses the old conversation. Switch back to
+resume it, or start a new conversation. Messages from the gap stay local.
+Rotating a key for the same verified identity and target preserves the
+conversation. A message with unknown time cannot cross a switch.
 
 Sync reads Hermes' own `SessionDB` history. It excludes control-command turns,
 compaction summaries, injected recall, and credential-bearing messages. Native

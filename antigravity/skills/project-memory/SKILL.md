@@ -19,10 +19,14 @@ personal history, use `memory_search(query=..., track="chat")` without `project_
 If the default work track misses a personal fact, check chat once unless the user
 specified a track. Keep the session mode and the requested scope unchanged.
 
-Use the session's actual project ID as `project_id` on every team tool that
-accepts it, including reads. A manual binding takes precedence over the
-working directory. If the intended team is unclear, verify it before sharing.
-In the examples below, `id` is that project ID.
+Use the verified session project by default. For an explicit question about
+a different project, or in an ordinary chat with no assigned project, look
+up the name using `everos_connector(action="list")` alone. Use the matching
+`id` as `project_id` for the requested read. Omit `session` and
+`caller_session_id` for another project. Ask only to resolve ambiguity.
+Reading requires permission, never a checkout or a change of assignment.
+If the lookup is unavailable, report that access is unverified. Keep writes,
+automatic recording and recall scoped to the original conversation.
 
 ## Choose the relevant source
 

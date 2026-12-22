@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { loadConfig } from "./config.js";
 import { SYNC_DEADLINE_MS } from "./constants.js";
-import { deadline, EverosError } from "./everos.js";
+import { deadline, originalSessionPage } from "./memory-api.js";
 import { parseTimestampMs, stableMessageId } from "./generic-turn.js";
 import { connectionKey, readStateDetail, sessionIdFor } from "./state.js";
 
@@ -92,16 +92,10 @@ export async function readLegacyAliases(config, sessionId, entries) {
   let from = 1;
   while (from <= 100_000) {
     guard();
-    const response = await (config.fetchImpl ?? fetch)(`${config.url}/api/v3/sessions/${encodeURIComponent(id)}/messages?from=${from}&limit=1000`, {
-      headers: { authorization: `Bearer ${config.key}` }, signal,
-    });
-    guard();
-    if (from === 1 && (response.status === 404 || response.status === 410)) return new Map();
-    const body = await response.json();
-    guard();
-    if (!response.ok) throw new EverosError(response.status, body?.error?.code, body?.error?.message ?? "Cannot read original session messages");
-    const page = body?.data?.turns;
-    if (body?.data?.session_id !== id || !Array.isArray(page) || page.length > 1000) {
+    const original = await originalSessionPage(config, id, from, signal, guard);
+    if (!original) return new Map();
+    const page = original.turns;
+    if (original.sessionId !== id || !Array.isArray(page) || page.length > 1000) {
       throw new Error("Pi sync received an invalid original-message page");
     }
     let previous = from - 1;

@@ -1,20 +1,4 @@
-import { execFileSync } from "node:child_process";
-
-/** Run a git subcommand, returning trimmed stdout or null. Never throws. */
-function defaultGitRunner(args, cwd) {
-  try {
-    const out = execFileSync("git", ["-C", cwd, ...args], {
-      encoding: "utf8",
-      // These run before the recall deadline starts, inside the hook's own timeout.
-      timeout: 1000,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const trimmed = out.trim();
-    return trimmed === "" ? null : trimmed;
-  } catch {
-    return null;
-  }
-}
+import { checkoutEvidence } from "./git.js";
 
 /**
  * A git remote as the engine's `git_remote` anchors are written:
@@ -62,7 +46,14 @@ export function normalizeRemote(raw) {
  * the checkout's own path. The engine puts the session in the one project of
  * the caller's that holds a matching anchor.
  */
-export function resolveAnchors(cwd, gitRunner = defaultGitRunner) {
+export function recordingAnchors(evidence) {
+  if (!evidence?.directory) return null;
+  const remote = normalizeRemote(evidence.remote);
+  return [...(remote ? [{ kind: "git_remote", value: remote }] : []), { kind: "path", value: evidence.directory }];
+}
+
+export function resolveAnchors(cwd, gitRunner) {
+  if (!gitRunner) return (recordingAnchors(checkoutEvidence(cwd)) ?? []).map(a => a.kind + "=" + a.value);
   const anchors = [];
   const remote = normalizeRemote(gitRunner(["config", "--get", "remote.origin.url"], cwd));
   if (remote) anchors.push(`git_remote=${remote}`);

@@ -5,10 +5,9 @@ description: Use when the user asks about project architecture, conventions, pas
 
 # Project memory
 
-This project has a shared EverOS memory built from its documents, group chats,
-and earlier sessions. It is already recalled in snippets before your prompts;
-this skill is for when you want to read it on purpose rather than rely on those
-snippets.
+In a personal-only session, do not use project tools. In an ordinary chat
+you can look up shared project knowledge when the person has read access.
+Only describe automatic recall if the host has actually supplied evidence.
 
 Use team memory for questions that depend on the project's history, shared
 rules or sources. Skip it for standalone tasks. For private preferences or
@@ -16,10 +15,14 @@ personal history, use `everos_memory_search(query=..., track="chat")` without `p
 If the default work track misses a personal fact, check chat once unless the user
 specified a track. Keep the session mode and the requested scope unchanged.
 
-Use the session's actual project ID as `project_id` on every team tool that
-accepts it, including reads. A manual binding takes precedence over the
-working directory. If the intended team is unclear, verify it before sharing.
-In the examples below, `id` is that project ID.
+Use the verified session project by default. For an explicit question about
+a different project, or in an ordinary chat with no assigned project, look
+up the name using `everos_connector(action="list")` alone. Use the matching
+`id` as `project_id` for the requested read. Omit `session` and
+`caller_session_id` for another project. Ask only to resolve ambiguity.
+Reading requires permission, never a checkout or a change of assignment.
+If the lookup is unavailable, report that access is unverified. Keep writes,
+automatic recording and recall scoped to the original conversation.
 
 ## Choose the relevant source
 

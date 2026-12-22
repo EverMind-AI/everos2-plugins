@@ -1,3 +1,4 @@
+import { captureEnabled } from "./hooks/scripts/lib/session-policy.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,8 +6,8 @@ import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
 import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
 import { literalInput } from "./hooks/scripts/lib/command-input.js";
-import { privateInput } from "./hooks/scripts/lib/private-input.js";
-import { createClient, deadline } from "./hooks/scripts/lib/everos.js";
+import { invitationForAssistant, privateInput } from "./hooks/scripts/lib/private-input.js";
+import { createClient, deadline } from "./hooks/scripts/lib/memory-api.js";
 import {
   compactionMessage,
   firstCleanupStartIndex,
@@ -318,6 +319,7 @@ export function apply(ctx) {
       // Legacy plain-text forms use the same human registry and never need a model reply.
       const command = parseCommand(prompt);
       const privateMessage = privateInput(prompt);
+      if (privateMessage && invitationForAssistant(prompt)) return decision;
       if ((privateMessage || ["profile", "confirm", "web"].includes(command?.name)) &&
           (!ctx.commands?.execute || userMsgs.length !== 1 || userMsgs[0].source?.kind !== "human")) {
         return { kind: "reject" };
@@ -407,7 +409,7 @@ export function apply(ctx) {
       });
       if (cmp) {
         observeHostCompaction(config.dataDir, sessionId, cmp, { fileId: `mem:dsh:${sessionId}`, connKey });
-        if (isConnected(config) && detail.ok && detail.state.upload) {
+        if (isConnected(config) && captureEnabled(detail)) {
           const cwd = sessionCwds.get(sessionId) ?? process.cwd();
           const client = createClient(config);
           const hasSeq = Number.isInteger(event.seq);
@@ -434,7 +436,7 @@ export function apply(ctx) {
     if (event.type === "user/message") {
       const config = loadConfig();
       const detail = readStateDetail(config.dataDir, sessionId);
-      if (!detail.ok || !detail.state.upload) return;
+      if (!captureEnabled(detail)) return;
       // Skip DSH synthetic user-role messages (e.g., <system-reminder>, <available_skills>)
       const srcKind = typeof data.source === "string" ? data.source : data.source?.kind;
       if (srcKind && srcKind !== "human" && srcKind !== "user") return;
@@ -468,7 +470,7 @@ export function apply(ctx) {
     if (event.type === "assistant/message") {
       const config = loadConfig();
       const detail = readStateDetail(config.dataDir, sessionId);
-      if (!detail.ok || !detail.state.upload) return;
+      if (!captureEnabled(detail)) return;
       const msg = data.message ?? event.message ?? data;
       pushSessionEventMessage(sessionId, {
         role: "assistant",
@@ -483,7 +485,7 @@ export function apply(ctx) {
     if (event.type === "tool/result") {
       const config = loadConfig();
       const detail = readStateDetail(config.dataDir, sessionId);
-      if (!detail.ok || !detail.state.upload) return;
+      if (!captureEnabled(detail)) return;
       const msg = data.message ?? event.message ?? data;
       pushSessionEventMessage(sessionId, {
         role: "tool",
@@ -553,7 +555,7 @@ export function apply(ctx) {
       if (!ending) return; // session/flush is a persistence checkpoint; only seal on disposal
       const config = loadConfig();
       const detail = readStateDetail(config.dataDir, sessionId);
-      if (isConnected(config) && detail.ok && detail.state.upload) {
+      if (isConnected(config) && captureEnabled(detail)) {
         const client = createClient(config);
         await seal(client, { hostSessionId: sessionId, dataDir: config.dataDir, memory: config.memory, signal: deadline(FLUSH_DISPATCH_MS), debug }).catch(() => {});
         if (config.memory !== "agent_memory") {

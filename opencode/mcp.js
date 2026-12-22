@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { inspectAutomation } from "./hooks/scripts/lib/automation.js";
 /**
  * The engine's MCP tools over stdio, for hosts that start MCP servers as
  * commands: every JSON-RPC line on stdin is POSTed to `<url>/mcp` with the key,
@@ -15,7 +16,7 @@
  * restart. What goes wrong on the way is the answer to that request, as a
  * JSON-RPC error the host shows; a notification just gets nothing back.
  *
- * Each request also names the project directory it was started for, as the
+ * A call with no explicit project names the directory it was started for, as the
  * anchors a session from there carries (`X-EverOS-Anchors`: the normalised
  * origin remote and the checkout's top level, each percent-encoded,
  * comma-separated): a collab tool called without a project takes that
@@ -24,22 +25,31 @@
  *
  * stdout carries answers only; diagnostics go to stderr.
  */
+import { publicJoinResult } from "./hooks/scripts/lib/onboarding-api.js";
 import { PERSONAL_SEARCH_GUIDANCE, SEARCH_SCHEMA, searchInput } from "./hooks/scripts/lib/search.js";
 import fs from "node:fs";
-import { useChinese } from "./hooks/scripts/lib/connection-summary.js";
+import { mcpContext } from "./hooks/scripts/lib/mcp-context.js";
+import { mcpClient } from "./hooks/scripts/lib/mcp-client.js";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { authorizeTool } from "./hooks/scripts/lib/tool-access.js";
+import { projectToolInput } from "./hooks/scripts/lib/project-tools.js";
 import { resolveAnchors } from "./hooks/scripts/lib/anchors.js";
 import { loadConfig } from "./hooks/scripts/lib/config.js";
+import { forwardMcp, mcpFailure } from "./hooks/scripts/lib/mcp-transport.js";
 import { AGENT_NAME } from "./hooks/scripts/lib/constants.js";
 import { switchPrompts } from "./hooks/scripts/lib/switch-prompt.js";
-import { resumePairing } from "./hooks/scripts/lib/pairing.js";
-import { onboarding, joinInstructions } from "./hooks/scripts/lib/connection.js";
+import { JOIN_TOOL, SCOPE_TOOL, SESSION_PROJECT_TOOL } from "./hooks/scripts/lib/onboarding-tools.js";
+import { chooseRecording, assignCurrentConversation, afterProjectRead } from "./hooks/scripts/lib/onboarding-outcome.js";
+import { prepareProjectUse, useAnchors } from "./hooks/scripts/lib/invoke.js";
+import { resumePairing } from "./hooks/scripts/lib/pairing-worker.js";
+import { onboarding, joinInstructions } from "./hooks/scripts/lib/connect.js";
 import { isWorkspaceTool, PROJECT_TOOLS, runWorkspaceTool, STATUS_TOOL } from "./hooks/scripts/lib/workspace.js";
 import { includesCredential } from "./hooks/scripts/lib/credentials.js";
 import { toolRefreshFile } from "./hooks/scripts/lib/state.js";
-import { existingAbsDir, isInsideDir, redeemInvite } from "./hooks/scripts/lib/join.js";
+import { existingAbsDir, isInsideDir } from "./hooks/scripts/lib/local-identity.js";
+import { handleInvitation } from "./hooks/scripts/lib/handle-invitation.js";
 
 const CALL_TIMEOUT_MS = 300_000;
 const HANDSHAKE_TIMEOUT_MS = 3_000;
@@ -54,26 +64,18 @@ const HIDDEN_WHY =
   "through its hooks. session_open and session_append are for hosts without those hooks; " +
   "here they would save it a second time. Nothing was saved.";
 resumePairing();
-const JOIN_TOOL = {
-  name: "everos_join",
-  description:
-    "To connect to EverOS, first check everos_status. Use the original invitation or personal connection code, or use connect when sign-in is offered. For a project invitation with an existing verified account, wait for the person to decide inside the assistant. Never answer for them or open a page for this choice. For browser requests, open the private review page once in the user's local browser unless already open. In Codex use its built-in browser. Show matching characters privately. If navigation is unavailable, let the user click the private link. Never put a pairing link into a command. Never select personal memory or submit on their behalf. To change, remove or review saved connections, use code connections. The person chooses privately. " +
-    "The plugin saves credentials locally after verification. The secret key is never returned. Reply briefly in the user's language. Include any required setup step first. If the result offers a history preview, relay the offer once including what the assistant model would see. Wait for consent before following the import-history skill for agent-preview. Never start an import on join.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      code: { type: "string", description: "Original invitation link, message, 26-character code, evr-inv-…, connect to sign in or connections to review saved choices." },
-      name: { type: "string", description: "Optional display name (defaults to git config user.name in cwd or global git config)." },
-      email: { type: "string", description: "Optional email address (defaults to git config user.email in cwd or global git config)." },
-      cwd: {
-        type: "string",
-        description:
-          "Optional absolute path of the current workspace/repository directory (used locally to read repo-local git user.name and user.email when the MCP server runs outside the repo).",
-      },
-    },
-    required: ["code"],
-  },
-};
+
+const { callerSession, callerTurn } = mcpContext;
+
+function accessFor(params, config) {
+  const { name, arguments: args = {}, _meta: meta } = params;
+  return authorizeTool(name, args, callerSession(meta), config, callerTurn(meta));
+}
+
+function rejectTool(id, text) {
+  const result = { isError: true, content: [{ type: "text", text }] };
+  process.stdout.write(JSON.stringify({ jsonrpc:"2.0", id, result }) + "\n");
+}
 
 const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -83,25 +85,18 @@ function usableWorkspaceDir(candidate) {
   return isInsideDir(PLUGIN_ROOT, valid) ? null : valid;
 }
 
-function codexMetaWorkspace(meta) {
-  const ws = meta?.["x-codex-turn-metadata"]?.workspaces;
-  if (!ws || typeof ws !== "object" || Array.isArray(ws)) return null;
-  const dirs = Object.keys(ws).map(usableWorkspaceDir).filter(Boolean);
-  return dirs.length === 1 ? dirs[0] : null;
-}
-
 function resolveJoinCwd(args, meta) {
   return (
     usableWorkspaceDir(args?.cwd) ??
-    codexMetaWorkspace(meta) ??
-    usableWorkspaceDir(process.env.CLAUDE_PROJECT_DIR) ??
+    mcpContext.workspace(meta, usableWorkspaceDir) ??
+    usableWorkspaceDir(mcpContext.directory()) ??
     usableWorkspaceDir(process.cwd()) ??
     null
   );
 }
 
 function projectAnchors() {
-  const dir = path.resolve(process.env.CLAUDE_PROJECT_DIR || process.cwd());
+  const dir = path.resolve(mcpContext.directory() || process.cwd());
   const inside = path.relative(PLUGIN_ROOT, dir);
   if (inside === "" || (!inside.startsWith("..") && !path.isAbsolute(inside))) return "";
   return resolveAnchors(dir).map(encodeURIComponent).join(",");
@@ -128,7 +123,9 @@ function idOf(line) {
   }
 }
 
-function configSignature(cfg = loadConfig()) {
+const readConfig = () => loadConfig(process.env, { readOnly: true });
+
+function configSignature(cfg = readConfig()) {
   return `${cfg.url ?? ""}\0${cfg.key ?? ""}`;
 }
 
@@ -177,15 +174,11 @@ function stopWatchingConnect() {
 }
 
 function isRecoverableError(reason) {
-  if (!reason) return false;
-  if (/pending_approval|waiting for an admin to approve/i.test(reason)) return true;
-  if (/\bHTTP (?:401|403)\b/i.test(reason)) return false;
-  return true;
+  return mcpFailure(reason) === "unavailable";
 }
 
 /**
- * When degraded by a recoverable engine failure (pending approval on an older
- * engine, engine temporarily down, or 5xx), probe tools/list with bounded
+ * When the engine is temporarily down, probe tools/list with bounded
  * backoff so hosts with list_changed support refresh automatically once ready.
  */
 function scheduleRecoveryProbe(baseline, delayMs = RECOVERY_INITIAL_MS) {
@@ -199,7 +192,7 @@ function scheduleRecoveryProbe(baseline, delayMs = RECOVERY_INITIAL_MS) {
       stopRecoveryProbe();
       return;
     }
-    const cfg = loadConfig();
+    const cfg = readConfig();
     if (!cfg.url || !cfg.key || configSignature(cfg) !== baseline) {
       stopRecoveryProbe();
       return;
@@ -209,7 +202,7 @@ function scheduleRecoveryProbe(baseline, delayMs = RECOVERY_INITIAL_MS) {
     forward(RECOVERY_PROBE_BODY, HANDSHAKE_TIMEOUT_MS, abort.signal)
       .then((answer) => {
         if (recoveryAbort === abort) recoveryAbort = null;
-        if (stdinClosed || !degradedByFailure || configSignature(loadConfig()) !== baseline) return;
+        if (stdinClosed || !degradedByFailure || configSignature() !== baseline) return;
         if (Array.isArray(answer?.result?.tools)) {
           degradedByFailure = false;
           stopWatchingConnect();
@@ -222,7 +215,7 @@ function scheduleRecoveryProbe(baseline, delayMs = RECOVERY_INITIAL_MS) {
       })
       .catch((error) => {
         if (recoveryAbort === abort) recoveryAbort = null;
-        if (stdinClosed || !degradedByFailure || configSignature(loadConfig()) !== baseline) return;
+        if (stdinClosed || !degradedByFailure || configSignature() !== baseline) return;
         if (!isRecoverableError(error?.message)) {
           stopRecoveryProbe();
           process.stderr.write(`[everos mcp] stopped recovery probe: ${error?.message ?? error}\n`);
@@ -248,7 +241,7 @@ function watchForConnect(baseline = configSignature(), reason = null) {
     stopWatchingConnect();
     watchBaseline = baseline;
     connectWatcher = setInterval(() => {
-      const cfg = loadConfig();
+      const cfg = readConfig();
       if (cfg.url && cfg.key && configSignature(cfg) !== watchBaseline) {
         degradedByFailure = false;
         stopWatchingConnect();
@@ -263,14 +256,13 @@ function watchForConnect(baseline = configSignature(), reason = null) {
 }
 
 function joinToolFor(reason = null) {
-  if (!reason) return { ...JOIN_TOOL, description: `${JOIN_TOOL.description} ${joinInstructions(loadConfig())}` };
-  const pendingApproval = /pending_approval|waiting for an admin to approve/i.test(reason);
-  const authRejected = /\bHTTP 401\b/i.test(reason);
-  const hint = pendingApproval
+  if (!reason) return { ...JOIN_TOOL, description: `${JOIN_TOOL.description} ${joinInstructions(readConfig())}` };
+  const cause = mcpFailure(reason);
+  const hint = cause === "pending"
     ? "Your request is waiting for administrator approval. Continue here after approval without resubmitting the invitation."
-    : authRejected
+    : cause === "rejected"
       ? "The saved key was rejected. Ask for a fresh personal connection code from Agent tools for the same identity, or sign in again. Keep invitations for after recovery."
-      : /\bHTTP 403\b/i.test(reason)
+      : cause === "restricted"
         ? "Access is restricted. Check the current identity and permission. Keep the saved connection."
         : "Check the service address and network. Keep the saved connection. Retry after the service is available.";
   return {
@@ -305,118 +297,38 @@ function answerLocally(message, reason = null, baseline = configSignature()) {
 
 // Generic MCP client names do not distinguish desktop from the terminal.
 let clientInfo;
-async function hookReview(config, meta) {
-  if (AGENT_NAME !== "codex") return {};
-  try {
-    const { codexSurface, readHookStatus, hookGuidance } = await import("./hook-status.js");
-    const surface = codexSurface(clientInfo, process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE);
-    const hooks = await readHookStatus(codexMetaWorkspace(meta));
-    return { hooks, hookSurface: surface, hookGuide: hookGuidance(hooks, surface, useChinese(config)) };
-  } catch {
-    // A missing component during an update must not turn a completed join into a failure.
-    return { hooks: "not_verified", hookSurface: "unknown" };
-  }
+async function hookReview(config, meta, observed) {
+  const trust = await mcpClient.inspectHooks?.(config, clientInfo, mcpContext.workspace(meta, usableWorkspaceDir));
+  return inspectAutomation(config, trust, observed);
 }
 
 const prompts = switchPrompts(request => process.stdout.write(JSON.stringify(request) + "\n"));
 
-async function handleJoinTool(args, meta, id) {
-  const config = loadConfig();
-  // The model has no choice or force argument. Only the host can approve.
-  const result = await redeemInvite({
-    switchPrompt: prompt => prompts.ask(id, prompt),
-    rawCode: args?.code ?? "",
-    review: true,
-    name: args?.name ?? null,
-    email: args?.email ?? null,
-    force: false,
-    config,
-    cwd: resolveJoinCwd(args, meta),
-  });
-  if (AGENT_NAME === "codex" && result.ok && result.data?.status === "joined") {
-    const { hookGuide } = await hookReview(config, meta);
-    if (hookGuide) result.message += "\n" + hookGuide;
-  }
-  if (AGENT_NAME === "claude-code" && result.reviewUrl) {
-    const { openReview } = await import("./hooks/scripts/lib/web-login.js");
-    if (await openReview(result)) {
-      result.message = "Browser open requested. Do not open another tab. " + result.message;
-    }
-  }
-  return result;
+let history;
+async function historyTool() {
+  // A missing optional history bundle must never disable ordinary connection.
+  history ??= import("./skills/import-history/scripts/history.mjs")
+    .then(({createProjectHistory}) => createProjectHistory({host: AGENT_NAME,
+      ask: (id, prompt) => prompts.ask(id, prompt)})).catch(() => null);
+  return history;
 }
 
-async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null, config = loadConfig()) {
-  const { url, key, clientConfig } = config;
+async function handleJoinTool(args, meta, id) {
+  return handleInvitation(args, {
+    switchPrompt: prompt => prompts.ask(id, prompt),
+    cwd: resolveJoinCwd(args, meta),
+    sessionId: callerSession(meta),
+    hookGuide: async config => (await hookReview(config, meta)).hookGuide,
+  });
+}
+
+async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null, config = loadConfig(), personal = false) {
+  const { url, key } = config;
+  const target = messageOf(line)?.params?.arguments?.project_id;
   if (!url || !key) {
     throw new Error(onboarding(config));
   }
-  let controller = null;
-  let timer = null;
-  let onExternalAbort = null;
-  let signal;
-  if (externalSignal) {
-    controller = new AbortController();
-    if (externalSignal.aborted) {
-      controller.abort();
-    } else {
-      onExternalAbort = () => controller.abort();
-      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-    }
-    timer = setTimeout(() => controller.abort(), timeoutMs);
-    timer.unref();
-    signal = controller.signal;
-  } else {
-    signal = AbortSignal.timeout(timeoutMs);
-  }
-  let res;
-  let text;
-  try {
-    res = await fetch(`${url}/mcp`, {
-      redirect: "error",
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${key}`,
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        ...(ANCHORS ? { "x-everos-anchors": ANCHORS } : {}),
-      },
-      body: line,
-      signal,
-    });
-    text = await res.text();
-  } catch (error) {
-    throw new Error(`cannot reach ${url}: ${error?.cause?.code ?? error?.cause?.message ?? error?.message ?? error}`);
-  } finally {
-    if (timer !== null) clearTimeout(timer);
-    if (onExternalAbort) externalSignal.removeEventListener("abort", onExternalAbort);
-  }
-  if (!config.isCurrent()) throw new Error("EverOS connection changed. Discarding the previous response.");
-  if (res.status === 202) return null;
-  if (text.trim() === "") {
-    if (res.ok) return null;
-    throw new Error(`HTTP ${res.status}: empty response`);
-  }
-  let body;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    throw new Error(`HTTP ${res.status}: not JSON`);
-  }
-  // A JSON-RPC answer on 2xx/400 (the engine answers a malformed message with
-  // 400 and a JSON-RPC error); auth/server failures (401, 403, 5xx) or non-RPC
-  // bodies are surfaced as transport/auth errors so handshake fallback triggers.
-  if (
-    res.status !== 401 &&
-    res.status !== 403 &&
-    res.status < 500 &&
-    (body?.jsonrpc || Array.isArray(body))
-  ) {
-    return body;
-  }
-  const said = body?.error?.code === "pending_approval" ? "pending_approval" : body?.error?.message ?? body?.error;
-  const safe = typeof said === "string" && !includesCredential(said) && !said.includes(key);
-  throw new Error(`HTTP ${res.status}: ${safe ? said.slice(0, 200) : "service request failed"}`);
+  return forwardMcp(config, line, useAnchors(target, personal) ? ANCHORS : null, timeoutMs, externalSignal);
 }
 
 // Each line is forwarded as it arrives; answers may come back out of order,
@@ -433,6 +345,7 @@ input.on("close", () => {
 input.on("line", async (line) => {
   if (!line.trim()) return;
   const message = messageOf(line);
+  if (!message || (message.method === "tools/call" && message.id == null)) return;
   if (prompts.receive(message)) return;
   if (message?.method === "initialize" && !initialized) clientInfo = message.params?.clientInfo;
   if (message?.method === "notifications/initialized") {
@@ -453,6 +366,11 @@ input.on("line", async (line) => {
     process.stdout.write(`${JSON.stringify(answer)}\n`);
     return;
   }
+  let access;
+  if (message.method === "tools/call" && message.params) {
+    access = accessFor(message.params, readConfig());
+    if (access.deny) return rejectTool(message.id, access.deny);
+  }
   if (message?.method === "tools/call" && message.params?.name === JOIN_TOOL.name && "id" in message) {
     handleJoinTool(message.params?.arguments ?? {}, message.params?._meta ?? null, message.id)
       .then((result) => {
@@ -461,10 +379,17 @@ input.on("line", async (line) => {
           id: message.id,
           result: { content: [{ type: "text", text: result.message }], isError: !result.ok },
         };
+        if (result.data) {
+          const publicData = publicJoinResult(result.data);
+          if (publicData) {
+            if (mcpClient.presentStatus) mcpClient.presentStatus(answer.result, publicData);
+            else answer.result.structuredContent = publicData;
+          }
+        }
         process.stdout.write(`${JSON.stringify(answer)}\n`);
-        if (result.pending) {
+        if (result.pending && !["pending_approval", "web_only"].includes(result.data?.status)) {
           watchForConnect();
-        } else if (result.ok) {
+        } else if (result.ok && result.data?.status === "joined") {
           degradedByFailure = false;
           stopWatchingConnect();
           process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);
@@ -474,7 +399,7 @@ input.on("line", async (line) => {
         const answer = {
           jsonrpc: "2.0",
           id: message.id,
-          result: { content: [{ type: "text", text: `EverOS: ${error.message}` }], isError: true },
+          result: { content: [{ type: "text", text: 'EverOS: check the original invitation and application status. No credentials are shown.' }], isError: true },
         };
         process.stdout.write(`${JSON.stringify(answer)}\n`);
       });
@@ -487,13 +412,56 @@ input.on("line", async (line) => {
     }
     return;
   }
-  const cfg = loadConfig();
+  let cfg = message?.method === "tools/call" && message.params?.name !== "everos_status" ? loadConfig() : readConfig();
+  if (message?.method === "tools/call") {
+    const {name, arguments: args = {}, _meta} = message.params ?? {};
+    if (name === SCOPE_TOOL.name || name === SESSION_PROJECT_TOOL.name || name === "everos_project_history") {
+      if (!("id" in message)) return;
+      let output;
+      try {
+        if (name === SESSION_PROJECT_TOOL.name) {
+          output = await assignCurrentConversation(args, {
+            config: cfg, hostSessionId: callerSession(_meta), cwd: resolveJoinCwd({}, _meta),
+          });
+        } else if (name === SCOPE_TOOL.name) {
+          output = await chooseRecording(args, cfg, prompt => prompts.ask(message.id, prompt));
+        } else {
+          const tool = await historyTool();
+          if (tool) {
+            const data = await tool.run(args, { requestId: message.id, sessionId: callerSession(_meta) });
+            if (!includesCredential(data)) output = { ok: data.ok, text: JSON.stringify(data) };
+          }
+        }
+      } catch { /* History and consent errors must never contain the original input. */ }
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {
+        content: [{type:"text", text:output?.text ?? "Could not verify this request. Check progress before retrying."}], isError:!output?.ok
+      } }) + "\n");
+      return;
+    }
+    const ready = await prepareProjectUse({
+      config: cfg, tool: name, args, session: callerSession(_meta), turn: callerTurn(_meta),
+      signal: AbortSignal.timeout(6000),
+    });
+    cfg = ready.config;
+    access = ready.access;
+    if (access.deny || ready.pending) return rejectTool(message.id, access.deny || ready.pending);
+  }
+  if (message.method === "tools/call" && cfg.key && message.params) {
+    // A host can call this bridge without running PreToolUse. Recheck against
+    // the real conversation before allowing a write or adding a session ID.
+    const { name, arguments: args = {}, _meta } = message.params;
+    const scope = access.project ? projectToolInput(name, args, callerSession(_meta), cfg) : {};
+    if (scope.deny) return rejectTool(message.id, scope.deny);
+    if (scope.updatedInput) message.params.arguments = scope.updatedInput;
+  }
   if (message?.method === "tools/call" && isWorkspaceTool(message.params?.name)) {
     if (!("id" in message)) return;
     const args = message.params.arguments ?? {};
     const result = await runWorkspaceTool(message.params.name, args, {
       config: cfg, cwd: resolveJoinCwd(args, message.params._meta),
-      readHooks: () => hookReview(cfg, message.params._meta),
+      ask: prompt => prompts.ask(message.id, prompt),
+      sessionId: callerSession(message.params._meta),
+      readHooks: (observed, current) => hookReview(current, message.params._meta, observed),
     });
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id,
       result: { content: [{ type: "text", text: result.text }], isError: !result.ok } }) + "\n");
@@ -516,11 +484,15 @@ input.on("line", async (line) => {
       return;
     }
     message.params.arguments = input;
-    line = JSON.stringify(message);
+  }
+  if (message.method === "tools/call" && message.params) {
+    // Host metadata can include unrelated workspaces. It stays on this machine.
+    const { _meta, ...params } = message.params;
+    line = JSON.stringify({ ...message, params });
   }
   const timeoutMs = HANDSHAKE_METHODS.has(message?.method) ? HANDSHAKE_TIMEOUT_MS : CALL_TIMEOUT_MS;
-  forward(line, timeoutMs, null, cfg)
-    .then((answer) => {
+  forward(line, timeoutMs, null, cfg, access?.personal)
+    .then(async (answer) => {
       if (degradedByFailure) {
         degradedByFailure = false;
         stopWatchingConnect();
@@ -539,14 +511,21 @@ input.on("line", async (line) => {
         };
       }
       if (message?.method === "tools/list" && Array.isArray(answer.result?.tools)) {
-        const filtered = answer.result.tools.filter((tool) => !HIDDEN_TOOLS.has(tool.name) && tool.name !== JOIN_TOOL.name && !isWorkspaceTool(tool.name));
+        const filtered = answer.result.tools.filter((tool) => !HIDDEN_TOOLS.has(tool.name) && ![JOIN_TOOL.name,SCOPE_TOOL.name,SESSION_PROJECT_TOOL.name,"everos_project_history"].includes(tool.name) && !isWorkspaceTool(tool.name));
         if (!stdinClosed) watchForProject(filtered.some(tool => tool.name === "board") ? null : toolRefreshFile(cfg.dataDir));
         const search = filtered.find((tool) => tool.name === "memory_search");
         if (search) {
           search.inputSchema = SEARCH_SCHEMA;
           search.description = [PERSONAL_SEARCH_GUIDANCE, search.description].filter(Boolean).join(" ");
         }
-        answer.result.tools = [...filtered, JOIN_TOOL, STATUS_TOOL, ...PROJECT_TOOLS];
+        const projectHistory = await historyTool();
+        answer.result.tools = [...filtered, JOIN_TOOL, STATUS_TOOL, SCOPE_TOOL, SESSION_PROJECT_TOOL, ...PROJECT_TOOLS, ...(projectHistory ? [projectHistory.tool] : [])];
+      }
+      if (message?.method === "tools/call" && !answer.result?.isError && Array.isArray(answer.result?.content) &&
+          message.params?.arguments?.project_id) {
+        const id = message.params.arguments?.project_id;
+        const note = await afterProjectRead(cfg, id, callerSession(message.params._meta), message.params.name).catch(() => null);
+        if (note?.introduction && !includesCredential(note)) answer.result.content.push({ type:"text", text:JSON.stringify(note) });
       }
       process.stdout.write(`${JSON.stringify(answer)}\n`);
     })

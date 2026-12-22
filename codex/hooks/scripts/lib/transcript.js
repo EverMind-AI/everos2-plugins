@@ -1,4 +1,4 @@
-import { hasMemoryCleanupCall, isSetupMessage } from "./credentials.js";
+import { hasMemoryCleanupCall, isSetupMessage, redactInviteCodes } from "./credentials.js";
 import fs from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,7 +9,7 @@ import {
   TRANSCRIPT_READ_DELAY_MS,
 } from "./constants.js";
 import { stripInjectedMemory } from "./render.js";
-import { parseCommand, setupRequest } from "./command-input.js";
+import { parseHistoryCommand as parseCommand, setupRequest } from "./command-input.js";
 
 /**
  * Codex rollout reader: top-level `response_item` carries conversation and
@@ -544,13 +544,7 @@ function toEverosMessagesIndexed(
   // A tool result whose call is not in this turn is an answer with no question.
   // EverOS rejects role="tool" without a tool_call_id outright; an orphan one it
   // accepts but everalgo then sees a result for a request it never saw.
-  const redact = (s) =>
-    typeof s === "string"
-      ? s
-          .replace(/evr-inv-[a-z2-7]+/gi, "[redacted-invite-code]")
-          .replace(/\bevk_[A-Za-z0-9_-]{8,}\b/g, "[redacted-api-key]")
-          .replace(/("code"\s*:\s*")([0-9a-f]{32})(")/gi, "$1[redacted-invite-code]$3")
-      : s;
+  const redact = redactInviteCodes;
   const known = knownToolCalls ?? new Set();
   const kept = [];
   let bucket = [];
@@ -571,7 +565,7 @@ function toEverosMessagesIndexed(
     // Drop the whole setup turn, including assistant replies, tool output
     // and any later compaction that might summarize the private exchange.
     if (hasMemoryCleanupCall(message) || isSetupMessage(message) ||
-        (message.role === "user" && setupRequest(message.content))) {
+        (message.role === "user" && setupRequest(message.content, true))) {
       onCleanupCall?.(anonTurnStart, row.entryIndex);
       bucketDirty = true;
       continue;

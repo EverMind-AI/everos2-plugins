@@ -1,0 +1,138 @@
+"""Adapt authorized native calls to MCP without leaking session context on unrelated reads."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+from ....application.guarded_client import GuardedClient
+from ....application.introduction import joined_context
+from ....assembly import service
+from ....core.tools.access import project_activity_allowed
+from ....core.tools.permissions import read_target
+from ....core.tools.routing import ToolCall, may_repair, repair_field, retry_denial
+from ....ports.client import ClientConfig, EverosError
+from ....ports.memory import ControlBlockedError
+from .interaction import active_conversation
+from .schemas import TOOL_SCHEMAS
+from .tool_names import _NATIVE_TO_MCP
+from .workflows import welcome
+
+_is_missing_calling_session = service.missing_session
+
+if TYPE_CHECKING:
+    from .provider import NativeProvider
+
+
+def call_mcp(
+    provider: NativeProvider,
+    tool_name: str,
+    args: dict[str, Any],
+    state: dict[str, Any],
+    sid: str,
+    cwd: str | None,
+    cfg: ClientConfig,
+    client: GuardedClient,
+    gen: int,
+    call: ToolCall,
+) -> str:
+    mcp_tool = _NATIVE_TO_MCP.get(tool_name)
+    if mcp_tool is None:
+        raise NotImplementedError(
+            f"Provider {provider.name} does not handle tool {tool_name}"
+        )
+
+    mcp_args = call.arguments.copy()
+    own_sid = state.get("engine_id") or provider._engine_sid(sid)
+    if mcp_tool == "memory_search":
+        properties = next(
+            tool["parameters"]["properties"]
+            for tool in TOOL_SCHEMAS
+            if tool["name"] == tool_name
+        )
+        if args.keys() - properties.keys():
+            return json.dumps(
+                {"ok": False, "message": "Unsupported memory_search argument."}
+            )
+        mcp_args["tier"] = args.get("tier", cfg.tier)
+        mcp_args["track"] = args.get("track", cfg.track)
+        for key in ("tier", "track"):
+            if mcp_args[key] not in properties[key]["enum"]:
+                return json.dumps({"ok": False, "message": f"Invalid search {key}."})
+        mcp_args["query"] = str(args.get("query") or "")
+        if "top_k" in mcp_args:
+            top_k_val = mcp_args["top_k"]
+            if not isinstance(top_k_val, bool):
+                mcp_args["top_k"] = int(top_k_val)
+        if "budget" in mcp_args and mcp_args["budget"] is not None:
+            budget_val = mcp_args["budget"]
+            if not isinstance(budget_val, dict):
+                return json.dumps(
+                    {"ok": False, "message": "Expected budget to be an object."}
+                )
+            for bk, bv in budget_val.items():
+                if bk not in ("max_chars", "max_ms"):
+                    return json.dumps(
+                        {"ok": False, "message": f"Unsupported budget field: {bk}."}
+                    )
+                if bv is None:
+                    continue
+                bmax = 1_000_000 if bk == "max_chars" else 60_000
+                if (
+                    isinstance(bv, bool)
+                    or not isinstance(bv, int)
+                    or bv < 1
+                    or bv > bmax
+                ):
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "message": f"Expected budget.{bk} to be an integer in 1..{bmax}.",
+                        }
+                    )
+        if not mcp_args.get("project_id"):
+            mcp_args.pop("project_id", None)
+    out = client.call_mcp_tool(mcp_tool, mcp_args, cwd=cwd)
+    retry_field = repair_field(mcp_tool, call, own_sid)
+    if retry_field and provider._is_missing_calling_session(out):
+        try:
+            latest = provider._controls(sid, cfg).read()
+            if may_repair(latest, state["privacy_gen"]):
+                with provider._lock:
+                    provider._opened_sessions.discard(sid)
+                mode = "work" if cfg.memory == "agent_memory" else None
+                healed_sid, healed_project = provider._ensure_session(
+                    client, sid, mode=mode, expected_gen=gen
+                )
+                reason = retry_denial(
+                    call.bound_project, args.get("project_id"), healed_project
+                )
+                if reason:
+                    return json.dumps({"ok": False, "message": reason})
+                retry_args = {
+                    **mcp_args,
+                    "project_id": healed_project,
+                    retry_field: healed_sid,
+                }
+                out = client.call_mcp_tool(mcp_tool, retry_args, cwd=cwd)
+        except (EverosError, ControlBlockedError, TimeoutError, OSError):
+            pass
+    used = read_target(mcp_tool, mcp_args)
+    if (
+        project_activity_allowed(state, primary=provider._primary)
+        and isinstance(out, dict)
+        and out.get("ok")
+        and used
+        and cfg.subject
+    ):
+        details = welcome(
+            cfg,
+            joined_context(cfg, used),
+            state.get("project_id")
+            or state.get("initial_project")
+            or call.bound_project,
+            active=lambda: active_conversation(provider, sid, state["privacy_gen"]),
+        )
+        if details:
+            out = {**out, "welcome": details}
+    return json.dumps(out, ensure_ascii=False)

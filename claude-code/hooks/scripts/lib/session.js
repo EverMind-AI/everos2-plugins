@@ -1,9 +1,10 @@
+import { serviceFailure, sessionConflict, recordingDenied } from "./service-errors.js";
 import { createHash } from "node:crypto";
 import { normalizeRemote, resolveAnchors } from "./anchors.js";
 import { maybeConsolidate, scheduleIdleConsolidation } from "./consolidate.js";
 import { ADD_MAX_MESSAGES, AGENT_NAME, COMMAND_PREFIX } from "./constants.js";
-import { assistantScope, EverosError } from "./everos.js";
-import { recordingBlock, sameIdentity } from "./connection-policy.js";
+import { assistantScope } from "./memory-api.js";
+import { recordingBlock, verifiedProjects } from "./connection-policy.js";
 import { applyConnectionScope, connectionKey, engineSessionIdFor, mutateState, nextEngineSessionId, readState, readStateDetail, recordTurnAuth, replaceEngineIdentity, requestToolRefresh, sessionIdFor } from "./state.js";
 
 /** Desired engine session write mode for a plugin memory setting (`undefined` lets the engine default to `auto`). */
@@ -23,7 +24,7 @@ async function openOrVerifyMode(client, body, signal, debug) {
   try {
     return await client.openSession(body, signal);
   } catch (error) {
-    if (error.status !== 409 || !body.mode) throw error;
+    if (serviceFailure(error) !== "conflict" || !body.mode) throw error;
     const { mode: _omitted, ...withoutMode } = body;
     debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
     try {
@@ -41,14 +42,14 @@ async function openOrVerifyMode(client, body, signal, debug) {
  * repository, the path is only where it is checked out. With no anchor left the
  * session is the caller's own, in no project - never a reason to lose the turn.
  */
-async function openWithAnchors(client, id, anchors, mode, signal, debug) {
+async function openWithAnchors(client, id, anchors, mode, signal, debug, sourceHost) {
   const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
   for (const [i, attempt] of tries.entries()) {
     try {
-      const body = { id, agent: { name: AGENT_NAME }, anchors: attempt, ...(mode ? { mode } : {}) };
+      const body = { id, agent: { name: sourceHost }, anchors: attempt, ...(mode ? { mode } : {}) };
       return await openOrVerifyMode(client, body, signal, debug);
     } catch (error) {
-      if (error.modeReverifyFailed || error.status !== 422 || i === tries.length - 1) throw error;
+      if (error.modeReverifyFailed || serviceFailure(error) !== "invalid" || i === tries.length - 1) throw error;
       debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
     }
   }
@@ -71,7 +72,7 @@ function noteProject(dataDir, hostSessionId, projectId, mode) {
 }
 
 /** An explicit session binding wins over every directory anchor. */
-export async function openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey, resolved = false }) {
+export async function openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey, resolved = false, replayingHistory = false, sourceHost = AGENT_NAME }) {
   const mode = wantedWriteMode(memory);
   const base = sessionIdFor(hostSessionId);
   // Explicit project sync verifies the target on its own engine before saving
@@ -81,7 +82,7 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
   let id = binding.engineSessionId ?? base;
   const { boundProject, destination } = binding;
   const personal = destination === "personal";
-  if (personal && projectId) throw new EverosError(409, "conflict", "personal mode cannot open a project session");
+  if (personal && projectId) throw sessionConflict("conflict", "personal mode cannot open a project session");
   const project = personal ? undefined : projectId ?? (destination === "project" ? boundProject?.id : undefined);
   if (destination === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
   const saveIdentity = (confirmedPersonal = false) => {
@@ -99,18 +100,18 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
   };
   const requirePersonal = (session) => {
     if (session?.project_id !== null) {
-      throw new EverosError(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+      throw sessionConflict("conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
     }
     return session;
   };
   const checkLatest = (session) => {
     const latest = currentBinding();
     if (resolved && session?.project_id !== (project ?? null)) {
-      throw new EverosError(409, "DESTINATION_CHANGED", "Session destination changed; skipping automatic memory.");
+      throw sessionConflict("destination_changed", "Session destination changed; skipping automatic memory.");
     }
     if (personal || latest.destination === "personal") return requirePersonal(session);
     if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
-      throw new EverosError(409, "conflict", "session destination changed while opening; refusing to write to a different project");
+      throw sessionConflict("conflict", "session destination changed while opening; refusing to write to a different project");
     }
     return session;
   };
@@ -119,8 +120,8 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
   for (let probes = 0; ; probes += 1) {
     try {
       const session = project
-        ? await openOrVerifyMode(client, { id, agent: { name: AGENT_NAME }, project_id: project, ...(mode ? { mode } : {}) }, signal, debug)
-        : await openWithAnchors(client, id, personal || resolved ? [] : resolveAnchors(cwd), mode, signal, debug);
+        ? await openOrVerifyMode(client, { id, agent: { name: sourceHost }, project_id: project, ...(mode ? { mode } : {}) }, signal, debug)
+        : await openWithAnchors(client, id, personal || resolved ? [] : resolveAnchors(cwd), mode, signal, debug, sourceHost);
       checkLatest(session);
       saveIdentity(session?.project_id === null);
       return session;
@@ -128,26 +129,26 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
       // A host id is not proof of destination. This also checks a conflicting
       // replacement after 410, before its identity can be used for any writes.
       const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed || error.code === "DESTINATION_CHANGED") throw error;
-      if (error.status === 409 && nowPersonal) {
+      if (error.modeReverifyFailed || serviceFailure(error) === "destination_changed") throw error;
+      if (serviceFailure(error) === "conflict" && nowPersonal) {
         const existing = requirePersonal(await client.getSession(id, signal));
         saveIdentity(true);
         return existing;
       }
-      if (error.status === 409 && resolved && destination === "auto") {
+      if (serviceFailure(error) === "conflict" && resolved && destination === "auto") {
         // Do not let a conflicting replacement rebind later tools or status.
         const existing = checkLatest(await client.getSession(id, signal));
         saveIdentity();
         return existing;
       }
-      if (error.status === 409 && !resolved) saveIdentity();
-      if (error.status !== 410 || probes === 16) throw error;
+      if (serviceFailure(error) === "conflict" && !resolved) saveIdentity();
+      if (replayingHistory || serviceFailure(error) !== "gone" || probes === 16) throw error;
       id = nextEngineSessionId(base, attempt++);
       if (resolved && destination === "auto" && !binding.autoConfirmed && !binding.hasEngineTurns && !binding.wrote) {
         // A fresh checkout match cannot prove the destination of a purged
         // conversation. Resume only an existing, same-target replacement.
         const replacement = await client.getSession(id, signal).catch(probe => {
-          if (probe.status === 404 || probe.status === 410) return null;
+          if (serviceFailure(probe) === "missing" || serviceFailure(probe) === "gone") return null;
           throw probe;
         });
         if (!replacement || replacement.project_id !== (project ?? null)) throw error;
@@ -165,35 +166,35 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
  * Auto mode keeps an existing session's destination on 409. Explicit locks
  * refuse conflicts; personal mode verifies the engine binding in openSession.
  */
-export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false }) {
-  const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal });
+export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false, sourceHost = AGENT_NAME }) {
+  const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal, replayingHistory });
   if (!allowed) {
     // Stop may be the only live hook. A failed replay did not observe a new
     // private turn, so it must neither create nor clear a privacy gap.
     if (!replayingHistory) recordTurnAuth(dataDir, hostSessionId, null, { denied: true, protect: true });
-    throw new EverosError(403, "AUTOMATIC_MEMORY_OFF", "Automatic memory is off for this session.");
+    throw recordingDenied("automatic_memory_off", "Automatic memory is off for this session.");
   }
   let project;
   let lastSeq = 1;
   try {
-    const session = await openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug,
-      projectId: allowed.project?.id, resolved: !allowed.unrestricted });
+    const session = await openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug, sourceHost,
+      projectId: allowed.project?.id, resolved: !allowed.unrestricted, replayingHistory });
     project = session?.project_id;
     lastSeq = session?.last_seq ?? 0;
     if (readState(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+      throw sessionConflict("conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
     }
     noteProject(dataDir, hostSessionId, project, session?.mode);
     debug(`session ${session.id}: project ${project ?? "none"}`);
   } catch (error) {
-    if (!allowed.unrestricted && (error.status === 410 || error.code === "DESTINATION_CHANGED")) {
+    if (!allowed.unrestricted && ((!replayingHistory && serviceFailure(error) === "gone") || serviceFailure(error) === "destination_changed")) {
       mutateState(dataDir, hostSessionId, (state) => {
         if (state.destination !== "auto" || state.initialProject !== (allowed.project?.id ?? null) ||
             state.connKey !== allowed.connKey || state.privacyGen !== allowed.privacyGen) return null;
         return { ...state, autoPaused: true };
       });
     }
-    if (!allowed.unrestricted || error.status !== 409 || error.modeReverifyFailed || readState(dataDir, hostSessionId).destination !== "auto") throw error;
+    if (!allowed.unrestricted || serviceFailure(error) !== "conflict" || error.modeReverifyFailed || readState(dataDir, hostSessionId).destination !== "auto") throw error;
     try {
       const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
       project = existing.project_id;
@@ -201,7 +202,7 @@ export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd,
     }
     catch (probeError) { debug(`session destination unknown: ${probeError.message}`); }
     if (readState(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw new EverosError(409, "conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+      throw sessionConflict("conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
     }
     // Unknown is not personal, and must not reuse an earlier cached project.
     noteProject(dataDir, hostSessionId, project);
@@ -243,7 +244,7 @@ export async function whereSessionGoes(client, opts) {
   return (await sessionLocation(client, opts)).project;
 }
 
-export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal }) {
+export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal, replayingHistory = false }) {
   const state = readState(dataDir, hostSessionId);
   const { destination, boundProject, writeMode } = state;
   // Earlier plugins stored the confirmed session destination in project.
@@ -262,8 +263,9 @@ export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me,
     if (initialProject !== undefined && initialProject !== existing.project_id) return { project: undefined, writeMode };
     return { project: existing.project_id === undefined ? undefined : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
   } catch (error) {
-    if (error.status !== 404 && !(error.status === 410 && initialProject !== undefined)) return { project: undefined, writeMode };
-    missing = error.status === 404;
+    if (replayingHistory && serviceFailure(error) === "gone") throw error;
+    if (serviceFailure(error) !== "missing" && !(serviceFailure(error) === "gone" && initialProject !== undefined)) return { project: undefined, writeMode };
+    missing = serviceFailure(error) === "missing";
   }
   // An older hook pinned null even when it never opened a session. With no
   // original checkout or server record, a later directory cannot prove that
@@ -318,15 +320,15 @@ export async function automaticDecision(client, options) {
   const paused = (reason) => ({ destination: null, reason });
   const { hostSessionId, dataDir, signal } = options;
   const start = readStateDetail(dataDir, hostSessionId);
-  if (!start.ok || !start.state.upload) return paused("local");
+  if (!start.ok || !start.state.upload || start.state.targetPaused) return paused("local");
   const scope = await assistantScope(client, signal);
   if (!scope) return paused("scope");
   const me = options.me ?? await client.me(signal);
-  if (!sameIdentity({}, me) || !Array.isArray(me.projects)) return paused("identity");
+  if (!verifiedProjects(me)) return paused("identity");
   const where = await sessionLocation(client, { ...options, me });
   if (where.project === undefined) return paused("unresolved");
   const id = where.project?.id ?? null;
-  const reason = recordingBlock(scope, me.projects, id);
+  const reason = recordingBlock(scope, me, id);
   if (where.retryAnchors && reason) return paused(reason);
   // A blocked session has no server record. Pin it locally too so moving
   // to a different checkout cannot enable capture of its earlier turns.
@@ -355,7 +357,7 @@ export async function automaticDecision(client, options) {
     try {
       result = await client.recordingCheck(check, signal);
     } catch (error) {
-      return paused(reason ?? (error.status === 404 ? "check_unavailable" : "scope"));
+      return paused(reason ?? (serviceFailure(error) === "missing" ? "check_unavailable" : "scope"));
     }
     if (typeof result?.pause !== "boolean") return paused("scope");
     // Approval can race /me. An unmatched request that stopped being pending
@@ -442,6 +444,7 @@ export async function writeTurn(
     hostSessionId,
     dataDir,
     messages: effectiveMessages,
+    automatic: true,
     signal,
     debug,
     expectedPrivacyGen,
@@ -468,6 +471,9 @@ export async function writeTurn(
 export async function addMessages(
   client,
   {
+    automatic = false,
+    replayingHistory = false,
+    expectedSessionId,
     hostSessionId,
     dataDir,
     messages,
@@ -480,6 +486,7 @@ export async function addMessages(
   },
 ) {
   const id = engineSessionIdFor(dataDir, hostSessionId);
+  if (expectedSessionId && expectedSessionId !== id) throw sessionConflict("destination_changed", "The session changed. Review its history again.");
   let committed = 0;
   for (let start = 0; start < messages.length; start += ADD_MAX_MESSAGES) {
     if (!authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
@@ -488,14 +495,17 @@ export async function addMessages(
     }
     const binding = readState(dataDir, hostSessionId);
     if (binding.destination === "personal" && !binding.personalConfirmed) {
-      throw new EverosError(409, "conflict", "personal session destination is unconfirmed");
+      throw sessionConflict("conflict", "personal session destination is unconfirmed");
     }
     if ((binding.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) break;
     const end = Math.min(messages.length, start + ADD_MAX_MESSAGES);
     const batch = messages.slice(start, end);
+    let observed = false;
     try {
-      await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
+      const saved = await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
+      observed = automatic && saved?.session_id === id && Number.isSafeInteger(saved.last_seq) && saved.last_seq > 0;
     } catch (error) {
+      if (replayingHistory && serviceFailure(error) === "gone") throw error;
       debug?.(`add failed at offset ${start}: ${error.message}`);
       break;
     }
@@ -503,7 +513,7 @@ export async function addMessages(
     const wroteSave = mutateState(dataDir, hostSessionId, (cur) => {
       if (!authorized(cur, expectedPrivacyGen, expectedConnKey)) return null;
       if ((cur.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) return null;
-      return { ...cur, wrote: true, hasEngineTurns: true };
+      return { ...cur, wrote: true, hasEngineTurns: true, ...(observed ? { captured: true } : {}) };
     });
     if (!wroteSave.ok) {
       debug?.(`add stopped after batch offset=${start}: failed to persist wrote flag`);
@@ -540,17 +550,17 @@ export async function seal(client, { hostSessionId, dataDir, signal, debug }) {
 }
 
 /** Only an explicit 404 or a confirmed personal session permits a personal lock. */
-export async function lockPersonal(client, hostSessionId, config, signal, expectedGen, floor = null) {
+export async function lockPersonal(client, hostSessionId, config, signal, expectedGen, floor = null, retainedId = null, { replayingHistory = false } = {}) {
   const key = connectionKey(config);
   const binding = () => applyConnectionScope(readState(config.dataDir, hostSessionId), key).state;
-  const engineId = (state) => state.engineSessionId ?? sessionIdFor(hostSessionId);
+  const engineId = (state) => retainedId ?? state.engineSessionId ?? sessionIdFor(hostSessionId);
   const probe = async (id) => {
     try {
       const found = await client.getSession(id, signal);
       if (found?.project_id === undefined) throw new Error("the engine did not confirm this session's destination");
       return found;
     } catch (error) {
-      if (error.status !== 404) throw error;
+      if (serviceFailure(error) !== "missing") throw error;
       return null;
     }
   };
@@ -571,11 +581,17 @@ export async function lockPersonal(client, hostSessionId, config, signal, expect
     if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
     return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${COMMAND_PREFIX}personal, or forget this session in the EverOS Console first.`;
   }
+  if (replayingHistory && engineId(before) !== sessionIdFor(hostSessionId)) {
+    throw sessionConflict("replaced", "The original session has been deleted.");
+  }
   const saved = mutateState(config.dataDir, hostSessionId, (state) => {
     if (expectedGen !== undefined && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const scoped = applyConnectionScope(state, key).state;
+    if (retainedId && (!state.upload || (scoped.engineSessionId && scoped.engineSessionId !== retainedId))) return null;
     const nextGen = (state.privacyGen ?? 0) + 1;
     const next = {
-      ...applyConnectionScope(state, key).state,
+      ...scoped,
+      ...(retainedId && { engineSessionId: retainedId, connKey: key }),
       privacyGen: nextGen,
       destination: "personal",
       project: null,
@@ -590,4 +606,16 @@ export async function lockPersonal(client, hostSessionId, config, signal, expect
   });
   if (!saved.ok) return "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
   return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
+}
+
+// A frozen personal import reuses its existing ID. It must not re-resolve
+// directory anchors or rotate to another ID on a destination conflict.
+export async function openPersonalReplay(client, id, sourceHost, memory, signal, debug) {
+  const body = { id, project_id: null, agent: { name: sourceHost } };
+  if (memory === "agent_memory") body.mode = "work";
+  const session = await openOrVerifyMode(client, body, signal, debug);
+  if (session?.project_id !== null || (session.id !== undefined && session.id !== id)) {
+    throw new Error("the engine did not confirm a personal destination");
+  }
+  return session.last_seq ?? 0;
 }

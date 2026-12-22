@@ -17,11 +17,12 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 DEFAULT_PROFILE = "default"
 PROFILE_ENV = "EVEROS_PROFILE"
-ASSISTANTS = (
+# Generated from clients/plugins/build/plugin-registry.mjs by sync-shared.mjs.
+AssistantId = Literal[
     "antigravity",
     "claude-code",
     "codex",
@@ -30,7 +31,10 @@ ASSISTANTS = (
     "hermes",
     "opencode",
     "pi",
-)
+    "qwenwork",
+    "workbuddy",
+]
+ASSISTANTS = get_args(AssistantId)
 _FIELDS = ("url", "key", "subject", "space_id")
 
 
@@ -241,11 +245,20 @@ def _reap(lock: Path) -> None:
 
 
 @contextmanager
-def exclusive(path: Path, *, join: bool = False) -> Iterator[None]:
+def exclusive(
+    path: Path, *, join: bool = False, submission: str | None = None
+) -> Iterator[None]:
     """Coordinate writers and redemptions separately with profile-store.cjs."""
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock = path.with_name(path.name + (".join-lock" if join else ".profiles-lock"))
+    suffix = ".join-lock" if join else ".profiles-lock"
+    if submission is not None:
+        # Same ephemeral claim as profile-store.cjs. Never queue a second
+        # attempt or block unrelated submissions during credential verification.
+        if join or not re.fullmatch(r"[0-9a-f]{64}", submission):
+            raise ValueError("Invalid submission identifier")
+        suffix = f".{submission}.redeeming"
+    lock = path.with_name(path.name + suffix)
     owner = lock / f"{os.getpid()}-{secrets.token_hex(12)}"
     deadline = time.monotonic() + (15 if join else 1)
     while True:
@@ -253,6 +266,15 @@ def exclusive(path: Path, *, join: bool = False) -> Iterator[None]:
             lock.mkdir(mode=0o700)
             break
         except FileExistsError:
+            if submission is not None:
+                _reap(lock)
+                try:
+                    lock.mkdir(mode=0o700)
+                except FileExistsError:
+                    raise OSError(
+                        "A request is already in progress. Check EverOS status."
+                    ) from None
+                break
             if time.monotonic() >= deadline:
                 raise OSError(
                     "Client configuration busy. Check EverOS status before retrying."
@@ -505,16 +527,25 @@ def known_target(
         if not remember:
             return True
         try:
-            file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            fd = os.open(file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, "w", encoding="ascii") as handle:
-                handle.write(digest + "\n")
-        except FileExistsError:
-            return approved(path, assistant, digest)
+            with exclusive(path):
+                return remember_default_locked(path, assistant, digest, load(path))
         except PermissionError:
             # A read-only existing profile is still usable.
             return True
-        return True
+
+
+def remember_default_locked(
+    path: Path, assistant: str, digest: str, current: Mapping[str, Any]
+) -> bool:
+    """Publish once under the profile lock. Never expose an empty receipt."""
+    name = current["assistants"].get(assistant) or current["default"]
+    entry = current["profiles"].get(name)
+    if not entry or fingerprint(name, entry) != digest:
+        return False
+    if has_receipt(path, assistant):
+        return approved(path, assistant, digest)
+    approve(path, assistant, digest)
+    return True
 
 
 def rotate_targets(

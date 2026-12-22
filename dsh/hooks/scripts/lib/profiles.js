@@ -1,15 +1,11 @@
 // A literal command or the person's private selection can change the local pool.
-import fs from "node:fs";
-import path from "node:path";
-import store from "./profile-store.cjs";
-import { loadConfig, normalizeUrl } from "./config.js";
+import { LOCAL_COMMAND_PREFIX } from "./constants.js";
+import { approve as approveProfile, fingerprint as fingerprintProfile, hasLegacyProfile, load as loadProfile, update as updateProfile } from "./profile-access.js";
+import { loadConfig, normalizeUrl, overrides } from "./config.js";
 import { includesCredential } from "./credentials.js";
-import { credentialStatus, envHint } from "./service.js";
-import { cancelPairing } from "./pairing.js";
+import { credentialStatus, envHint } from "./onboarding-api.js";
+import { cancelPairing } from "./pairing-worker.js";
 
-function control(config) {
-  return ({ pi: "/everos ", dsh: "/everos-", opencode: "/everos:" }[config.assistant] ?? "everos ") + "profile ";
-}
 function localAction(input) {
   // These aliases are accepted by the host's literal profile command only.
   if (input === "取消") return "cancel";
@@ -22,19 +18,25 @@ export function label(name, entry) {
     includesCredential(value) || String(value).includes(entry.key) ? "[hidden]" : String(value).replace(/[\p{Cc}\p{Cf}]/gu, "")).join(" · ");
 }
 
+// Keep only the last displayed local removal within this process. A direct
+// explicit legacy forget remains supported, with no new persistent state.
+const shownRemovals = new Map();
 export async function manageProfiles(input, config, env = process.env) {
-  if (config.envKey || env.EVEROS_KEY?.trim()) return envHint;
-  if (env.EVEROS_PROFILE?.trim() || env.EVEROS_URL?.trim())
+  const fixed = overrides(env);
+  if (config.envKey || fixed.key) return envHint;
+  if (fixed.profile || fixed.address)
     return "A local EVEROS_PROFILE or EVEROS_URL override is active. Unset it before switching.";
   const file = config.globalFile ?? config.clientConfig;
-  const cmd = control(config);
+  const cmd = LOCAL_COMMAND_PREFIX + "profile ";
   const zh = config.lang === "zh" || (config.lang === "auto" && /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || "")) || /[\u4e00-\u9fff]/.test(input);
   const usage = zh ? "输入 " + cmd + "列表 查看连接，输入 " + cmd + "取消 保持不变。"
     : "Type " + cmd + "list to see connections or " + cmd + "cancel to keep the current one.";
   input = localAction(input);
   try {
-    const pool = store.load(file);
+    const pool = loadProfile(file);
+    const scope = JSON.stringify([file, config.assistant]);
     if (input === "cancel") {
+      shownRemovals.delete(scope);
       cancelPairing(config, env);
       return zh ? "已取消，原连接不变。" : "Cancelled. Saved connections are unchanged.";
     }
@@ -54,7 +56,7 @@ export async function manageProfiles(input, config, env = process.env) {
         : "Send one command yourself. Setting a new default verifies your identity. Removal requires confirmation. Cancel with " + cmd + "cancel."].join("\n\n");
     }
     if (input.startsWith("add here ")) {
-      const { redeemInvite } = await import("./join.js");
+      const { redeemInvite } = await import("./redeem-invite.js");
       const local = loadConfig(env, { assistant: config.assistant, independent: true });
       const result = await redeemInvite({ rawCode: input.slice(9).trim(), config: local, env, review: true });
       return result.message;
@@ -67,7 +69,15 @@ export async function manageProfiles(input, config, env = process.env) {
     const target = pool.profiles[name];
     if (!target || includesCredential(name)) return "No matching saved connection. " + usage;
     const description = label(name, target);
+    if (action === "forget") {
+      const shown = shownRemovals.get(scope);
+      if (shown?.name === name && shown.signature !== fingerprintProfile(name, target)) {
+        return zh ? "原连接已变更，请重新选择。" : "The saved connection changed. Choose again.";
+      }
+      shownRemovals.delete(scope);
+    }
     if (action === "remove") {
+      shownRemovals.set(scope, { name, signature: fingerprintProfile(name, target) });
       return zh ? "只从本机移除「" + description + "」？服务端仍然有效。确认请输入 " + cmd + "forget " + name + " confirm，取消请输入 " + cmd + "取消。"
         : "Remove " + description + " from this computer? This does not revoke the server key. Type " + cmd + "forget " + name + " confirm or " + cmd + "cancel.";
     }
@@ -84,22 +94,22 @@ export async function applyProfileChoice(config, pool, { action, name }, { zh, l
   const error = message => ({ ok: false, message });
   const changed = error(zh ? "原连接已变更，请重新选择。" : "The saved connection changed. Choose again.");
   if (!target || !["here", "default", "forget"].includes(action) || (active && !active())) return changed;
-  const legacy = fs.existsSync(path.join(path.dirname(file), "assistants", host, "client.json"));
-  const id = store.fingerprint(name, target);
+  const legacy = hasLegacyProfile(file, host);
+  const id = fingerprintProfile(name, target);
   try {
     if (action !== "forget" && (!literal || (action === "default" && name !== pool.default))) {
       const url = normalizeUrl(target.url);
-      const status = url && await credentialStatus({ ...target, url, spaceId: target.space_id }, url, fetch, AbortSignal.timeout(8000));
+      const status = url && await credentialStatus({ ...target, url, spaceId: target.space_id }, url, undefined, AbortSignal.timeout(8000));
       if (status !== "verified") {
         if (status === "pending_approval") return error(zh ? "请等审批通过后再切换。原连接不变。" : "Wait for approval before switching. Your current connection is unchanged.");
         return error(zh ? "暂时无法核验此身份。请检查连接后重试，原连接不变。" : "Could not verify this identity. Check the connection and try again. Your connection is unchanged.");
       }
     }
     if (active && !active()) return changed;
-    store.update(file, data => {
+    updateProfile(file, data => {
       if (pool.default !== data.default || pool.assistants[host] !== data.assistants[host] ||
-          (pool.default && store.fingerprint(pool.default, pool.profiles[pool.default]) !== store.fingerprint(data.default, data.profiles[data.default])) ||
-          !data.profiles[name] || store.fingerprint(name, data.profiles[name]) !== id)
+          (pool.default && fingerprintProfile(pool.default, pool.profiles[pool.default]) !== fingerprintProfile(data.default, data.profiles[data.default])) ||
+          !data.profiles[name] || fingerprintProfile(name, data.profiles[name]) !== id)
         throw new Error("Connection changed.");
       if (action === "forget") {
         if (Object.entries(data.assistants).some(([other, value]) => value === name && other !== host))
@@ -108,7 +118,7 @@ export async function applyProfileChoice(config, pool, { action, name }, { zh, l
         if (data.assistants[host] === name) {
           // Old and CLI bindings might not have a receipt. Removal is not
           // confirmation to start sending future conversations to the default.
-          if (data.default && data.default !== name) store.approve(file, host, id);
+          if (data.default && data.default !== name) approveProfile(file, host, id);
           delete data.assistants[host];
         }
         if (data.default === name) data.default = null;
@@ -121,7 +131,7 @@ export async function applyProfileChoice(config, pool, { action, name }, { zh, l
         else delete data.assistants[host];
       }
     });
-    if (action !== "forget") store.approve(file, host, id);
+    if (action !== "forget") approveProfile(file, host, id);
     const description = label(name, target);
     const message = zh ? (action === "forget" ? "仅从本机移除了 " : action === "here" ? "仅当前助手使用 " : "默认连接已设为 ") +
       description + "。其他已单独指定连接的助手不变。" :
