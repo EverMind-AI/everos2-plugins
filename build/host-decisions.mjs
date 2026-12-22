@@ -1,9 +1,6 @@
 // Deny registered host IDs in core code, regardless of aliases and lookup
 // syntax. Comparing two runtime identities remains a valid receipt check.
-import { createRequire } from "node:module";
 import { assistants } from "./plugin-registry.mjs";
-
-const { parse } = createRequire(new URL("../scripts/package.json", import.meta.url))("acorn");
 
 function staticText(node) {
   if (node.type === "Literal" && typeof node.value === "string") return node.value;
@@ -24,15 +21,9 @@ function switchesOnHost(node) {
   return ["AGENT_NAME", "host", "hostId", "assistant", "agentName"].includes(id);
 }
 
-export function checkHostDecisions(file, source) {
-  const tree = parse(source, { ecmaVersion: "latest", sourceType: file.endsWith(".cjs") ? "script" : "module" });
-  function visit(node) {
-    if (!node || typeof node !== "object") return;
-    const id = node.type === "Property" && !node.computed && !node.shorthand ? node.key.name : staticText(node);
-    if (switchesOnHost(node) || (typeof id === "string" && Object.hasOwn(assistants, id))) {
-      throw Error("Host-specific decision in " + file + ": use a capability or the host adapter");
-    }
-    for (const value of Object.values(node)) visit(value);
+export function checkHostDecision(file, node) {
+  const id = node.type === "Property" && !node.computed && !node.shorthand ? node.key.name : staticText(node);
+  if (switchesOnHost(node) || (typeof id === "string" && Object.hasOwn(assistants, id))) {
+    throw Error("Host-specific decision in " + file + ": use a capability or the host adapter");
   }
-  visit(tree);
 }

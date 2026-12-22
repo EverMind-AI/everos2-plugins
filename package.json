@@ -2,7 +2,7 @@
   "name": "everos2-plugins",
   "version": "2.0.0-dev.0",
   "private": true,
-  "description": "Unified EverOS 2.0 coding-agent plugins repository (Claude Code, Codex, Cursor, Antigravity, OpenCode, Pi, DSH, Hermes).",
+  "description": "EverOS 2.0 assistant plugins and shared build tools.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./opencode/index.js",

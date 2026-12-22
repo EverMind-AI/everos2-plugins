@@ -10,7 +10,7 @@ import { assistants, entries, hosts, lib } from "./plugin-registry.mjs";
 import { guideIndex } from "./assistant-guides.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-validateCore();
+const dependencies = validateCore();
 const args = process.argv.slice(2);
 if (args.length > 1 || args.length && !["--check", "--build"].includes(args[0])) {
   throw Error("Use sync-shared.mjs [--check|--build]. Edit the shared source or host adapter.");
@@ -71,6 +71,17 @@ const relative = (file, target) => {
 function render(host, source, output, targets) {
   if (source === profileSource) return profiles;
   let text = fs.readFileSync(path.join(root, source), "utf8");
+  // Link the validated specifiers before templates change their offsets.
+  // Replace from right to left to keep earlier offsets valid.
+  const imports = dependencies.get(source);
+  if (/\.[cm]?js$/.test(output) && !imports) throw Error("Unchecked module: " + source);
+  for (const { target, start, end } of imports?.toReversed() ?? []) {
+    if (!target.startsWith(".") && !target.startsWith("#everos/")) continue;
+    const resolved = target.startsWith("#") ? provider(target) : path.posix.join(path.posix.dirname(source), target);
+    const destination = targets.get(resolved);
+    if (!destination) throw Error("Unbound dependency " + source + " -> " + resolved);
+    text = text.slice(0, start + 1) + relative(output, destination) + text.slice(end - 1);
+  }
   if (output.endsWith("/SKILL.md")) return renderSkill(host, output.split("/")[1], text);
   if (output === "runtime.mjs") {
     const marker = "/* desktop runtime files */ null";
@@ -92,8 +103,8 @@ function render(host, source, output, targets) {
     text = text.replace(registry, () => names);
     const marker = "/* inline browser-http */";
     if (!text.includes(marker)) throw Error("Missing browser review transport slot");
-    const dependencies = ["infra/browser-http.js", "adapters/services/browser-review.js"];
-    return text.replace(marker, () => dependencies.map(file =>
+    const inline = ["infra/browser-http.js", "adapters/services/browser-review.js"];
+    return text.replace(marker, () => inline.map(file =>
       fs.readFileSync(path.join(root, file), "utf8")).join("\n"));
   }
   if (!/\.[cm]?js$/.test(output)) return text;
@@ -108,21 +119,7 @@ function render(host, source, output, targets) {
     text = text.replace(/^export const (\w+) = .*;$/gm, (line, key) =>
       Object.hasOwn(settings,key) ? "export const " + key + " = " + JSON.stringify(settings[key]) + ";" : line);
   }
-  // Resolve the same internal package imports used by Node and the history
-  // builder. The installed files need neither this repository nor its manifest.
-  return text.replace(/(\bfrom\s+|\bimport\(\s*|\brequire\(\s*|\bimport\s+)(["'])((?:\.|#)[^"']+)\2/g,
-    (_, start, quote, specifier) => {
-      const port = specifier.startsWith("#everos/");
-      const resolved = port
-        ? provider(specifier)
-        : path.posix.normalize(path.posix.join(path.posix.dirname(source), specifier));
-      if (source.startsWith("core/") && !port && !/^(?:core|ports)\//.test(resolved)) {
-        throw Error("Core dependency must use a port: " + source + " -> " + specifier);
-      }
-      const target = targets.get(resolved);
-      if (!target) throw Error("Unbound dependency " + source + " -> " + resolved);
-      return start + quote + relative(output, target) + quote;
-    });
+  return text;
 }
 
 for (const host of plugins) {

@@ -9,7 +9,7 @@ or give it your service address. Keep permanent keys out of chat.
 
 ## Set up your assistant
 
-[Codex](codex/INSTALL.md) · [Claude Code](claude-code/INSTALL.md) · [Cursor](cursor/INSTALL.md) · [Antigravity](antigravity/INSTALL.md) · [OpenCode](opencode/INSTALL.md) · [Pi](pi/INSTALL.md) · [DSH](dsh/INSTALL.md) · [Hermes](hermes/INSTALL.md)
+Find your assistant in the [installation guide index](CONNECT.md#prepare).
 
 Follow the [shared guide](CONNECT.md) and the current assistant's installation
 instructions. Install or update only the requested assistant. Preserve a working
@@ -358,7 +358,7 @@ Replace `codex` with `claude-code` for Claude Code.
 
 ```sh
 node scripts/install.mjs check --hosts codex
-# Only if missing, after the user approves the source and installation
+# For a requested setup with a verified source and no installed plugin
 node scripts/install.mjs prepare --hosts codex
 ```
 
@@ -369,7 +369,7 @@ It never grants Codex hook trust or signs anyone in. After setup, follow
 
 | Host state | Next action |
 |---|---|
-| `missing` | Confirm the user wants to install the plugin. |
+| `missing` | Run `prepare` for the requested assistant, subject to host permissions. |
 | `disabled` | Let the user decide whether to enable it. |
 | `source_conflict` | Review the registered source with the user. Keep it unchanged. |
 | `review_hooks` | For automatic memory, review **EverOS 2.0 Memory** in desktop **Settings → Hooks** or use `/hooks` in the CLI. |

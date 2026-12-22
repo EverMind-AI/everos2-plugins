@@ -7,7 +7,7 @@ import { HostAdapter, Interaction, TranscriptReader } from "../ports/host.mjs";
 import { ServiceAdapter, MemoryClient } from "../ports/service.mjs";
 import { Network } from "../ports/network.mjs";
 import { ProfileStore, LocalState } from "../ports/storage.mjs";
-import { checkHostDecisions } from "./host-decisions.mjs";
+import { moduleImports } from "./module-imports.mjs";
 import { assistants } from "./plugin-registry.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -65,34 +65,24 @@ function checkOperations(file, source) {
   if (usesNetwork(source) && !["infra/http.js", "infra/loopback.js", "infra/browser-http.js"].includes(file)) {
     throw Error("Network access must use a port: " + file);
   }
-  const used = new Map();
-  const named = /\b(?:import|export)\s*\{([^{}]*)\}\s*from\s*["'](#everos\/[^"']+)["']|\bconst\s*\{([^{}]*)\}\s*=\s*await\s+import\(\s*["'](#everos\/[^"']+)["']\s*\)/g;
-  for (const match of source.matchAll(named)) {
-    const name = match[2] ?? match[4];
-    const methods = (match[1] ?? match[3]).split(",").map(s => s.trim().split(/\s+as\s+|:/)[0]).filter(Boolean);
-    const port = bindings.get(name);
-    if (!port || !methods.length || methods.some(method => !port.operations.includes(method))) {
-      throw Error("Undeclared port operation: " + file + " -> " + name + " " + methods.join(", "));
-    }
-    used.set(name, (used.get(name) ?? 0) + 1);
-  }
   const core = file.startsWith("core/");
-  if (core) checkHostDecisions(file, source);
-  if (core && /\bimport\s*\(\s*(?!\s*["'])|\brequire\s*\(|\bimport\.meta\b/.test(source)) {
-    throw Error("Core dependency must use a port: " + file);
-  }
-  const imports = /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)["']([^"']+)["']/g;
-  for (const [, target] of source.matchAll(imports)) {
-    if (target.startsWith("#everos/")) {
+  const imports = moduleImports(file, source);
+  for (const { target, operations } of imports) {
+    const local = path.posix.join(path.posix.dirname(file), target);
+    if (file.startsWith("ports/") && !(target.startsWith(".") && local.startsWith("ports/"))) {
+      throw Error("Port declaration cannot depend on " + target + " in " + file);
+    }
+    if (target.startsWith("#")) {
       if (target === "#everos/http" && !file.startsWith("adapters/services/") ||
           target === "#everos/loopback" && !file.startsWith("adapters/hosts/interaction/")) {
         throw Error("Unexpected network dependency: " + file + " -> " + target);
       }
-      if (!used.get(target)) throw Error("Undeclared port operation: " + file + " -> " + target);
-      used.set(target, used.get(target) - 1);
+      const port = bindings.get(target);
+      if (!port || !operations.length || operations.some(name => !port.operations.includes(name))) {
+        throw Error("Undeclared port operation: " + file + " -> " + target + " " + operations.join(", "));
+      }
       continue;
     }
-    const local = path.posix.join(path.posix.dirname(file), target);
     if (!core) {
       if (target.startsWith(".")) checkAssistantSource(hostOwner(file), local, file);
       const crossing = (file.startsWith("adapters/hosts/") && local.startsWith("adapters/services/")) ||
@@ -106,18 +96,21 @@ function checkOperations(file, source) {
     if (target.startsWith(".") && /^(?:core|ports)\//.test(local)) continue;
     throw Error("Core dependency must use a port: " + file + " -> " + target);
   }
+  return imports;
 }
 
 // Inspect canonical sources, including the optional history bundle and the
 // two sides of every declared port, before touching any installed package.
 export function validateCore() {
+  const graph = new Map();
   for (const dir of ["core", "adapters", "infra", "compat", "ports"]) {
     for (const name of fs.readdirSync(path.join(root, dir), { recursive: true })) {
       if (!/\.[cm]?js$/.test(name)) continue;
       const file = dir + "/" + name.split(path.sep).join("/");
-      checkOperations(file, fs.readFileSync(path.join(root, file), "utf8"));
+      graph.set(file, checkOperations(file, fs.readFileSync(path.join(root, file), "utf8")));
     }
   }
+  return graph;
 }
 
 export function declaredPorts() {
