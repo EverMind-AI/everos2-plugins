@@ -18,7 +18,7 @@ from ....core.memory.evidence import _work_recall_capable
 from ....core.memory.ledger import AgentLedger
 from ....core.tools.workspace import PROJECT_TOOLS
 from ....ports.client import DEFAULT_TIMEOUT_S, ClientConfig
-from ....ports.memory import SessionStore
+from ....ports.memory import ControlBlockedError, SessionStore
 from .capture import sync_turn
 from .commands import run_command
 from .history import read_host_history
@@ -73,6 +73,7 @@ class NativeProvider(MemoryProvider):
         self._hermes_home: str = ""
         self._cwd: str = ""
         self._primary: bool = True
+        self._parent_session_id: str = ""
         self._cfg: ClientConfig = local.profiles.inspect_client_config()
         self._cfg_sig = self._cfg.binding
         self._cfg_gen: int = 0
@@ -185,6 +186,26 @@ class NativeProvider(MemoryProvider):
             sid,
             lambda: self._compression_ancestors(sid, self._hermes_home),
         )
+
+    def _inspect_controls(
+        self, sid: str, cfg: ClientConfig | None = None
+    ) -> dict[str, Any] | None:
+        """Pure read-only snapshot of a session (or compression ancestor) with zero locks or disk writes."""
+        target_cfg = cfg or local.profiles.inspect_client_config()
+        controls = local.sessions(target_cfg, sid)
+        snap = controls.inspect()
+        if snap is not None:
+            return snap
+        try:
+            for ancestor in self._compression_ancestors(sid, self._hermes_home):
+                anc_snap = local.sessions(target_cfg, ancestor).inspect()
+                if anc_snap is not None:
+                    return anc_snap
+        except ControlBlockedError:
+            raise
+        except Exception:
+            return {**controls.default(), "upload": False}
+        return None
 
     def _history(self, sid: str) -> list[dict[str, Any]]:
         return read_host_history(sid, self._hermes_home)

@@ -1,4 +1,5 @@
 import { captureEnabled } from "./hooks/scripts/lib/session-policy.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,8 +15,8 @@ import { extractText, parseTimestampMs, stripInjectedEverosContext } from "./hoo
 import { sessionNotice } from "./hooks/scripts/lib/notice.js";
 import { recall } from "./hooks/scripts/lib/recall.js";
 import { finishRecording, recordLive } from "./hooks/scripts/lib/recording.js";
-import { pruneState, readStateDetail, recordTurnAuth } from "./hooks/scripts/lib/state.js";
-import { checkToolAllowed, isEverosToolName } from "./hooks/scripts/lib/tool-guard-core.js";
+import { connectionKey, pruneState, readStateDetail, recordTurnAuth } from "./hooks/scripts/lib/state.js";
+import { checkToolAllowed, isEverosToolName, isSubagentAllowedTool } from "./hooks/scripts/lib/tool-guard-core.js";
 import { executeNativeTool, NATIVE_TOOLS } from "./hooks/scripts/lib/native-tools.js";
 import {
   clearSessionEvents,
@@ -29,6 +30,7 @@ import {
 } from "./hooks/scripts/lib/transcript.js";
 import {
   AGENT_NAME,
+  COMMAND_DEADLINE_MS,
 } from "./hooks/scripts/lib/constants.js";
 
 export const name = "everos";
@@ -109,6 +111,52 @@ export function loadBundledSkills() {
   return loaded;
 }
 
+function nonEmptySessionId(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed && trimmed !== "unknown" && trimmed !== "default" ? trimmed : null;
+}
+
+function parentFromHeader(header) {
+  if (!header || typeof header !== "object") return null;
+  return nonEmptySessionId(header.parentSession) ?? nonEmptySessionId(header.parent_session_id);
+}
+
+function isSubagentHeader(header) {
+  if (!header || typeof header !== "object") return false;
+  return header.origin === "subagent"
+    || Boolean(parentFromHeader(header))
+    || (Number.isInteger(header.delegationDepth) && header.delegationDepth > 0);
+}
+
+function hasExplicitRoleHeader(header) {
+  if (!header || typeof header !== "object") return false;
+  return "origin" in header || "parentSession" in header || "parent_session_id" in header || "delegationDepth" in header;
+}
+
+function parentSessionFromMeta(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  return (
+    parentFromHeader(obj)
+    ?? parentFromHeader(obj.header)
+    ?? parentFromHeader(obj.meta)
+    ?? parentFromHeader(obj.session)
+    ?? parentFromHeader(obj.session?.header)
+    ?? parentFromHeader(obj.session?.meta)
+  );
+}
+
+function isSubagentMeta(obj) {
+  if (!obj || typeof obj !== "object") return false;
+  return obj.primary === false || obj.isSubagent === true || obj.is_subagent === true
+    || isSubagentHeader(obj)
+    || isSubagentHeader(obj.header)
+    || isSubagentHeader(obj.meta)
+    || isSubagentHeader(obj.session)
+    || isSubagentHeader(obj.session?.header)
+    || isSubagentHeader(obj.session?.meta);
+}
+
 function agentSessionId(agent) {
   return String(agent?.sessionId ?? agent?.session?.id ?? agent?.id ?? "dsh-session");
 }
@@ -161,11 +209,225 @@ function injectContextIntoMessages(messages, contextText) {
  * - `ctx.tools.register`: registers the full consolidated EverOS native toolset (memory, governance, collab, and workspace tools)
  */
 export function apply(ctx) {
+  const MAX_ANCESTOR_DEPTH = 8;
+  const ROLE_QUERY_TIMEOUT_MS = 2000;
+  const UNRESOLVED_PARENT = Symbol("unresolved");
   const noticed = new Set();
   const sessionCwds = new Map();
   const activeTurnBySession = new Map();
   const pendingWrites = new Map(); // sessionId -> Set<Promise>
+  const subagentSessions = new Map(); // sessionId -> parentSessionId | null | UNRESOLVED_PARENT
+  const primarySessions = new Set();
+  const inFlightRoleQueries = new Map();
+  const preStepBaselineStore = new AsyncLocalStorage();
   let stepSeq = 0;
+
+  const sameStateBaseline = (a, b) => (
+    a.ok === b.ok
+    && (!a.ok || (a.state?.privacyGen ?? 0) === (b.state?.privacyGen ?? 0))
+  );
+
+  const isEquivalentLegacyMigration = (beforeCfg, afterCfg) => {
+    if (!(
+      beforeCfg?.url && beforeCfg.key
+      && beforeCfg.clientConfig && afterCfg?.clientConfig
+      && beforeCfg.clientConfig !== afterCfg.clientConfig
+      && afterCfg.clientConfig === afterCfg.globalFile
+    )) return false;
+    try {
+      const beforeParts = JSON.parse(connectionKey(beforeCfg));
+      const afterParts = JSON.parse(connectionKey(afterCfg));
+      return Array.isArray(beforeParts) && Array.isArray(afterParts)
+        && beforeParts[0] === afterParts[0]
+        && (beforeParts[2] ?? null) === (afterParts[2] ?? null)
+        && beforeParts[3] === afterParts[3]
+        && (beforeParts[4] ?? null) === (afterParts[4] ?? null);
+    } catch {
+      return false;
+    }
+  };
+
+  const markSubagent = (sessionId, parentId = UNRESOLVED_PARENT) => {
+    const existing = subagentSessions.has(sessionId) ? subagentSessions.get(sessionId) : UNRESOLVED_PARENT;
+    let nextParent = existing;
+    if (typeof parentId === "string" && parentId) {
+      nextParent = parentId;
+    } else if (parentId === null && existing === UNRESOLVED_PARENT) {
+      nextParent = null;
+    }
+    subagentSessions.set(sessionId, nextParent);
+    primarySessions.delete(sessionId);
+  };
+
+  async function readSessionWithTimeout(sessionId, timeoutMs = ROLE_QUERY_TIMEOUT_MS) {
+    if (timeoutMs <= 0) throw new Error("DSH session query timed out");
+    let work;
+    try {
+      work = Promise.resolve(ctx.sessionQuery.readSession(sessionId));
+    } catch (error) {
+      work = Promise.reject(error);
+    }
+    let timer;
+    try {
+      return await Promise.race([
+        work,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("DSH session query timed out")), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function queryDirectRole(sessionId, deadlineAt = Date.now() + ROLE_QUERY_TIMEOUT_MS) {
+    if (!sessionId || sessionId === "default") return { role: "primary", parentId: null, unresolved: false };
+    if (subagentSessions.has(sessionId)) {
+      const cachedParent = subagentSessions.get(sessionId);
+      if (cachedParent !== UNRESOLVED_PARENT || typeof ctx.sessionQuery?.readSession !== "function") {
+        return { role: "subagent", parentId: typeof cachedParent === "string" ? cachedParent : null, unresolved: false };
+      }
+    } else if (primarySessions.has(sessionId)) {
+      return { role: "primary", parentId: null, unresolved: false };
+    } else if (typeof ctx.sessionQuery?.readSession !== "function") {
+      return { role: "primary", parentId: null, unresolved: false };
+    }
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) {
+      if (subagentSessions.has(sessionId)) {
+        const p = subagentSessions.get(sessionId);
+        return { role: "subagent", parentId: typeof p === "string" ? p : null, unresolved: p === UNRESOLVED_PARENT };
+      }
+      return { role: "unknown", parentId: null, unresolved: true };
+    }
+    if (inFlightRoleQueries.has(sessionId)) {
+      let timer;
+      try {
+        return await Promise.race([
+          inFlightRoleQueries.get(sessionId),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("DSH session query timed out")), remainingMs);
+            timer.unref?.();
+          }),
+        ]);
+      } catch {
+        if (subagentSessions.has(sessionId)) {
+          const p = subagentSessions.get(sessionId);
+          return { role: "subagent", parentId: typeof p === "string" ? p : null, unresolved: p === UNRESOLVED_PARENT };
+        }
+        return { role: "unknown", parentId: null, unresolved: true };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    let query;
+    query = Promise.resolve()
+      .then(async () => {
+        const snapshot = await readSessionWithTimeout(sessionId, Math.min(ROLE_QUERY_TIMEOUT_MS, Math.max(1, deadlineAt - Date.now())));
+        if (!snapshot?.session || snapshot.session.id !== sessionId) {
+          if (subagentSessions.has(sessionId)) {
+            const p = subagentSessions.get(sessionId);
+            return { role: "subagent", parentId: typeof p === "string" ? p : null, unresolved: p === UNRESOLVED_PARENT };
+          }
+          return { role: "unknown", parentId: null, unresolved: true };
+        }
+        if (isSubagentMeta(snapshot.session)) {
+          const parentId = parentSessionFromMeta(snapshot.session);
+          markSubagent(sessionId, parentId ?? null);
+          return { role: "subagent", parentId: parentId ?? null, unresolved: false };
+        }
+        if (subagentSessions.has(sessionId)) {
+          markSubagent(sessionId, null);
+          const p = subagentSessions.get(sessionId);
+          return { role: "subagent", parentId: typeof p === "string" ? p : null, unresolved: false };
+        }
+        if (
+          hasExplicitRoleHeader(snapshot.session)
+          || hasExplicitRoleHeader(snapshot.session.header)
+          || hasExplicitRoleHeader(snapshot.session.meta)
+        ) {
+          primarySessions.add(sessionId);
+        }
+        return { role: "primary", parentId: null, unresolved: false };
+      })
+      .catch(() => {
+        if (subagentSessions.has(sessionId)) {
+          const p = subagentSessions.get(sessionId);
+          return { role: "subagent", parentId: typeof p === "string" ? p : null, unresolved: p === UNRESOLVED_PARENT };
+        }
+        return { role: "unknown", parentId: null, unresolved: true };
+      })
+      .finally(() => {
+        if (inFlightRoleQueries.get(sessionId) === query) {
+          inFlightRoleQueries.delete(sessionId);
+        }
+      });
+    inFlightRoleQueries.set(sessionId, query);
+    return query;
+  }
+
+  async function resolveAncestorChain(sessionId, firstParent, deadlineAt = Date.now() + ROLE_QUERY_TIMEOUT_MS) {
+    if (!firstParent) return { chain: null, unresolved: false };
+    const chain = [];
+    const seen = new Set([sessionId]);
+    let cur = firstParent;
+    let unresolved = false;
+    while (cur && chain.length < MAX_ANCESTOR_DEPTH && !seen.has(cur)) {
+      seen.add(cur);
+      chain.push(cur);
+      const next = await queryDirectRole(cur, deadlineAt);
+      if (next.role === "unknown" || next.unresolved) {
+        unresolved = true;
+        break;
+      }
+      cur = next.parentId;
+    }
+    if (cur && !seen.has(cur)) unresolved = true;
+    return { chain: chain.length ? chain : null, unresolved };
+  }
+
+  async function resolveSessionRole(sessionId, obj, { withParents = false } = {}) {
+    const deadlineAt = Date.now() + ROLE_QUERY_TIMEOUT_MS;
+    if (isSubagentMeta(obj)) {
+      const parentId = parentSessionFromMeta(obj);
+      markSubagent(sessionId, parentId ?? UNRESOLVED_PARENT);
+      if (!withParents) return { role: "subagent", isSubagent: true, parentSession: null, unresolved: false };
+      let firstParent = parentId;
+      let unresolved = false;
+      if (!firstParent) {
+        const resolved = await queryDirectRole(sessionId, deadlineAt);
+        firstParent = resolved.parentId;
+        unresolved = Boolean(resolved.unresolved);
+      }
+      const walked = await resolveAncestorChain(sessionId, firstParent, deadlineAt);
+      return {
+        role: "subagent",
+        isSubagent: true,
+        parentSession: walked.chain,
+        unresolved: Boolean(unresolved || walked.unresolved),
+      };
+    }
+    const resolved = await queryDirectRole(sessionId, deadlineAt);
+    if (resolved.role === "subagent") {
+      if (!withParents) return { role: "subagent", isSubagent: true, parentSession: null, unresolved: false };
+      const walked = await resolveAncestorChain(sessionId, resolved.parentId, deadlineAt);
+      return {
+        role: "subagent",
+        isSubagent: true,
+        parentSession: walked.chain,
+        unresolved: Boolean(resolved.unresolved || walked.unresolved),
+      };
+    }
+    if (resolved.role === "unknown") {
+      return { role: "unknown", isSubagent: false, parentSession: null, unresolved: true };
+    }
+    return { role: "primary", isSubagent: false, parentSession: null, unresolved: false };
+  }
+
+  async function isConfirmedPrimarySession(sessionId, obj) {
+    return (await resolveSessionRole(sessionId, obj, { withParents: false })).role === "primary";
+  }
 
   const trackWrite = (sessionId, promise) => {
     let set = pendingWrites.get(sessionId);
@@ -183,15 +445,19 @@ export function apply(ctx) {
   };
 
   const debug = (msg) => {
-    if (loadConfig().debug) process.stderr.write(`[everos:dsh] ${msg}\n`);
+    if (loadConfig(process.env, { readOnly: true }).debug) process.stderr.write(`[everos:dsh] ${msg}\n`);
   };
 
   const bindHistory = (agent) => {
     const sessionId = agentSessionId(agent);
     if (ctx.sessionQuery?.readSession) {
       setSessionHistoryReader(sessionId, async () => {
-        const snapshot = await ctx.sessionQuery.readSession(sessionId);
+        const snapshot = await readSessionWithTimeout(sessionId, COMMAND_DEADLINE_MS);
         if (snapshot?.session?.id !== sessionId) throw new Error("DSH returned history for another session");
+        if (isSubagentMeta(snapshot.session)) {
+          markSubagent(sessionId, parentSessionFromMeta(snapshot.session) ?? null);
+          throw new Error("only primary user sessions can sync or enable history");
+        }
         return snapshot;
       });
     }
@@ -223,21 +489,53 @@ export function apply(ctx) {
             const command = parseCommand(`/everos:${name}${rawInput}`);
             if (!command || command.error) return { kind: "error", text: command?.error ?? "EverOS: invalid command." };
             const sessionId = bindHistory(agent);
-            const config = loadConfig();
+            const readOnlyCfg = loadConfig(process.env, { readOnly: true });
+            const inheritedBaseline = preStepBaselineStore.getStore();
+            const useInherited = Boolean(
+              inheritedBaseline && inheritedBaseline.sessionId === sessionId && inheritedBaseline.name === name,
+            );
+            const before = useInherited ? inheritedBaseline.before : readStateDetail(readOnlyCfg.dataDir, sessionId);
+            const beforeConn = useInherited ? inheritedBaseline.beforeConn : connectionKey(readOnlyCfg);
+            // Never block /everos-off on an async sessionQuery lookup.
+            const role = name === "off"
+              ? { role: subagentSessions.has(sessionId) ? "subagent" : "primary", isSubagent: subagentSessions.has(sessionId), parentSession: null, unresolved: false }
+              : await resolveSessionRole(sessionId, agent, { withParents: name === "status" });
+            if (name !== "off" && name !== "status" && role.role !== "primary") {
+              return { kind: "error", text: "EverOS: only primary user sessions can change connection, destination, or sync settings." };
+            }
+            if (name === "status" && (role.role === "unknown" || (role.role === "subagent" && role.unresolved))) {
+              return { kind: "error", text: "EverOS: could not verify this session's role or parent privacy status." };
+            }
+            const config = (name === "status" || name === "off" || role.role !== "primary") ? readOnlyCfg : loadConfig();
+            const baselineCfg = useInherited ? inheritedBaseline.beforeCfg : readOnlyCfg;
+            const effectiveBeforeConn = isEquivalentLegacyMigration(baselineCfg, config)
+              ? connectionKey(config)
+              : beforeConn;
             if (name === "sync" || name === "on") {
               if (!ctx.sessionQuery?.readSession) throw new Error("DSH session history service is unavailable; settings were not changed");
-              const before = readStateDetail(config.dataDir, sessionId);
-              if (!before.ok) throw new Error("session state is unreadable; settings were not changed");
+              if (name === "sync" && !before.ok) throw new Error("session state is unreadable; settings were not changed");
+              const mid = readStateDetail(config.dataDir, sessionId);
+              if (!sameStateBaseline(before, mid)
+                  || connectionKey(loadConfig(process.env, { readOnly: true })) !== effectiveBeforeConn) {
+                throw new Error("session privacy settings changed while reading history; retry the command");
+              }
               await scanCompactions(sessionId);
               signal?.throwIfAborted();
               const current = readStateDetail(config.dataDir, sessionId);
-              if (!current.ok || (current.state.privacyGen ?? 0) !== (before.state.privacyGen ?? 0)) {
+              if (!sameStateBaseline(before, current)
+                  || connectionKey(loadConfig(process.env, { readOnly: true })) !== effectiveBeforeConn) {
                 throw new Error("session privacy settings changed while reading history; retry the command");
+              }
+            } else if (name === "personal" && before.ok) {
+              const current = readStateDetail(config.dataDir, sessionId);
+              if (!sameStateBaseline(before, current)
+                  || connectionKey(loadConfig(process.env, { readOnly: true })) !== effectiveBeforeConn) {
+                throw new Error("session privacy settings changed while starting; retry the command");
               }
             }
             const result = await runCommand(command, {
               session_id: sessionId, cwd: agentCwd(agent), transcript_path: sessionId,
-            }, { config, debug });
+            }, { config, debug, primary: role.role === "primary", parentSession: role.parentSession });
             return { kind: "success", text: result.stop };
           } catch (error) {
             return { kind: "error", text: `EverOS: ${error.message}.` };
@@ -275,10 +573,21 @@ export function apply(ctx) {
         },
         async execute(args, exec) {
           const agent = exec?.agent;
+          const sid = agentSessionId(agent);
+          const allowedInSubagent = isSubagentAllowedTool(def.name);
+          const role = await resolveSessionRole(sid, agent, { withParents: allowedInSubagent });
+          if (role.role === "unknown") {
+            return { ok: false, text: "EverOS: could not verify this session's role; memory tools are paused until the host responds." };
+          }
+          if (role.role === "subagent" && allowedInSubagent && role.unresolved) {
+            return { ok: false, text: "EverOS: could not verify parent session privacy; memory tools are paused." };
+          }
           const res = await executeNativeTool(def.name, args ?? {}, {
             cwd: agentCwd(agent),
-            hostSessionId: agentSessionId(agent),
+            hostSessionId: sid,
             signal: exec?.signal,
+            primary: role.role === "primary",
+            parentSession: role.parentSession,
           });
           return { ok: res.ok, text: res.text };
         },
@@ -288,7 +597,13 @@ export function apply(ctx) {
 
   ctx.on("agent/created", ({ agent } = {}) => {
     if (!agent) return;
-    const sid = bindHistory(agent);
+    const sid = agentSessionId(agent);
+    if (isSubagentMeta(agent)) {
+      markSubagent(sid, parentSessionFromMeta(agent) ?? UNRESOLVED_PARENT);
+      debug(`agent/created: ignoring subagent session ${sid}`);
+      return;
+    }
+    bindHistory(agent);
     const explicit = agent?.cwd ?? agent?.session?.header?.cwd ?? agent?.session?.meta?.cwd;
     if (explicit || !sessionCwds.has(sid)) {
       sessionCwds.set(sid, explicit ?? process.cwd());
@@ -299,40 +614,93 @@ export function apply(ctx) {
     const decision = await next();
     if (!decision || decision.kind !== "enter") return decision;
     try {
-      const config = loadConfig();
-      const sessionId = bindHistory(payload?.agent);
-      const cwd = agentCwd(payload?.agent, sessionCwds.get(sessionId));
-      sessionCwds.set(sessionId, cwd);
+      const sessionId = agentSessionId(payload?.agent);
       const msgs = Array.isArray(decision.messages) ? decision.messages : [];
       const userMsgs = msgs.filter(isUserMessage);
       const prompt = userMsgs.map((m) => extractText(m?.content)).filter(Boolean).join("\n").trim();
-      const chunks = [];
 
-      // Legacy plain-text forms use the same human registry and never need a model reply.
+      // Parse control/private input and snapshot privacy generation BEFORE any
+      // async sessionQuery lookup so an older text /on can never overwrite a
+      // newer /off and credentials never leak to the model in subagents.
       const command = parseCommand(prompt);
+      const isSetupCmd = ["profile", "confirm", "web"].includes(command?.name);
       const privateMessage = privateInput(prompt);
-      if (privateMessage && invitationForAssistant(prompt)) return decision;
-      if ((privateMessage || ["profile", "confirm", "web"].includes(command?.name)) &&
-          (!ctx.commands?.execute || userMsgs.length !== 1 || userMsgs[0].source?.kind !== "human")) {
+      const readOnlyCfg = loadConfig(process.env, { readOnly: true });
+      const entryBefore = readStateDetail(readOnlyCfg.dataDir, sessionId);
+      const entryConn = connectionKey(readOnlyCfg);
+
+      if (!isSetupCmd && privateMessage && invitationForAssistant(prompt)) {
+        if (!isSubagentMeta(payload?.agent) && !subagentSessions.has(sessionId)) {
+          activeTurnBySession.delete(sessionId);
+          if (nonEmptySessionId(sessionId)) {
+            recordTurnAuth(readOnlyCfg.dataDir, sessionId, userMsgs.at(-1)?.id ?? null, { denied: true, protect: true });
+          }
+        }
+        return decision;
+      } else if (isSetupCmd || privateMessage) {
+        if (isSubagentMeta(payload?.agent) || subagentSessions.has(sessionId)) {
+          return { kind: "reject" };
+        }
+        if (!ctx.commands?.execute || userMsgs.length !== 1 || userMsgs[0].source?.kind !== "human") {
+          return { kind: "reject" };
+        }
+        if (privateMessage && !command) {
+          // Pre-step is too late to submit an invitation as a new command:
+          // doing so would copy the raw credential into the command ledger.
+          return { kind: "reject" };
+        }
+      }
+
+      const role = command?.name === "off"
+        ? { role: (isSubagentMeta(payload?.agent) || subagentSessions.has(sessionId)) ? "subagent" : "primary", isSubagent: isSubagentMeta(payload?.agent) || subagentSessions.has(sessionId), parentSession: null, unresolved: false }
+        : await resolveSessionRole(sessionId, payload?.agent, { withParents: command?.name === "status" });
+
+      if ((isSetupCmd || (privateMessage && !invitationForAssistant(prompt))) && role.role !== "primary") {
         return { kind: "reject" };
       }
-      if (privateMessage && !command) {
-        // Pre-step is too late to submit an invitation as a new command:
-        // doing so would copy the raw credential into the command ledger.
-        return { kind: "reject" };
-      }
+
       if (command && ctx.commands?.execute) {
+        if (command.name !== "off" && command.name !== "status" && role.role !== "primary") {
+          return { kind: "reject" };
+        }
+        let baseline = null;
+        if (["sync", "on", "personal", "resume"].includes(command.name)) {
+          const mid = readStateDetail(readOnlyCfg.dataDir, sessionId);
+          if ((command.name === "sync" && !entryBefore.ok)
+              || !sameStateBaseline(entryBefore, mid)
+              || connectionKey(loadConfig(process.env, { readOnly: true })) !== entryConn) {
+            return { kind: "reject" };
+          }
+          baseline = { sessionId, name: command.name, before: entryBefore, beforeConn: entryConn, beforeCfg: readOnlyCfg };
+        }
         // Preserve the exact suffix, including invalid sync options, for registry validation.
         const line = command.name === "web" ? (command.error ? "/everos-web invalid" : ("/everos-web " + (command.code ?? "")).trim()) : literalInput(prompt).replace(/^(?:[/$]everos:|\/?everos\s+)(off|on|personal|status|sync|confirm|profile)/i, "/everos-$1");
         try {
-          await ctx.commands.execute(payload.agent, line, [], payload.signal ?? new AbortController().signal);
+          await preStepBaselineStore.run(baseline, () =>
+            ctx.commands.execute(payload.agent, line, [], payload.signal ?? new AbortController().signal),
+          );
         } catch {
           return { kind: "reject" };
         }
         return { kind: "reject" };
       }
 
-      if (!noticed.has(sessionId)) {
+      if (role.role !== "primary" && command?.name !== "off" && command?.name !== "status") {
+        debug(`agent/pre-step skipped (${role.role} session ${sessionId})`);
+        return decision;
+      }
+
+      const config = (command?.name === "status" || command?.name === "off" || role.role !== "primary") ? readOnlyCfg : loadConfig();
+      const effectiveEntryConn = isEquivalentLegacyMigration(readOnlyCfg, config)
+        ? connectionKey(config)
+        : entryConn;
+      if (role.role === "primary") bindHistory(payload?.agent);
+      const cwd = agentCwd(payload?.agent, sessionCwds.get(sessionId));
+      if (role.role === "primary") sessionCwds.set(sessionId, cwd);
+      const chunks = [];
+
+      const skipInitialNotice = command?.name === "off" || command?.name === "status";
+      if (role.role === "primary" && !skipInitialNotice && !noticed.has(sessionId)) {
         noticed.add(sessionId);
         const notice = await sessionNotice({ session_id: sessionId, cwd }, { config, debug, nativeOnly: true });
         if (notice?.message) chunks.push(notice.message);
@@ -340,15 +708,31 @@ export function apply(ctx) {
       }
 
       if (prompt) {
-        const cmd = parseCommand(prompt);
+        const cmd = command;
         if (cmd) {
-          const res = await runCommand(
-            cmd,
-            { session_id: sessionId, cwd, prompt, transcript_path: sessionId },
-            { config, debug },
-          );
-          if (res?.stop) chunks.push(`[EverOS command result — tell the user verbatim]\n${res.stop}`);
-          if (res?.additionalContext) chunks.push(res.additionalContext);
+          if (cmd.name !== "off" && cmd.name !== "status" && role.role !== "primary") {
+            chunks.push("[EverOS command result — tell the user verbatim]\nEverOS: only primary user sessions can change connection, destination, or sync settings.");
+          } else if (cmd.name === "status" && (role.role === "unknown" || (role.role === "subagent" && role.unresolved))) {
+            chunks.push("[EverOS command result — tell the user verbatim]\nEverOS: could not verify this session's role or parent privacy status.");
+          } else {
+            if (["sync", "on", "personal", "resume"].includes(cmd.name)) {
+              const mid = readStateDetail(config.dataDir, sessionId);
+              if ((cmd.name === "sync" && !entryBefore.ok)
+                  || !sameStateBaseline(entryBefore, mid)
+                  || connectionKey(loadConfig(process.env, { readOnly: true })) !== effectiveEntryConn) {
+                chunks.push("[EverOS command result — tell the user verbatim]\nEverOS: session privacy settings changed while starting; retry the command.");
+                const wrapped = `<everos_context>\n${chunks.join("\n\n")}\n</everos_context>`;
+                return { ...decision, messages: injectContextIntoMessages(msgs, wrapped) };
+              }
+            }
+            const res = await runCommand(
+              cmd,
+              { session_id: sessionId, cwd, prompt, transcript_path: sessionId },
+              { config, debug, primary: role.role === "primary", parentSession: role.parentSession },
+            );
+            if (res?.stop) chunks.push(`[EverOS command result — tell the user verbatim]\n${res.stop}`);
+            if (res?.additionalContext) chunks.push(res.additionalContext);
+          }
         } else {
           stepSeq += 1;
           const turnId = userMsgs.at(-1)?.id ?? `dsh_${Date.now()}_${stepSeq}`;
@@ -374,8 +758,19 @@ export function apply(ctx) {
   ctx.on("tools/pre-execute", async (exec, next) => {
     const toolName = String(exec?.name ?? "");
     if (isEverosToolName(toolName)) {
-      const config = loadConfig();
-      const deny = checkToolAllowed(toolName, exec?.args ?? exec?.arguments ?? {}, agentSessionId(exec?.agent), config);
+      const config = loadConfig(process.env, { readOnly: true });
+      const sid = agentSessionId(exec?.agent);
+      const allowedInSubagent = isSubagentAllowedTool(toolName);
+      const role = await resolveSessionRole(sid, exec?.agent, { withParents: allowedInSubagent });
+      if (role.role === "unknown") {
+        return { kind: "deny", reason: "EverOS: could not verify this session's role; memory tools are paused until the host responds." };
+      }
+      if (role.role === "subagent" && allowedInSubagent && role.unresolved) {
+        return { kind: "deny", reason: "EverOS: could not verify parent session privacy; memory tools are paused." };
+      }
+      const deny = checkToolAllowed(toolName, exec?.args ?? exec?.arguments ?? {}, sid, config, {
+        primary: role.role === "primary", parentSession: role.parentSession,
+      });
       if (deny) return { kind: "deny", reason: deny };
     }
     return next();
@@ -384,36 +779,48 @@ export function apply(ctx) {
   ctx.on("session/event", (session, event) => {
     if (!session || !event?.type) return;
     const sessionId = String(session.id ?? "dsh-session");
+    if (isSubagentMeta(session) || subagentSessions.has(sessionId)) {
+      markSubagent(sessionId, parentSessionFromMeta(session) ?? UNRESOLVED_PARENT);
+      return;
+    }
     if (session.meta?.cwd) sessionCwds.set(sessionId, session.meta.cwd);
     const data = event.data && typeof event.data === "object" ? event.data : {};
     const eventTs = event.time ?? event.ts ?? Date.now();
     const seqId = event.seq !== undefined ? `seq_${event.seq}` : undefined;
 
     if (event.type === "compaction/summary" || event.type === "session/compacted" || event.type === "context/compacted" || event.type === "compaction") {
-      const config = loadConfig();
       const cwd = sessionCwds.get(sessionId) ?? process.cwd();
-      const write = recordLive({ config, hostSessionId: sessionId, cwd, debug }, async state => {
-        const cmp = recordCompaction(sessionId, {
-          id: data.compactionId ?? data.id ?? event.id ?? seqId,
-          entryIndex: event.seq,
-          ts: parseTimestampMs(eventTs),
-          summary: state.hadOffGap ? "" : (data.summary ?? data.content ?? ""),
-        });
-        if (!cmp) return;
-        const scan = await scanCompactions(sessionId);
-        const cleanup = firstCleanupStartIndex(scan);
-        const blank = Boolean(state.hadOffGap) || (Number.isInteger(event.seq) ? cmp.entryIndex >= cleanup : cleanup < Infinity);
-        return {
-          compaction: cmp, scan, transcriptPath: sessionId,
-          tagged: [{ message: compactionMessage(cmp, { empty: blank }), entryIndex: cmp.entryIndex, compactionId: cmp.id }],
-        };
-      }).catch(error => debug("compaction capture failed: " + error.message));
+      const write = isConfirmedPrimarySession(sessionId, session)
+        .then((isPrimary) => {
+          if (!isPrimary) {
+            clearSessionEvents(sessionId);
+            return 0;
+          }
+          const config = loadConfig();
+          return recordLive({ config, hostSessionId: sessionId, cwd, debug }, async (state) => {
+            const cmp = recordCompaction(sessionId, {
+              id: data.compactionId ?? data.id ?? event.id ?? seqId,
+              entryIndex: event.seq,
+              ts: parseTimestampMs(eventTs),
+              summary: state.hadOffGap ? "" : (data.summary ?? data.content ?? ""),
+            });
+            if (!cmp) return;
+            const scan = await scanCompactions(sessionId);
+            const cleanup = firstCleanupStartIndex(scan);
+            const blank = Boolean(state.hadOffGap) || (Number.isInteger(event.seq) ? cmp.entryIndex >= cleanup : cleanup < Infinity);
+            return {
+              compaction: cmp, scan, transcriptPath: sessionId,
+              tagged: [{ message: compactionMessage(cmp, { empty: blank }), entryIndex: cmp.entryIndex, compactionId: cmp.id }],
+            };
+          });
+        })
+        .catch((error) => debug(`compaction capture failed: ${error.message}`));
       trackWrite(sessionId, write);
       return;
     }
 
     if (event.type === "user/message") {
-      const config = loadConfig();
+      const config = loadConfig(process.env, { readOnly: true });
       const detail = readStateDetail(config.dataDir, sessionId);
       if (!captureEnabled(detail)) return;
       // Skip DSH synthetic user-role messages (e.g., <system-reminder>, <available_skills>)
@@ -447,7 +854,7 @@ export function apply(ctx) {
       return;
     }
     if (event.type === "assistant/message") {
-      const config = loadConfig();
+      const config = loadConfig(process.env, { readOnly: true });
       const detail = readStateDetail(config.dataDir, sessionId);
       if (!captureEnabled(detail)) return;
       const msg = data.message ?? event.message ?? data;
@@ -462,7 +869,7 @@ export function apply(ctx) {
       return;
     }
     if (event.type === "tool/result") {
-      const config = loadConfig();
+      const config = loadConfig(process.env, { readOnly: true });
       const detail = readStateDetail(config.dataDir, sessionId);
       if (!captureEnabled(detail)) return;
       const msg = data.message ?? event.message ?? data;
@@ -477,8 +884,8 @@ export function apply(ctx) {
       return;
     }
     if (event.type === "turn/end") {
-      const config = loadConfig();
-      if (!isConnected(config)) {
+      const readOnlyCfg = loadConfig(process.env, { readOnly: true });
+      if (!isConnected(readOnlyCfg)) {
         clearTurnBuffer(sessionId);
         return;
       }
@@ -487,27 +894,48 @@ export function apply(ctx) {
       // Detach synchronously so a subsequent turn cannot enter this read.
       const read = takeSessionTurn(sessionId);
       const cwd = sessionCwds.get(sessionId) ?? process.cwd();
-      const writePromise = recordLive({
-        config, hostSessionId: sessionId, cwd, turnId, debug, scheduleIdleTimer: true,
-      }, async () => {
-        if (!read({ userId: config.subject ?? "user", agentId: AGENT_NAME, turnKey }).length) return;
-        const scan = await scanCompactions(sessionId);
-        const capturedTurn = turnId ?? scan.turnOrder.at(-1);
-        const tagged = turnToTaggedMessages(scan, capturedTurn, {
-          userId: config.subject ?? "user", agentId: AGENT_NAME,
-        });
-        if (!tagged.length) return;
-        return { scan, transcriptPath: sessionId, turnId: capturedTurn, tagged };
-      }).catch(error => debug("turn/end capture failed: " + error.message));
+      const writePromise = isConfirmedPrimarySession(sessionId, session)
+        .then((isPrimary) => {
+          if (!isPrimary) {
+            clearSessionEvents(sessionId);
+            return 0;
+          }
+          const config = loadConfig();
+          return recordLive({
+            config, hostSessionId: sessionId, cwd, turnId, debug, scheduleIdleTimer: true,
+          }, async () => {
+            if (!read({ userId: config.subject ?? "user", agentId: AGENT_NAME, turnKey }).length) return;
+            const scan = await scanCompactions(sessionId);
+            const capturedTurn = turnId ?? scan.turnOrder.at(-1);
+            const tagged = turnToTaggedMessages(scan, capturedTurn, {
+              userId: config.subject ?? "user", agentId: AGENT_NAME,
+            });
+            if (!tagged.length) return;
+            return { scan, transcriptPath: sessionId, turnId: capturedTurn, tagged };
+          });
+        })
+        .catch((error) => debug(`turn/end capture failed: ${error.message}`));
       trackWrite(sessionId, writePromise);
     }
   });
 
-  const finalizeSession = async (sessionId, ending) => {
+  const finalizeSession = async (sessionId, ending, obj) => {
     try {
       const pending = pendingWrites.get(sessionId);
       if (pending?.size) {
         await Promise.allSettled([...pending]);
+      }
+      if (!(await isConfirmedPrimarySession(sessionId, obj))) {
+        if (ending) {
+          clearSessionEvents(sessionId);
+          activeTurnBySession.delete(sessionId);
+          noticed.delete(sessionId);
+          sessionCwds.delete(sessionId);
+          pendingWrites.delete(sessionId);
+          subagentSessions.delete(sessionId);
+          primarySessions.delete(sessionId);
+        }
+        return;
       }
       if (!ending) return; // session/flush is a persistence checkpoint; only seal on disposal
       const config = loadConfig();
@@ -517,6 +945,8 @@ export function apply(ctx) {
       noticed.delete(sessionId);
       sessionCwds.delete(sessionId);
       pendingWrites.delete(sessionId);
+      subagentSessions.delete(sessionId);
+      primarySessions.delete(sessionId);
       pruneState(config.dataDir);
     } catch (error) {
       debug(`finalizeSession failed: ${error.message}`);
@@ -525,12 +955,12 @@ export function apply(ctx) {
 
   ctx.on("session/flush", async (session) => {
     if (!session) return;
-    await finalizeSession(String(session.id ?? "dsh-session"), false);
+    await finalizeSession(String(session.id ?? "dsh-session"), false, session);
   });
 
   ctx.on("agent/disposed", ({ agent } = {}) => {
     if (!agent) return;
-    void finalizeSession(agentSessionId(agent), true);
+    void finalizeSession(agentSessionId(agent), true, agent);
   });
 }
 

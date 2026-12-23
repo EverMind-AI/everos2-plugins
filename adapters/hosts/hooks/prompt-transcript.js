@@ -1,5 +1,6 @@
 import { hasMemoryCleanupCall, isSetupMessage, redactInviteCodes } from "#everos/credentials";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -23,6 +24,60 @@ export function parseTranscript(text) {
     }
   }
   return entries;
+}
+
+/**
+ * Detect Claude Code subagent transcripts even when a host version omits
+ * `agent_id` on hook stdin: either the transcript's immediate parent directory
+ * is `subagents`, its filename matches `agent-*.jsonl`, or its first record
+ * carrying `isSidechain` (or first user/assistant record) marks `isSidechain: true`.
+ */
+export async function isSubagentTranscript(filePath) {
+  if (!filePath || typeof filePath !== "string") return false;
+  const normalized = filePath.replace(/\\/g, "/");
+  const base = path.posix.basename(normalized);
+  const parentDir = path.posix.basename(path.posix.dirname(normalized));
+  if (/^agent-[^/]+\.jsonl$/i.test(base) || parentDir.toLowerCase() === "subagents") {
+    return true;
+  }
+  let handle;
+  try {
+    handle = await fs.open(filePath, "r");
+    const chunk = Buffer.allocUnsafe(8192);
+    const pieces = [];
+    let pos = 0;
+    const maxBytes = 65536;
+    while (pos < maxBytes) {
+      const toRead = Math.min(chunk.length, maxBytes - pos);
+      const { bytesRead } = await handle.read(chunk, 0, toRead, pos);
+      if (bytesRead <= 0) break;
+      pieces.push(Buffer.from(chunk.subarray(0, bytesRead)));
+      pos += bytesRead;
+    }
+    const text = Buffer.concat(pieces).toString("utf8").replace(/^\uFEFF/, "");
+    for (const rawLine of text.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!row || typeof row !== "object") continue;
+      if (typeof row.isSidechain === "boolean") {
+        return row.isSidechain === true;
+      }
+      if (row.type === "user" || row.type === "assistant") {
+        return row.isSidechain === true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
 }
 
 /**
@@ -568,6 +623,7 @@ export function scanToTaggedMessages(
   const knownByTurn = new Map();
   const turnFirstIndex = new Map();
   const cleanupTurns = new Set();
+  let firstCleanupStart = Infinity;
   let anonTurnId = null;
   let anonSeq = 0;
 
@@ -575,6 +631,9 @@ export function scanToTaggedMessages(
     if (event.kind === "compaction") {
       staged.push({ kind: "compaction", compaction: event.compaction });
       continue;
+    }
+    if (Number.isInteger(event.privateTurnStart)) {
+      firstCleanupStart = Math.min(firstCleanupStart, event.privateTurnStart);
     }
     if (event.turnId) anonTurnId = null;
     const tid = event.turnId ?? "__none__";
@@ -634,7 +693,6 @@ export function scanToTaggedMessages(
     }
   }
 
-  let firstCleanupStart = Infinity;
   for (const tid of cleanupTurns) {
     firstCleanupStart = Math.min(firstCleanupStart, turnFirstIndex.get(tid) ?? Infinity);
   }
@@ -683,6 +741,7 @@ export function turnToTaggedMessages(
   const checkCleanupBefore = Boolean(allowedCompactions?.size && !emptyCompactionSummary);
   const turnFirstIndex = new Map();
   const cleanupTurns = new Set();
+  let firstCleanupStart = Infinity;
   let anonTurnId = null;
   let anonSeq = 0;
   let isCleanup = false;
@@ -697,6 +756,9 @@ export function turnToTaggedMessages(
     if (event.turnId) anonTurnId = null;
     if (event.turnId !== turnId) {
       if (checkCleanupBefore && event.startIndex <= upper) {
+        if (Number.isInteger(event.privateTurnStart)) {
+          firstCleanupStart = Math.min(firstCleanupStart, event.privateTurnStart);
+        }
         const tid = event.turnId ?? "__none__";
         if (!priorKnownByTurn.has(tid)) priorKnownByTurn.set(tid, new Set());
         const rawCleanupCalls = [];
@@ -748,6 +810,10 @@ export function turnToTaggedMessages(
       }
       continue;
     }
+    if (Number.isInteger(event.privateTurnStart)) {
+      isCleanup = true;
+      cleanupTurns.add(turnId);
+    }
     let rawTargetCleanup = false;
     const rows = toEverosMessagesIndexed(event.entries, event.entryIndices, {
       userId,
@@ -769,7 +835,6 @@ export function turnToTaggedMessages(
   }
   if (isCleanup) return [];
 
-  let firstCleanupStart = Infinity;
   for (const tid of cleanupTurns) {
     firstCleanupStart = Math.min(firstCleanupStart, turnFirstIndex.get(tid) ?? Infinity);
   }

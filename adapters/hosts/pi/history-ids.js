@@ -81,7 +81,7 @@ export async function readLegacyAliases(config, sessionId, entries) {
   const guard = () => {
     const current = readStateDetail(config.dataDir, sessionId);
     if (!initial.ok || !current.ok || (current.state.privacyGen ?? 0) !== (initial.state.privacyGen ?? 0)
-      || connectionKey(loadConfig()) !== connKey) {
+      || connectionKey(loadConfig(process.env, { readOnly: true })) !== connKey) {
       throw new Error("Pi sync cancelled because privacy settings or connection changed");
     }
   };

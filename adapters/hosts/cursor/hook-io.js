@@ -58,9 +58,12 @@ function normalizeCursorInput(raw, eventName) {
   } else if (!toolInput || typeof toolInput !== "object" || Array.isArray(toolInput)) {
     toolInput = {};
   }
+  const hookEvent = raw.hook_event_name ?? eventName;
+  const isSubagentEvent = hookEvent === "subagentStart" || hookEvent === "subagentStop";
   return {
     ...raw,
-    hook_event_name: raw.hook_event_name ?? eventName,
+    hook_event_name: hookEvent,
+    ...(isSubagentEvent ? { primary: false } : {}),
     session_id: raw.conversation_id ?? raw.session_id ?? raw.generation_id ?? "unknown",
     cwd: explicitCwd ?? process.cwd(),
     explicit_cwd: explicitCwd,
@@ -90,7 +93,7 @@ export async function runHook(eventName, handler) {
 
   let config;
   try {
-    config = loadConfig();
+    config = loadConfig(process.env, { readOnly: true });
   } catch (error) {
     process.stderr.write(`[everos:cursor:${eventName}] config failed: ${error?.message ?? error}\n`);
     process.exit(0);

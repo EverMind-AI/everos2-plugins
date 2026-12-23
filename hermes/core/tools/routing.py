@@ -52,12 +52,20 @@ def bind_call(
     opened: bool,
     known: bool,
     project: str | None,
+    primary: bool = True,
 ) -> ToolCall:
     """A known empty binding must never be replaced by the current directory."""
     args = arguments.copy()
+    if not primary and (args.get("session") or args.get("caller_session_id")):
+        return ToolCall(
+            args,
+            requires_project_scope(tool, args),
+            denial=_MISMATCH,
+            reason="target_mismatch",
+        )
     destination = state["destination"]
     confirmed = state.get("personal_confirmed") is True
-    can_send = has_session and (destination != "personal" or confirmed)
+    can_send = primary and has_session and (destination != "personal" or confirmed)
     scoped = requires_project_scope(tool, args)
     if not scoped or destination not in ("project", "auto"):
         if (
@@ -73,7 +81,11 @@ def bind_call(
         known, project = True, state.get("project_id")
     elif not known and ("initial_project" in state or "project_id" in state):
         known = True
-        project = state.get("project_id", state.get("initial_project"))
+        project = (
+            state["project_id"]
+            if "project_id" in state
+            else state.get("initial_project")
+        )
     if is_other_project_read(tool, args, project):
         # The service authorizes an explicit read without the caller's local context.
         return ToolCall(args, scoped, project, omit_workspace=True)
@@ -91,7 +103,7 @@ def bind_call(
     field = session_field(tool)
     session = args.get(field)
     if (target and target not in ("current", project)) or (
-        tool != "memory_audit" and session and session != own_session
+        tool != "memory_audit" and session and (not primary or session != own_session)
     ):
         return ToolCall(
             args, scoped, project, denial=_MISMATCH, reason="target_mismatch"
@@ -117,10 +129,15 @@ def repair_field(tool: str, call: ToolCall, own_session: str) -> str | None:
     return None
 
 
-def may_repair(state: dict[str, Any], generation: int) -> bool:
-    return permits_request(state, generation) and state["destination"] in (
-        "project",
-        "auto",
+def may_repair(state: dict[str, Any], generation: int, *, primary: bool = True) -> bool:
+    return (
+        primary
+        and permits_request(state, generation)
+        and state["destination"]
+        in (
+            "project",
+            "auto",
+        )
     )
 
 

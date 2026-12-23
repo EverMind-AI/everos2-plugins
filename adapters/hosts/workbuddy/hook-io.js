@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sessionEvent } from "#everos/host-input";
 import { runHook as runBaseHook } from "../hooks/hook-io.js";
 import { parseCommand } from "../../../core/tools/command-input.js";
 import { privateInput } from "../../../core/onboarding/private-input.js";
@@ -16,6 +17,7 @@ async function turnWorkspace(input) {
   for (let i = lines.length - 1; i >= 0; i--) {
     let row;
     try { row = JSON.parse(lines[i]); } catch { return; }
+    if (row?.isSidechain === true) continue;
     if (row?.type !== "message" || row.role !== "user") continue;
     if (row.sessionId !== input.session_id || !isWorkspace(row.cwd)) return;
     if (input.prompt_id && input.prompt_id !== row.id) return;
@@ -25,6 +27,10 @@ async function turnWorkspace(input) {
 
 export function runHook(event, handler) {
   return runBaseHook(event, async (input, ctx) => {
+    if (!sessionEvent(input).primary && ["SessionStart", "Stop", "SessionEnd", "PreCompact"].includes(event)) {
+      ctx.debug(`${event}: skipping subagent session`);
+      return undefined;
+    }
     if (isWorkspace(input.cwd) || !["SessionStart", "UserPromptSubmit", "Stop"].includes(event)) {
       return handler(input, ctx);
     }
@@ -34,7 +40,7 @@ export function runHook(event, handler) {
     }
     if (event === "UserPromptSubmit") {
       const prompt = userText(input.prompt ?? "");
-      if (privateInput(prompt) || ["off", "on", "personal"].includes(parseCommand(prompt)?.name)) {
+      if (privateInput(prompt) || ["off", "on", "personal", "profile", "confirm", "web"].includes(parseCommand(prompt)?.name)) {
         return handler(input, ctx);
       }
     }

@@ -13,6 +13,7 @@ import { assistantScope, createClient } from "#everos/memory-client";
 import { welcome, introductionFor } from "../onboarding/onboarding-outcome.js";
 import { originalConversation, applicationNotice } from "../onboarding/pending-join.js";
 import { localStatusReason, sessionBinding, switchHint } from "../memory/session-policy.js";
+import { effectiveToolState } from "./tool-access.js";
 import { readStateDetail, connectionKey } from "#everos/session-store";
 import { pairingStatus } from "#everos/authorization";
 import { resumeApplications } from "../onboarding/claim-credential.js";
@@ -61,7 +62,7 @@ export async function runWorkspaceTool(name, args, options) {
 // A preview is public. The approval is private to one invocation, never a
 // tool argument. Re-run all reads on the original target after the choice.
 async function execute(name, args, options, approved) {
-  let { config, cwd, signal, hooks, readHooks, sessionId, env = process.env, agent = AGENT_NAME, ask } = options;
+  let { config, cwd, signal, hooks, readHooks, sessionId, env = process.env, agent = AGENT_NAME, ask, primary = true, parentSession = null } = options;
   const steps = [];
   const stop = reason => { throw Object.assign(new Error(), { reason }); };
   const response = (value, ok = true) => {
@@ -96,8 +97,9 @@ async function execute(name, args, options, approved) {
     }
     if (status) {
       if (Object.values(args).some(value => !value.trim())) stop("Invalid status request.");
-      const detail = readStateDetail(config.dataDir, sessionId || "unknown");
-      const local = localStatusReason(detail, connectionKey(config));
+      const connKey = connectionKey(config);
+      const detail = effectiveToolState(config.dataDir, sessionId || "unknown", { primary, parentSession, connection: connKey });
+      const local = localStatusReason(detail, connKey);
       if (local) return { local: true, ...response({ ...runtime, connection: local, capture: "paused", recall: "paused",
         ...(local === "target_paused" && { target_paused: true }),
         ...(detail.ok && { upload: detail.state.upload }),
@@ -106,7 +108,7 @@ async function execute(name, args, options, approved) {
           : "Session state unreadable. No remote status was checked." }) };
     }
     if (args.confirm !== undefined && !/^[a-f0-9]{24}$/.test(args.confirm)) stop("Invalid plan value. Preview again.");
-    const progress = status ? await resumeApplications({config, env, signal, trigger: "status", projectId: args.project_id}) : [];
+    const progress = status && primary ? await resumeApplications({config, env, signal, trigger: "status", projectId: args.project_id}) : [];
     if (progress.length) {
       runtime.progress = progress;
       const notice = applicationNotice(progress, useChinese(config, env));
@@ -167,7 +169,7 @@ async function execute(name, args, options, approved) {
       if (requested) runtime.requested_project = {
         project_id:requested.id, project_name:displayName(requested, config.key), access:requested.access,
       };
-      if (args.purpose === "continue" && membership && !pairing) {
+      if (primary && args.purpose === "continue" && membership && !pairing) {
         // A single accessible project is not proof that this conversation
         // applied to it. Resume only an unambiguous original application.
         const matches = originalConversation(config, sessionId);
@@ -183,8 +185,8 @@ async function execute(name, args, options, approved) {
       let sessionProject, paused = false;
       let allowLookup = Boolean(membership) && !sessionId;
       if (sessionId && membership) {
-        const {ok, state} = readStateDetail(config.dataDir, sessionId);
         const key = connectionKey(config);
+        const { ok, state } = effectiveToolState(config.dataDir, sessionId, { primary, parentSession, connection: key });
         const switched = ok && (sessionBinding(state, key) === "pause" || state.targetPaused);
         allowLookup = ok && !switched && state.destination !== "personal";
         if (ok && (switched || !state.upload || state.autoPaused)) {
@@ -206,7 +208,7 @@ async function execute(name, args, options, approved) {
           }
         }
       }
-      if (allowLookup && !pairing) {
+      if (primary && allowLookup && !pairing) {
         runtime.project_reads = "On an explicit project question, check access with everos_connector(action=list) alone. " +
           "Match the name and use the returned id as project_id for a read. Ask only to resolve ambiguity. " +
           "No conversation assignment, repository or automatic recording is required. Never ask for an ID. " +

@@ -21,8 +21,17 @@ import { AGENT_NAME, CAPTURE_DEADLINE_MS } from "../../ports/constants.js";
 
 // The host supplies the turn reader. Check recording before invoking it,
 // after reading the transcript and again before committing each batch.
-export async function captureTurn({ id: sessionId, transcript: transcriptPath, cwd, turn: requestedTurn },
+export async function captureTurn({ id: sessionId, transcript: rawTranscriptPath, cwd, turn: requestedTurn, primary = true },
   { config, debug }, reader) {
+  const transcriptPath = typeof rawTranscriptPath === "string" && rawTranscriptPath.trim() ? rawTranscriptPath : null;
+  if (primary === false) {
+    debug("subagent session; skipping capture");
+    return undefined;
+  }
+  if (transcriptPath && await reader.isSubagent?.(transcriptPath)) {
+    debug("subagent transcript; skipping capture");
+    return undefined;
+  }
   const initDetail = sessionId ? readStateDetail(config.dataDir, sessionId) : { ok: true, state: { upload: true } };
   if (!initDetail.ok) {
     debug("session state is unreadable; skipping capture for safety");

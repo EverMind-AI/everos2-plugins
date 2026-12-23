@@ -1,5 +1,8 @@
 #!/usr/bin/env node
+import { loadConfig } from "./lib/config.js";
+import { sessionEvent } from "./lib/host-input.js";
 import { runHook } from "./lib/hook-io.js";
+import * as transcript from "./lib/transcript.js";
 import { sessionNotice } from "./lib/notice.js";
 
 // One line: where this session goes (uploaded or not, into which project), or,
@@ -8,7 +11,23 @@ import { sessionNotice } from "./lib/notice.js";
 // first recall or capture.
 // In a project, the agent is also told how to work beside its teammates.
 runHook("SessionStart", async (input, ctx) => {
-  const { message, context } = await sessionNotice(input, ctx);
+  const ev = sessionEvent(input);
+  if (!ev.primary || !ev.id || ev.id === "unknown") {
+    ctx.debug("SessionStart: skipping subagent or unidentified session");
+    return undefined;
+  }
+  if (typeof transcript.inspectSubagentTranscript === "function") {
+    const info = await transcript.inspectSubagentTranscript(input.transcript_path, input, ev.parentSessionId);
+    if (info?.isSubagent || info?.unresolved) {
+      ctx.debug("SessionStart: skipping subagent or unresolved session");
+      return undefined;
+    }
+  } else if (await transcript.isSubagentTranscript?.(input.transcript_path, input)) {
+    ctx.debug("SessionStart: skipping subagent session");
+    return undefined;
+  }
+  const config = loadConfig();
+  const { message, context } = await sessionNotice(input, { ...ctx, config });
   const lines = [message].filter(Boolean);
   if (!lines.length && !context) return undefined;
   return { ...(lines.length ? { systemMessage: lines.join("\n") } : {}), ...(context ? { additionalContext: context } : {}) };

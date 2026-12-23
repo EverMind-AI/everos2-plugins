@@ -77,10 +77,19 @@ def initialize(provider: NativeProvider, session_id: str, **kwargs: Any) -> None
                 resolved_cwd = "" if _is_hermes_install_dir(proc_cwd) else proc_cwd
             except OSError:
                 resolved_cwd = ""
-    cfg = local.profiles.load_client_config()
+    cfg = (
+        local.profiles.load_client_config()
+        if ctx == "primary"
+        else local.profiles.inspect_client_config()
+    )
     hermes_home = str(kwargs.get("hermes_home") or "")
     offline_start = None
-    if not cfg.connected and not kwargs.get("resumed") and resolved_cwd:
+    if (
+        ctx == "primary"
+        and not cfg.connected
+        and not kwargs.get("resumed")
+        and resolved_cwd
+    ):
         # A first connection made during a fresh offline conversation
         # already discards all pre-join turns. Never infer this on restart.
         try:
@@ -91,12 +100,15 @@ def initialize(provider: NativeProvider, session_id: str, **kwargs: Any) -> None
                 "[everos] could not confirm a fresh offline session (%s)",
                 type(err).__name__,
             )
+    raw_parent = kwargs.get("parent_session_id") or kwargs.get("delegate_from")
+    parent_sid = raw_parent.strip() if isinstance(raw_parent, str) else ""
     with provider._lock:
         provider._session_id = sid
         provider._hermes_home = hermes_home
         provider._offline_start = offline_start
         provider._cwd = resolved_cwd
         provider._primary = ctx == "primary"
+        provider._parent_session_id = parent_sid if ctx != "primary" else ""
         provider._cfg = cfg
         if cfg.binding != provider._cfg_sig:
             provider._reset_session_caches_locked()
@@ -253,7 +265,8 @@ def on_session_switch(
         provider._resume_session(target_sid)
 
     if (
-        reason == "compression"
+        primary
+        and reason == "compression"
         and target_sid
         and target_sid != (parent_session_id or old_sid)
     ):

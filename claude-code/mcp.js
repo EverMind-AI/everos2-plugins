@@ -34,21 +34,21 @@ import { mcpClient } from "./hooks/scripts/lib/mcp-client.js";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { authorizeTool } from "./hooks/scripts/lib/tool-access.js";
+import { authorizeTool, isSubagentAllowedTool, toolPrivacyChanged, toolPrivacySnapshot } from "./hooks/scripts/lib/tool-access.js";
 import { projectToolInput } from "./hooks/scripts/lib/project-tools.js";
 import { resolveAnchors } from "./hooks/scripts/lib/anchors.js";
 import { loadConfig } from "./hooks/scripts/lib/config.js";
-import { forwardMcp, mcpFailure } from "./hooks/scripts/lib/mcp-transport.js";
+import { forwardMcp, isMissingCallingSession, mcpFailure } from "./hooks/scripts/lib/mcp-transport.js";
 import { AGENT_NAME } from "./hooks/scripts/lib/constants.js";
 import { switchPrompts } from "./hooks/scripts/lib/switch-prompt.js";
 import { JOIN_TOOL, SCOPE_TOOL, SESSION_PROJECT_TOOL } from "./hooks/scripts/lib/onboarding-tools.js";
 import { chooseRecording, assignCurrentConversation, afterProjectRead } from "./hooks/scripts/lib/onboarding-outcome.js";
-import { prepareProjectUse, useAnchors } from "./hooks/scripts/lib/invoke.js";
+import { prepareProjectUse, repairMissingBridgeSession, useAnchors } from "./hooks/scripts/lib/invoke.js";
 import { resumePairing } from "./hooks/scripts/lib/pairing-worker.js";
 import { onboarding, joinInstructions } from "./hooks/scripts/lib/connect.js";
 import { isWorkspaceTool, PROJECT_TOOLS, runWorkspaceTool, STATUS_TOOL } from "./hooks/scripts/lib/workspace.js";
 import { includesCredential } from "./hooks/scripts/lib/credentials.js";
-import { toolRefreshFile } from "./hooks/scripts/lib/state.js";
+import { connectionKey, consumeSubagentBridgeCall, readStateDetail, toolRefreshFile } from "./hooks/scripts/lib/state.js";
 import { existingAbsDir, isInsideDir } from "./hooks/scripts/lib/local-identity.js";
 import { handleInvitation } from "./hooks/scripts/lib/handle-invitation.js";
 
@@ -67,11 +67,6 @@ const HIDDEN_WHY =
 resumePairing();
 
 const { callerSession, callerTurn } = mcpContext;
-
-function accessFor(params, config) {
-  const { name, arguments: args = {}, _meta: meta } = params;
-  return authorizeTool(name, args, callerSession(meta), config, callerTurn(meta));
-}
 
 function rejectTool(id, text) {
   const result = { isError: true, content: [{ type: "text", text }] };
@@ -127,7 +122,7 @@ function idOf(line) {
 const readConfig = () => loadConfig(process.env, { readOnly: true });
 
 function configSignature(cfg = readConfig()) {
-  return `${cfg.url ?? ""}\0${cfg.key ?? ""}`;
+  return `${cfg.url ?? ""}\0${cfg.key ?? ""}\0${connectionKey(cfg) ?? ""}`;
 }
 
 let stdinClosed = false;
@@ -314,16 +309,16 @@ async function historyTool() {
   return history;
 }
 
-async function handleJoinTool(args, meta, id) {
+async function handleJoinTool(args, meta, id, sessionId = callerSession(meta)) {
   return handleInvitation(args, {
     switchPrompt: prompt => prompts.ask(id, prompt),
     cwd: resolveJoinCwd(args, meta),
-    sessionId: callerSession(meta),
+    sessionId,
     hookGuide: async config => (await hookReview(config, meta)).hookGuide,
   });
 }
 
-async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null, config = loadConfig(), personal = false) {
+async function forward(line, timeoutMs = CALL_TIMEOUT_MS, externalSignal = null, config = readConfig(), personal = false) {
   const { url, key } = config;
   const target = messageOf(line)?.params?.arguments?.project_id;
   if (!url || !key) {
@@ -368,12 +363,58 @@ input.on("line", async (line) => {
     return;
   }
   let access;
+  let cfg = readConfig();
+  let isSubagentRead = false;
+  let effectivePrimary = true;
+  let effectiveParents = null;
+  let sendSnap = null;
+  let sendSid = null;
+  let sendTurn = undefined;
+  let sessionSid = undefined;
   if (message.method === "tools/call" && message.params) {
-    access = accessFor(message.params, readConfig());
+    const { name, arguments: args = {}, _meta } = message.params;
+    const callSid = callerSession(_meta);
+    const callTurn = callerTurn(_meta);
+    const bridgeClaim = consumeSubagentBridgeCall(cfg.dataDir, { session: callSid ?? null, tool: name, args });
+    if (bridgeClaim?.ambiguous) {
+      return rejectTool(
+        message.id,
+        "EverOS: concurrent calls with identical arguments could not be safely matched to a single session. Retry this request.",
+      );
+    }
+    if (bridgeClaim?.expired) {
+      return rejectTool(
+        message.id,
+        "EverOS: tool authorization expired or conflicted before execution. Retry this request.",
+      );
+    }
+    const effectiveSid = callSid ?? bridgeClaim?.session ?? null;
+    sessionSid = callSid ?? (bridgeClaim?.matched && !bridgeClaim.ambiguous && !bridgeClaim.expired
+      ? (bridgeClaim.session ?? undefined)
+      : undefined);
+    const callStateDetail = effectiveSid ? readStateDetail(cfg.dataDir, effectiveSid) : { ok: true, missing: true };
+    const isUninitializedSid = Boolean(
+      callSid && callStateDetail.ok && callStateDetail.missing && !args?.session && !args?.caller_session_id,
+    );
+    isSubagentRead = Boolean(
+      isSubagentAllowedTool(name) && (bridgeClaim?.matched ? !bridgeClaim.primary : isUninitializedSid),
+    );
+    effectivePrimary = bridgeClaim?.matched ? bridgeClaim.primary : !isSubagentRead;
+    effectiveParents = effectivePrimary
+      ? null
+      : (bridgeClaim?.parentSession ?? (callSid && !callStateDetail.missing ? [callSid] : null));
+    sendSid = effectiveSid;
+    sendTurn = callTurn;
+    access = authorizeTool(name, args, effectiveSid, cfg, callTurn, {
+      primary: effectivePrimary,
+      parentSession: effectiveParents,
+    });
     if (access.deny) return rejectTool(message.id, access.deny);
   }
   if (message?.method === "tools/call" && message.params?.name === JOIN_TOOL.name && "id" in message) {
-    handleJoinTool(message.params?.arguments ?? {}, message.params?._meta ?? null, message.id)
+    // Use host metadata or an unambiguous PreToolUse bridge claim so single-session
+    // metadata-free hosts work while concurrent collisions are rejected above.
+    handleJoinTool(message.params?.arguments ?? {}, message.params?._meta ?? null, message.id, sessionSid)
       .then((result) => {
         const answer = {
           jsonrpc: "2.0",
@@ -413,23 +454,23 @@ input.on("line", async (line) => {
     }
     return;
   }
-  let cfg = message?.method === "tools/call" && message.params?.name !== "everos_status" ? loadConfig() : readConfig();
   if (message?.method === "tools/call") {
-    const {name, arguments: args = {}, _meta} = message.params ?? {};
+    const { name, arguments: args = {}, _meta } = message.params ?? {};
     if (name === SCOPE_TOOL.name || name === SESSION_PROJECT_TOOL.name || name === "everos_project_history") {
       if (!("id" in message)) return;
+      cfg = loadConfig();
       let output;
       try {
         if (name === SESSION_PROJECT_TOOL.name) {
           output = await assignCurrentConversation(args, {
-            config: cfg, hostSessionId: callerSession(_meta), cwd: resolveJoinCwd({}, _meta),
+            config: cfg, hostSessionId: sessionSid, cwd: resolveJoinCwd({}, _meta),
           });
         } else if (name === SCOPE_TOOL.name) {
           output = await chooseRecording(args, cfg, prompt => prompts.ask(message.id, prompt));
         } else {
           const tool = await historyTool();
           if (tool) {
-            const data = await tool.run(args, { requestId: message.id, sessionId: callerSession(_meta) });
+            const data = await tool.run(args, { requestId: message.id, sessionId: sessionSid });
             if (!includesCredential(data)) output = { ok: data.ok, text: JSON.stringify(data) };
           }
         }
@@ -439,19 +480,45 @@ input.on("line", async (line) => {
       } }) + "\n");
       return;
     }
+    if (effectivePrimary && name !== "everos_status") {
+      cfg = loadConfig();
+    }
+    const prePrepareSig = configSignature(cfg);
+    const prePrepareSnap = (sendSid || effectiveParents)
+      ? toolPrivacySnapshot(cfg.dataDir, sendSid, {
+          primary: effectivePrimary, parentSession: effectiveParents, connection: connectionKey(cfg),
+        })
+      : null;
     const ready = await prepareProjectUse({
-      config: cfg, tool: name, args, session: callerSession(_meta), turn: callerTurn(_meta),
+      config: cfg, tool: name, args, session: sendSid, turn: sendTurn,
       signal: AbortSignal.timeout(6000),
+      // Independent-ID uninitialized subagents and PreToolUse-claimed subagents
+      // must never trigger application resumption or mutate parent state.
+      primary: effectivePrimary,
+      parentSession: effectiveParents,
     });
     cfg = ready.config;
     access = ready.access;
     if (access.deny || ready.pending) return rejectTool(message.id, access.deny || ready.pending);
+    if (prePrepareSnap && configSignature(cfg) === prePrepareSig) {
+      const afterPrepareSnap = toolPrivacySnapshot(cfg.dataDir, sendSid, {
+        primary: effectivePrimary, parentSession: effectiveParents, connection: connectionKey(cfg),
+      });
+      if (toolPrivacyChanged(prePrepareSnap, afterPrepareSnap)) {
+        return rejectTool(message.id, "EverOS: session privacy settings changed. Retry this request.");
+      }
+    }
   }
   if (message.method === "tools/call" && cfg.key && message.params) {
     // A host can call this bridge without running PreToolUse. Recheck against
     // the real conversation before allowing a write or adding a session ID.
-    const { name, arguments: args = {}, _meta } = message.params;
-    const scope = access.project ? projectToolInput(name, args, callerSession(_meta), cfg) : {};
+    const { name, arguments: args = {} } = message.params;
+    const scope = access.project
+      ? projectToolInput(name, args, sendSid, cfg, {
+          primary: effectivePrimary,
+          parentSession: effectiveParents,
+        })
+      : {};
     if (scope.deny) return rejectTool(message.id, scope.deny);
     if (scope.updatedInput) message.params.arguments = scope.updatedInput;
   }
@@ -461,7 +528,9 @@ input.on("line", async (line) => {
     const result = await runWorkspaceTool(message.params.name, args, {
       config: cfg, cwd: resolveJoinCwd(args, message.params._meta),
       ask: prompt => prompts.ask(message.id, prompt),
-      sessionId: callerSession(message.params._meta),
+      sessionId: sessionSid ?? sendSid ?? undefined,
+      primary: effectivePrimary,
+      parentSession: effectiveParents,
       readHooks: (observed, current) => hookReview(current, message.params._meta, observed),
     });
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id,
@@ -491,8 +560,26 @@ input.on("line", async (line) => {
     const { _meta, ...params } = message.params;
     line = JSON.stringify({ ...message, params });
   }
+  if (message?.method === "tools/call" && message.params && (sendSid || effectiveParents)) {
+    const preSendAccess = authorizeTool(
+      message.params.name,
+      message.params.arguments ?? {},
+      sendSid,
+      cfg,
+      sendTurn,
+      { primary: effectivePrimary, parentSession: effectiveParents },
+    );
+    if (preSendAccess.deny) return rejectTool(message.id, preSendAccess.deny);
+    sendSnap = toolPrivacySnapshot(cfg.dataDir, sendSid, {
+      primary: effectivePrimary, parentSession: effectiveParents, connection: connectionKey(cfg),
+    });
+  }
   const timeoutMs = HANDSHAKE_METHODS.has(message?.method) ? HANDSHAKE_TIMEOUT_MS : CALL_TIMEOUT_MS;
-  forward(line, timeoutMs, null, cfg, access?.personal)
+  const omitAnchors = Boolean(
+    access?.personal
+    || (isSubagentRead && message?.method === "tools/call" && message.params?.name === "memory_search" && !message.params?.arguments?.project_id),
+  );
+  forward(line, timeoutMs, null, cfg, omitAnchors)
     .then(async (answer) => {
       if (degradedByFailure) {
         degradedByFailure = false;
@@ -502,6 +589,83 @@ input.on("line", async (line) => {
         }
       }
       if (answer === null) return;
+      if (
+        message?.method === "tools/call"
+        && effectivePrimary
+        && sendSid
+        && answer?.result?.isError
+        && Array.isArray(answer.result.content)
+        && isMissingCallingSession({
+          ok: false,
+          text: answer.result.content.map((b) => (typeof b?.text === "string" ? b.text : "")).join("\n").trim(),
+        })
+      ) {
+        const preRepairOk = configSignature(readConfig()) === baseline && (
+          !sendSnap || !toolPrivacyChanged(sendSnap, toolPrivacySnapshot(cfg.dataDir, sendSid, {
+            primary: true, connection: connectionKey(cfg),
+          }))
+        );
+        if (preRepairOk) {
+          const repaired = await repairMissingBridgeSession({
+            config: cfg,
+            tool: message.params.name,
+            args: message.params.arguments,
+            hostSessionId: sendSid,
+            cwd: resolveJoinCwd(message.params.arguments, message.params._meta),
+            signal: AbortSignal.timeout(timeoutMs),
+            expectedPrivacyGen: sendSnap?.[0]?.privacyGen ?? null,
+          });
+          if (repaired.deny) return rejectTool(message.id, repaired.deny);
+          if (repaired.privacyChanged) {
+            return rejectTool(message.id, "EverOS: session privacy settings changed. Retry this request.");
+          }
+          if (repaired.repaired && repaired.updatedInput) {
+            const postRepairSnap = toolPrivacySnapshot(cfg.dataDir, sendSid, {
+              primary: true, connection: connectionKey(cfg),
+            });
+            const repairStillSame = configSignature(readConfig()) === baseline
+              && (!sendSnap || (
+                postRepairSnap[0]?.privacyGen === sendSnap[0]?.privacyGen
+                && !toolPrivacyChanged(sendSnap, postRepairSnap)
+              ));
+            if (!repairStillSame) {
+              return rejectTool(message.id, "EverOS: session privacy settings changed. Retry this request.");
+            }
+            message.params.arguments = repaired.updatedInput;
+            const { _meta: _ignored, ...retryParams } = message.params;
+            const retryLine = JSON.stringify({ ...message, params: retryParams });
+            sendSnap = postRepairSnap;
+            answer = await forward(retryLine, timeoutMs, null, cfg, omitAnchors);
+            if (answer === null) return;
+          }
+        }
+      }
+      if (message?.method === "tools/call" && sendSnap) {
+        const isWriteCall = !isSubagentAllowedTool(message.params.name);
+        const writeVerifyHint = "EverOS: session privacy or connection changed while this write was in flight. Verify whether it took effect before retrying.";
+        if (configSignature(readConfig()) !== baseline) {
+          return rejectTool(message.id, isWriteCall ? writeVerifyHint : "Connection changed. Retry the request.");
+        }
+        const postAccess = authorizeTool(
+          message.params.name,
+          message.params.arguments ?? {},
+          sendSid,
+          cfg,
+          sendTurn,
+          { primary: effectivePrimary, parentSession: effectiveParents },
+        );
+        const postSnap = toolPrivacySnapshot(cfg.dataDir, sendSid, {
+          primary: effectivePrimary, parentSession: effectiveParents, connection: connectionKey(cfg),
+        });
+        if (postAccess.deny || toolPrivacyChanged(sendSnap, postSnap)) {
+          return rejectTool(
+            message.id,
+            isWriteCall
+              ? writeVerifyHint
+              : (postAccess.deny ?? "EverOS: session privacy settings changed. Retry this request."),
+          );
+        }
+      }
       if (message?.method === "initialize" && answer?.result && typeof answer.result === "object") {
         initialized = true;
         // The bridge emits notifications/tools/list_changed on join or outage recovery
@@ -522,11 +686,11 @@ input.on("line", async (line) => {
         const projectHistory = await historyTool();
         answer.result.tools = [...filtered, JOIN_TOOL, STATUS_TOOL, SCOPE_TOOL, SESSION_PROJECT_TOOL, ...PROJECT_TOOLS, ...(projectHistory ? [projectHistory.tool] : [])];
       }
-      if (message?.method === "tools/call" && !answer.result?.isError && Array.isArray(answer.result?.content) &&
+      if (message?.method === "tools/call" && effectivePrimary && !answer.result?.isError && Array.isArray(answer.result?.content) &&
           message.params?.arguments?.project_id) {
         const id = message.params.arguments?.project_id;
         const value = answer.result.structuredContent ?? answer.result.content[0]?.text;
-        const note = await afterProjectRead(cfg, id, callerSession(message.params._meta), message.params.name,
+        const note = await afterProjectRead(cfg, id, sendSid, message.params.name,
           value, message.params.arguments).catch(() => null);
         if (note?.introduction && !includesCredential(note)) {
           answer.result.content.push({type:"text", text:JSON.stringify(note)});
@@ -538,6 +702,17 @@ input.on("line", async (line) => {
     })
     .catch((error) => {
       process.stderr.write(`[everos mcp] ${error.message}\n`);
+      if (
+        message?.method === "tools/call"
+        && "id" in message
+        && error?.code === "EVEROS_CONNECTION_CHANGED"
+        && !isSubagentAllowedTool(message.params?.name)
+      ) {
+        return rejectTool(
+          message.id,
+          "EverOS: session privacy or connection changed while this write was in flight. Verify whether it took effect before retrying.",
+        );
+      }
       // Keep handshake/list alive if the saved engine is stopped, unreachable, or
       // refuses the saved key, so the host still loads everos_join to reconnect.
       if (cfg.url && cfg.key && message && "id" in message && HANDSHAKE_METHODS.has(message.method)) {

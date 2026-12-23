@@ -14,7 +14,10 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
+import { loadConfig } from "#everos/configuration";
+import { sessionEvent } from "#everos/host-input";
 import { runHook } from "../hooks/hook-io.js";
+import * as transcript from "../../../ports/transcript.js";
 import { savePublishedDocument } from "../../../core/memory/published-document.js";
 import { ARTIFACT_MAX_BYTES, ARTIFACT_SOURCE_TYPE } from "../../../ports/constants.js";
 
@@ -46,11 +49,14 @@ function publishedPage(input) {
   return type ? { file: path.resolve(input.cwd ?? process.cwd(), args.file_path), type } : null;
 }
 
-runHook("PostToolUse", async (input, { config, debug }) => {
+runHook("PostToolUse", async (input, { debug }) => {
+  if (!sessionEvent(input).primary || await transcript.isSubagentTranscript?.(input.transcript_path, input)) return;
   const page = publishedPage(input);
   if (!page) return;
   const link = artifactLink(input.tool_input, input.tool_response);
   if (!link) return;
+  if (!input.session_id || input.session_id === "unknown") return;
+  const config = loadConfig();
   const saved = await savePublishedDocument({
     config, debug, sessionId: input.session_id, cwd: input.cwd ?? process.cwd(),
     async readPage() {

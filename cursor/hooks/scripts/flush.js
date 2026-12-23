@@ -1,14 +1,21 @@
 #!/usr/bin/env node
+import { loadConfig } from "./lib/config.js";
+import { sessionEvent } from "./lib/host-input.js";
 import { runHook } from "./lib/hook-io.js";
 import { captureLatest } from "./lib/latest.js";
 import { stableMessageId } from "./lib/generic-turn.js";
 import { finishRecording, recordLive } from "./lib/recording.js";
 import { pruneState } from "./lib/state.js";
 
-runHook("sessionEnd", async (input, { config, debug }) => {
+runHook("sessionEnd", async (input, { debug }) => {
   const event = input.hook_event_name ?? "sessionEnd";
+  if (!sessionEvent(input).primary) {
+    debug(`${event}: skipping subagent session`);
+    return undefined;
+  }
   const sessionId = input.session_id;
-  if (!sessionId) return;
+  if (!sessionId || sessionId === "unknown") return undefined;
+  const config = loadConfig();
   const ending = event === "sessionEnd";
   try {
     await captureLatest(input, config, debug, { ending, diskOnly: true });

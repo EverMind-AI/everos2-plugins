@@ -25,7 +25,15 @@ _NATIVE_TO_MCP: dict[str, str] = {
 }
 
 _LOCAL_EVEROS_TOOLS = frozenset(
-    {"everos_join", "everos_status", "everos_project_init", "everos_connector"}
+    {
+        "everos_join",
+        "everos_status",
+        "everos_project_init",
+        "everos_connector",
+        "everos_recording_settings",
+        "everos_session_project",
+        "everos_project_history",
+    }
 )
 
 

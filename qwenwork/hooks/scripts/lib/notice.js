@@ -101,6 +101,10 @@ export { pauseMessage };
  */
 export async function sessionNotice(input, { config, debug, nativeOnly = false }) {
   const event = sessionEvent(input);
+  if (!event.primary) {
+    debug?.("subagent session; skipping session notice");
+    return { message: null, on: false };
+  }
   const sessionId = event.id ?? "unknown";
   const detail = readStateDetail(config.dataDir, sessionId);
   if (!detail.ok) {

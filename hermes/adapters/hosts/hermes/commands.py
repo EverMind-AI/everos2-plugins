@@ -22,13 +22,19 @@ def run_command(
     """Handle a host-dispatched user command; never exposed as a model tool."""
     if not session_id:
         return "EverOS: the host did not identify this session; no setting was changed."
+    if not provider._primary and name not in ("off", "status"):
+        return "EverOS: only primary user sessions can change connection, destination, or sync settings."
     if name == "profile":
         from .profiles import manage_profiles
 
         return manage_profiles(raw_args.strip(), session_id=session_id)
     if name not in ("sync", "web", "confirm") and raw_args.strip():
         return f"EverOS: /everos:{name} takes no arguments."
-    cfg = native.local.profiles.load_client_config()
+    cfg = (
+        native.local.profiles.inspect_client_config()
+        if (name in ("status", "off") or not provider._primary)
+        else native.local.profiles.load_client_config()
+    )
     if name == "sync" and raw_args.strip():
         target = raw_args.strip().strip('"').strip("'")
         if not target or (target.startswith("--") and target != "--personal"):
@@ -36,6 +42,7 @@ def run_command(
         if target != "--personal":
             return sync_choices(cfg, target)
     try:
+        parent_sid = provider._parent_session_id if not provider._primary else ""
         result = run_session_command(
             native,
             cfg,
@@ -43,6 +50,21 @@ def run_command(
             raw_args,
             primary=provider._primary,
             controls_for=lambda target: provider._controls(session_id, target),
+            state_for=(
+                (
+                    lambda target: (
+                        provider._inspect_controls(session_id, target)
+                        or native.local.sessions(target, session_id).default()
+                    )
+                )
+                if not provider._primary
+                else None
+            ),
+            parent_state_for=(
+                (lambda target: provider._inspect_controls(parent_sid, target))
+                if parent_sid and parent_sid != session_id
+                else None
+            ),
             progress=provider._check_progress,
             status=lambda client, state, identity: provider._memory_status(
                 session_id, cfg, client, state, identity

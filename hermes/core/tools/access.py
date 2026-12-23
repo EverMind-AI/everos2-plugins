@@ -8,16 +8,82 @@ from ..memory.guard import permits_request
 from .permissions import personal_tool_denial
 from .routing import ToolCall, bind_call
 
+_SUBAGENT_ALLOWED_TOOLS = frozenset({"memory_search", "read", "board", "current"})
+
 _PRIMARY_REQUIRED = {
     "everos_join": (
         "EverOS: everos_join is only allowed in primary user sessions, "
         "not subagent or background contexts."
     ),
+    "everos_status": "Use a primary user session to check connection status.",
     "everos_recording_settings": "Use a primary project conversation.",
     "everos_session_project": "Use a primary conversation.",
     "everos_connector": "Connect in a primary user session first.",
     "everos_project_init": "Connect in a primary user session first.",
+    "everos_project_history": "Use a primary user session to preview or import history.",
 }
+
+_SUBAGENT_WRITE_DENY = (
+    "EverOS: only read-only memory tools (memory_search, read, board, current) "
+    "are allowed in subagent sessions. Use a primary user session for write or "
+    "setup operations."
+)
+
+
+def effective_state(
+    state: dict[str, Any], parent_state: dict[str, Any] | None, *, primary: bool
+) -> dict[str, Any]:
+    if primary or parent_state is None:
+        return state
+    merged = dict(state)
+    merged["upload"] = bool(state.get("upload") and parent_state.get("upload"))
+    merged["target_paused"] = bool(
+        state.get("target_paused") or parent_state.get("target_paused")
+    )
+    # Apply parent's project routing state atomically as a unit so a stale child
+    # cache or binding can never reopen a non-project or differently scoped parent.
+    parent_dest = parent_state.get("destination", "auto")
+    is_personal = parent_dest == "personal" or state.get("destination") == "personal"
+    parent_manual = not is_personal and parent_dest == "project"
+    parent_no_project = (
+        not is_personal
+        and not parent_manual
+        and (
+            ("project_id" in parent_state and not parent_state.get("project_id"))
+            or (
+                "project_id" not in parent_state
+                and "initial_project" in parent_state
+                and not parent_state.get("initial_project")
+            )
+        )
+    )
+    parent_auto_project = (
+        not is_personal
+        and not parent_manual
+        and not parent_no_project
+        and bool(parent_state.get("project_id") or parent_state.get("initial_project"))
+    )
+    if is_personal:
+        merged["destination"] = "personal"
+        merged.pop("project_id", None)
+        merged["initial_project"] = None
+    elif parent_manual:
+        merged["destination"] = "project"
+        merged["project_id"] = parent_state.get("project_id")
+        if "initial_project" in parent_state:
+            merged["initial_project"] = parent_state["initial_project"]
+        elif parent_state.get("project_id"):
+            merged["initial_project"] = parent_state["project_id"]
+    elif parent_no_project:
+        merged["destination"] = "auto"
+        merged["project_id"] = None
+        merged["initial_project"] = None
+    elif parent_auto_project:
+        merged["destination"] = "auto"
+        auto_id = parent_state.get("project_id") or parent_state.get("initial_project")
+        merged["project_id"] = auto_id
+        merged["initial_project"] = parent_state.get("initial_project", auto_id)
+    return merged
 
 
 def project_activity_allowed(state: dict[str, Any], *, primary: bool) -> bool:
@@ -57,35 +123,51 @@ def decide_tool_access(
     known: bool = False,
     project: str | None = None,
     primary: bool = True,
+    parent_state: dict[str, Any] | None = None,
 ) -> ToolCall:
     """Use trusted session facts only. The service still checks project permissions.
 
     Pausing automatic recording alone does not prohibit an explicit read.
     A user-disabled session, in contrast, allows only local status reporting.
     """
+    if not primary and tool == "everos_status":
+        return ToolCall(
+            {},
+            False,
+            denial=_PRIMARY_REQUIRED["everos_status"],
+            reason="primary_required",
+        )
+    effective = effective_state(state, parent_state, primary=primary)
     if tool == "everos_status" and (
-        state.get("upload") is not True or state.get("target_paused")
+        effective.get("upload") is not True or effective.get("target_paused")
     ):
         return ToolCall({}, False, omit_workspace=True, reason="local_status")
-    if state.get("upload") is not True:
+    if effective.get("upload") is not True:
         return ToolCall(
             {},
             False,
             denial="EverOS: upload is off; the user can resume with /everos:on.",
             reason="upload_off",
         )
-    denial = personal_tool_denial(tool, arguments, state, own_session)
+    denial = personal_tool_denial(
+        tool, arguments, effective, own_session if primary else ""
+    )
     if denial:
         return ToolCall({}, False, denial=denial, reason="personal_only")
-    if state.get("target_paused") and not (
+    if effective.get("target_paused") and not (
         tool == "everos_join" and arguments == {"code": "connections"}
     ):
         return ToolCall(
             {}, False, denial="Session target changed.", reason="target_paused"
         )
-    if tool in _PRIMARY_REQUIRED and (
-        not primary or (tool == "everos_session_project" and not has_session)
-    ):
+    if not primary and tool not in _SUBAGENT_ALLOWED_TOOLS:
+        return ToolCall(
+            {},
+            False,
+            denial=_PRIMARY_REQUIRED.get(tool, _SUBAGENT_WRITE_DENY),
+            reason="primary_required",
+        )
+    if tool == "everos_session_project" and not has_session:
         return ToolCall(
             {}, False, denial=_PRIMARY_REQUIRED[tool], reason="primary_required"
         )
@@ -96,10 +178,11 @@ def decide_tool_access(
     return bind_call(
         tool,
         {k: v for k, v in arguments.items() if v is not None},
-        state,
+        effective,
         own_session=own_session,
         has_session=has_session,
         opened=opened,
         known=known,
         project=project,
+        primary=primary,
     )

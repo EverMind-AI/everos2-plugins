@@ -294,9 +294,10 @@ export function opencodeStamp(item) {
   const db = openSqliteReadOnly(item.file);
   try {
     const session = db.prepare(
-      "SELECT directory, revert, time_updated FROM session WHERE id = ?",
+      "SELECT directory, revert, time_updated, parent_id FROM session WHERE id = ?",
     ).get(item.id);
     if (!session) return "missing";
+    if (typeof session.parent_id === "string" && session.parent_id.trim()) return "excluded";
     const msg = db.prepare(
       "SELECT COUNT(*) AS n, COALESCE(MAX(time_updated), 0) AS u, COALESCE(MAX(id), '') AS m FROM message WHERE session_id = ?",
     ).get(item.id);
@@ -304,7 +305,7 @@ export function opencodeStamp(item) {
       "SELECT COUNT(*) AS n, COALESCE(MAX(time_updated), 0) AS u, COALESCE(MAX(id), '') AS m FROM part WHERE session_id = ?",
     ).get(item.id);
     const raw = JSON.stringify([
-      session.directory ?? "", session.revert ?? "", session.time_updated ?? 0,
+      session.directory ?? "", session.revert ?? "", session.time_updated ?? 0, session.parent_id ?? "",
       msg.n, msg.u, msg.m, part.n, part.u, part.m,
     ]);
     return "opencode:" + createHash("sha256").update(raw).digest("hex");
@@ -410,9 +411,12 @@ export function discoverOpenCode(roots, workspace, add, warnings, recent = false
 export function readOpenCodeSnapshot(item, workspace) {
   const db = openSqliteReadOnly(item.file);
   try {
-    const session = db.prepare("SELECT id, directory, revert, time_created FROM session WHERE id = ?").get(item.id);
+    const session = db.prepare("SELECT id, directory, revert, time_created, parent_id FROM session WHERE id = ?").get(item.id);
     if (!session || !within(workspace, session.directory)) {
       throw new Error("Contains history from a different workspace.");
+    }
+    if (typeof session.parent_id === "string" && session.parent_id.trim()) {
+      throw new Error("OpenCode subagent session is excluded from history import.");
     }
     const allMsgs = db.prepare(
       "SELECT id, time_created, time_updated, data FROM message WHERE session_id = ? ORDER BY time_created ASC, id ASC",
@@ -504,6 +508,7 @@ function readDshLog(file, { headerOnly = false } = {}) {
   }
   const isSubagent = header.origin === "subagent"
     || Boolean(header.parentSession)
+    || Boolean(header.parent_session_id)
     || (Number.isInteger(header.delegationDepth) && header.delegationDepth > 0);
   if (isSubagent) return null;
   return { header, events: rows.slice(1), firstLine: JSON.stringify(header) };
@@ -644,10 +649,12 @@ function loadHermesSessionsMap(db) {
   return map;
 }
 
+const HERMES_EXCLUDED_SOURCES = new Set(["tool", "cron", "flush"]);
+
 function isHermesCompressionChild(child, parent) {
   if (!child || !parent || child.parent_session_id !== parent.id) return false;
   if (parent.end_reason !== "compression") return false;
-  if (child.source === "tool") return false;
+  if (HERMES_EXCLUDED_SOURCES.has(child.source)) return false;
   const cfg = child._cfg;
   return cfg._branched_from !== parent.id
     && cfg._delegate_from !== parent.id
@@ -668,15 +675,29 @@ function isHermesResetChild(child, parent) {
     && child.session_key && child.session_key === parent.session_key);
 }
 
-function isHermesExcludedSession(row, sessionsById) {
+function isHermesDirectlyExcluded(row) {
   if (!row || Number(row.hidden) === 1) return true;
-  if (row.source === "tool") return true;
-  if (row._cfg._delegate_from || row._cfg._subagent_id) return true;
-  if (row.parent_session_id) {
-    const parent = sessionsById.get(row.parent_session_id);
-    if (!isHermesCompressionChild(row, parent) && !isHermesBranchChild(row, parent) && !isHermesResetChild(row, parent)) {
+  if (HERMES_EXCLUDED_SOURCES.has(row.source)) return true;
+  return Boolean(row._cfg._delegate_from || row._cfg._subagent_id);
+}
+
+function isHermesExcludedSession(row, sessionsById) {
+  if (isHermesDirectlyExcluded(row)) return true;
+  if (!row.parent_session_id) return false;
+  // Propagate delegate/background exclusion through compression, branch, and
+  // reset descendants so derived continuations of a subagent never leak.
+  let cur = row;
+  const seen = new Set([cur.id]);
+  while (cur.parent_session_id) {
+    const ancestor = sessionsById.get(cur.parent_session_id);
+    if (!isHermesCompressionChild(cur, ancestor) && !isHermesBranchChild(cur, ancestor) && !isHermesResetChild(cur, ancestor)) {
       return true;
     }
+    if (!ancestor) break;
+    if (seen.has(ancestor.id)) return true;
+    seen.add(ancestor.id);
+    if (isHermesDirectlyExcluded(ancestor)) return true;
+    cur = ancestor;
   }
   return false;
 }
@@ -769,6 +790,32 @@ function hermesChainFromDb(dbPath, tipId) {
   }
 }
 
+function hermesExclusionAncestry(row, sessionsById) {
+  const chain = [];
+  let cur = row;
+  const seen = new Set();
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    chain.push([
+      cur.id,
+      Number(cur.hidden ?? 0),
+      cur.source ?? null,
+      cur.parent_session_id ?? null,
+      cur.end_reason ?? null,
+      Boolean(cur._cfg?._delegate_from),
+      Boolean(cur._cfg?._subagent_id),
+      cur._cfg?._branched_from ?? null,
+      cur._cfg?._reset_from ?? null,
+      cur.session_key ?? null,
+      cur.started_at ?? null,
+      cur.ended_at ?? null,
+    ]);
+    if (!cur.parent_session_id) break;
+    cur = sessionsById.get(cur.parent_session_id) ?? null;
+  }
+  return chain;
+}
+
 export function hermesStamp(item) {
   if (!item?.file || !fs.existsSync(item.file)) return "missing";
   const db = openSqliteReadOnly(item.file);
@@ -776,8 +823,10 @@ export function hermesStamp(item) {
     const sessionsById = loadHermesSessionsMap(db);
     const self = sessionsById.get(item.id);
     if (!self) return "missing";
+    if (isHermesExcludedSession(self, sessionsById)) return "excluded";
     const lineage = hermesLineage(sessionsById, item.id);
     const descendants = hermesCompressionDescendants(sessionsById, item.id);
+    const exclusionAncestry = hermesExclusionAncestry(self, sessionsById);
     const allIds = [...lineage, ...descendants];
     const marks = hermesPlaceholders(allIds);
     const msgCols = tableColumns(db, "messages");
@@ -791,6 +840,7 @@ export function hermesStamp(item) {
     const raw = JSON.stringify([
       lineage,
       descendants,
+      exclusionAncestry,
       self.end_reason ?? null,
       Number(self.transcript_revision ?? 0),
       Number(self.rewind_count ?? 0),
@@ -934,7 +984,11 @@ export function readHermesSnapshot(item, workspace) {
   const db = openSqliteReadOnly(item.file);
   try {
     const sessionsById = loadHermesSessionsMap(db);
-    if (!sessionsById.has(item.id)) throw new Error("Hermes session is no longer available.");
+    const self = sessionsById.get(item.id);
+    if (!self) throw new Error("Hermes session is no longer available.");
+    if (isHermesExcludedSession(self, sessionsById)) {
+      throw new Error("Hermes session is excluded from history import.");
+    }
     const lineage = hermesLineage(sessionsById, item.id);
     const descendants = hermesCompressionDescendants(sessionsById, item.id);
     const cwds = hermesLineageCwds(sessionsById, lineage);
@@ -1193,6 +1247,10 @@ export function discoverCursor(roots, workspace, add, warnings, counters, recent
           const meta = parseJsonSafe(fs.readFileSync(metaFile, "utf8"));
           if (!meta || typeof meta.cwd !== "string" || !within(workspace, meta.cwd)) continue;
           if (meta.hasConversation === false) continue;
+          if (
+            meta.isSubagent === true || meta.is_subagent === true
+            || Boolean(meta.parentSessionId || meta.parent_session_id || meta.parentConversationId || meta.parent_conversation_id)
+          ) continue;
           const file = transcriptsById.get(uuid);
           if (!file) continue;
           matchedIds.add(uuid);
@@ -1224,6 +1282,12 @@ export async function readCursorSnapshot(item, workspace) {
     const meta = parseJsonSafe(fs.readFileSync(item.metaFile, "utf8"));
     if (!meta || typeof meta.cwd !== "string" || !within(workspace, meta.cwd)) {
       throw new Error("Contains history from a different workspace.");
+    }
+    if (
+      meta.isSubagent === true || meta.is_subagent === true
+      || Boolean(meta.parentSessionId || meta.parent_session_id || meta.parentConversationId || meta.parent_conversation_id)
+    ) {
+      throw new Error("Cursor subagent session is excluded from history import.");
     }
   }
   const rows = parseJsonlLines(fs.readFileSync(item.file, "utf8"));

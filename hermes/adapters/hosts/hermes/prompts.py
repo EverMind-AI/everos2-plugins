@@ -13,6 +13,8 @@ if TYPE_CHECKING:
 
 
 def system_prompt_block(provider: NativeProvider) -> str:
+    if not provider._primary:
+        return ""
     cfg = local.profiles.load_client_config()
     onboarding = (
         "Use the official tools in this conversation. Never save invitations or improvise scripts to join. "

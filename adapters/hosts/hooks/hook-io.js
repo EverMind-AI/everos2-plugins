@@ -50,7 +50,7 @@ export async function runHook(eventName, handler) {
 
   let config;
   try {
-    config = loadConfig();
+    config = loadConfig(process.env, { readOnly: true });
   } catch (error) {
     process.stderr.write(`[everos:${eventName}] config failed: ${error?.message ?? error}\n`);
     process.exit(0);

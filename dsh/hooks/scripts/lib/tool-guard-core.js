@@ -1,4 +1,8 @@
-import { authorizeTool } from "./tool-access.js";
+import {
+  authorizeTool,
+  isPrimaryRequiredTool as corePrimaryRequiredTool,
+  isSubagentAllowedTool as coreSubagentAllowedTool,
+} from "./tool-access.js";
 
 const LOCAL_EVEROS_TOOLS = new Set(["everos_join", "everos_status", "everos_project_init", "everos_connector", "everos_session_project", "everos_recording_settings", "everos_project_history"]);
 
@@ -18,11 +22,19 @@ export function normalizeToolName(rawName) {
   return stripped;
 }
 
+export function isSubagentAllowedTool(rawName) {
+  return coreSubagentAllowedTool(normalizeToolName(rawName));
+}
+
+export function isPrimaryRequiredTool(rawName) {
+  return corePrimaryRequiredTool(normalizeToolName(rawName));
+}
+
 /**
  * Check whether an EverOS tool invocation is permitted under this session's
  * upload and destination (auto/project/personal) settings.
  * Returns `null` when allowed, or a plain-English denial reason string.
  */
-export function checkToolAllowed(rawToolName, rawInput, hostSessionId, config) {
-  return authorizeTool(normalizeToolName(rawToolName), rawInput, hostSessionId, config).deny ?? null;
+export function checkToolAllowed(rawToolName, rawInput, hostSessionId, config, { primary = true, parentSession = null } = {}) {
+  return authorizeTool(normalizeToolName(rawToolName), rawInput, hostSessionId, config, undefined, { primary, parentSession }).deny ?? null;
 }

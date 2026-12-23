@@ -37,14 +37,16 @@ export function describeError(error) {
 
 export function createClient(config) {
   const { url, key, fetchImpl } = config;
-  function checkTarget() {
+  function checkTarget(afterSend = false) {
     if (config.isCurrent && (!key || !config.isCurrent())) {
-      throw new EverosError(0, "CONNECTION_CHANGED", "The connection changed. Retry in the current profile.");
+      const err = new EverosError(0, "CONNECTION_CHANGED", "The connection changed. Retry in the current profile.");
+      if (afterSend) err.afterSend = true;
+      throw err;
     }
   }
   async function call(method, path, body, signal, identity = false) {
     let res;
-    checkTarget();
+    checkTarget(false);
     const form = body instanceof FormData;
     const encoded = body === undefined || form ? body : JSON.stringify(body);
     if (!form && encoded && includesCredential(encoded)) {
@@ -81,7 +83,7 @@ export function createClient(config) {
     } catch {
       throw new EverosError(res.status, undefined, `${method} ${path}: non-JSON response (HTTP ${res.status})`);
     }
-    checkTarget();
+    checkTarget(true);
     if (res.ok && parsed && typeof parsed === "object" && "data" in parsed) {
       if (identity) return { ...parsed.data, space_id: res.headers?.get?.("x-everos-space-id") || null };
       return parsed.data;

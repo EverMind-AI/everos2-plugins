@@ -10,7 +10,8 @@ import { isConnected, loadConfig } from "#everos/configuration";
 import { statusLine } from "../../../core/tools/commands.js";
 import { COMMAND_PREFIX } from "../../../ports/constants.js";
 import { handleInvitation } from "../../../core/onboarding/handle-invitation.js";
-import { readStateDetail } from "#everos/session-store";
+import { effectiveToolState } from "../../../core/tools/tool-access.js";
+import { connectionKey, readStateDetail } from "#everos/session-store";
 import { projectToolInput } from "../../../core/project/project-tools.js";
 import { checkToolAllowed, normalizeToolName } from "./tool-guard-core.js";
 
@@ -309,8 +310,18 @@ export const NATIVE_TOOLS = [
         content: { type: "string", description: "Complete statement including conditions and exceptions." },
         kind: {
           type: "string",
-          enum: ["fact", "event", "decision", "opinion", "rule", "experience", "task"],
+          enum: ["fact", "decision", "rule", "experience"],
           description: "Item kind (default 'fact').",
+        },
+        decision_stage: {
+          type: "string",
+          enum: ["proposed", "accepted", "rejected", "deferred", "superseded"],
+          description: "Stage of a decision. Use proposed for a suggestion.",
+        },
+        stance: {
+          type: "string",
+          enum: ["propose", "object", "state", "relay", "decide", "retract"],
+          description: "Speaker's stance on the decision.",
         },
         topics: { type: "array", items: { type: "string" }, description: "Topic labels." },
         sources: { type: "array", items: { type: "string" }, description: "Supporting source references." },
@@ -444,9 +455,11 @@ function cleanArgs(raw) {
 
 export { callEngineMcp } from "../../../core/tools/invoke.js";
 
-export async function executeNativeTool(toolName, args, { cwd, hostSessionId, config: providedConfig, signal, switchPrompt, env = process.env } = {}) {
-  let config = providedConfig ?? loadConfig(env, { readOnly: toolName === "everos_status" || toolName === JOIN_TOOL.name });
-  const denied = checkToolAllowed(toolName, args, hostSessionId, config);
+export async function executeNativeTool(toolName, args, { cwd, hostSessionId, config: providedConfig, signal, switchPrompt, env = process.env, primary = true, parentSession = null } = {}) {
+  let config = providedConfig ?? loadConfig(env, {
+    readOnly: primary === false || toolName === "everos_status" || toolName === JOIN_TOOL.name,
+  });
+  const denied = checkToolAllowed(toolName, args, hostSessionId, config, { primary, parentSession });
   if (denied) return { ok: false, text: denied };
 
   if (toolName === SESSION_PROJECT_TOOL.name) return assignCurrentConversation(args, {config, hostSessionId, cwd, signal});
@@ -459,20 +472,21 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
   }
 
   const ready = await prepareProjectUse({
-    config, env, tool: normalizeToolName(toolName), args, session: hostSessionId, signal,
+    config, env, tool: normalizeToolName(toolName), args, session: hostSessionId, signal, primary, parentSession,
   });
   if (ready.access.deny || ready.pending) return { ok: false, text: ready.access.deny || ready.pending };
   config = ready.config;
   if (PROJECT_TOOLS.some((t) => t.name === toolName)) {
-    const scope = projectToolInput(toolName, args, hostSessionId, config);
+    const scope = projectToolInput(toolName, args, hostSessionId, config, { primary, parentSession });
     if (scope.deny) return { ok: false, text: scope.deny };
-    return runWorkspaceTool(toolName, args, { config, cwd, signal, env, sessionId: hostSessionId, ask: switchPrompt });
+    return runWorkspaceTool(toolName, args, { config, cwd, signal, env, sessionId: hostSessionId, ask: switchPrompt, primary, parentSession });
   }
 
-  const detail = readStateDetail(config.dataDir, hostSessionId || "unknown");
+  const connKey = connectionKey(config);
+  const detail = effectiveToolState(config.dataDir, hostSessionId || "unknown", { primary, parentSession, connection: connKey });
 
   if (toolName === "everos_status") {
-    const live = await runWorkspaceTool(toolName, args ?? {}, { config, signal, env, sessionId: hostSessionId,
+    const live = await runWorkspaceTool(toolName, args ?? {}, { config, signal, env, sessionId: hostSessionId, primary, parentSession,
       readHooks: (observed, current) => inspectAutomation(current, null, observed) });
     if (!live.ok || live.local || !detail.ok) return live;
     const conn = live.text;
@@ -482,5 +496,5 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
   const input = toolName === "everos_project_context"
     ? (args?.project_id ? { project_id: args.project_id } : {})
     : cleanArgs(args);
-  return invokeSessionTool(NATIVE_TO_MCP[toolName] ?? toolName, input, { config, cwd, hostSessionId, signal });
+  return invokeSessionTool(NATIVE_TO_MCP[toolName] ?? toolName, input, { config, cwd, hostSessionId, signal, primary, parentSession });
 }

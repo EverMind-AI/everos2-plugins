@@ -1,6 +1,7 @@
 /** Resolve each call independently. One MCP process can serve several sessions. */
 import { sessionBinding, switchHint } from "../memory/session-policy.js";
-import { applyConnectionScope, connectionKey, readStateDetail, sessionIdFor } from "#everos/session-store";
+import { effectiveToolState, projectScopeFor } from "../tools/tool-access.js";
+import { connectionKey, sessionIdFor } from "#everos/session-store";
 
 const TEAM = new Set(["read", "board", "current", "decide", "push", "wiki_create", "task", "task_create", "task_update",
   "task_handoff", "task_deliver", "tasks", "task_brief", "navigation", "wiki_index", "wiki_read",
@@ -16,18 +17,22 @@ export function projectRead(tool, args) {
   return ["board","current","navigation","wiki_index","wiki_read","wiki_search","tasks","search","memory_search"].includes(tool);
 }
 
-export function projectToolInput(tool, args, sid, config, { requireExplicitWrite = false } = {}) {
+export function projectToolInput(tool, args, sid, config, { requireExplicitWrite = false, primary = true, parentSession = null } = {}) {
+  if (primary === false && (args?.session || args?.caller_session_id)) {
+    return { deny: "EverOS: the requested project or session differs from this conversation. Check the destination." };
+  }
   const search = tool === "memory_search";
   const audit = tool === "memory_audit";
   const setup = tool === "everos_project_init" || tool === "everos_connector";
   if (!sid || (!setup && !search && !audit && !TEAM.has(tool))) return {};
-  const detail = readStateDetail(config.dataDir, sid);
-  if (!detail.ok) return { deny: "EverOS: could not verify the calling session." };
-  if (detail.state.targetPaused || sessionBinding(detail.state, connectionKey(config)) === "pause") return { deny: switchHint };
+  const connKey = connectionKey(config);
+  const resolved = effectiveToolState(config.dataDir, sid, { primary, parentSession, connection: connKey });
+  if (!resolved.ok) return { deny: "EverOS: could not verify the calling session." };
+  if (resolved.state.targetPaused || sessionBinding(resolved.state, connKey) === "pause") return { deny: switchHint };
   if ((search || audit) && (!args?.project_id || args.project_id === "*" || Array.isArray(args.project_id))) return {};
   const hasRefs = Array.isArray(args?.refs) ? args.refs.length > 0 : Boolean(args?.refs);
   if (tool === "read" && !hasRefs && isPersonalReadRef(args?.ref)) return {};
-  const { state } = applyConnectionScope(detail.state, connectionKey(config));
+  const state = projectScopeFor(resolved.state, connKey);
   // Explicit reads have their own server-side authorization. Never attach the
   // current conversation ID to a request for another project's content.
   const scope = state.destination === "project" ? state.boundProject?.id : state.project?.id;
@@ -35,7 +40,8 @@ export function projectToolInput(tool, args, sid, config, { requireExplicitWrite
     !["current","*"].includes(args.project_id);
   if (state.destination !== "personal" && explicit && args.project_id !== scope &&
       !setup && !audit && !WRITES.has(tool) && !args.session && !args.caller_session_id) return {};
-  if (state.destination === "personal" || (!setup && state.destination !== "project" && state.project === null)) {
+  const knownNoProject = state.project === null || (state.project === undefined && state.initialProject === null);
+  if (state.destination === "personal" || (!setup && state.destination !== "project" && knownNoProject)) {
     return { deny: "EverOS: this session has no team project. Start a project session to use team tools." };
   }
   // Manual bindings predate the automatic project cache. Match upload and recall.
@@ -61,8 +67,15 @@ export function projectToolInput(tool, args, sid, config, { requireExplicitWrite
     if (target === project) return {};
     return { updatedInput: { ...args, project_id: project } };
   }
-  const session = state.engineSessionId || sessionIdFor(sid);
   const field = search ? "caller_session_id" : "session";
+  if (primary === false) {
+    if ((target && target !== "current" && target !== project) || Boolean(args?.[field])) {
+      return { deny: "EverOS: the requested project or session differs from this conversation. Check the destination." };
+    }
+    if (target === project) return {};
+    return { updatedInput: { ...args, project_id: project } };
+  }
+  const session = state.engineSessionId || sessionIdFor(sid);
   if ((target && target !== "current" && target !== project) || (args?.[field] && args[field] !== session)) {
     return { deny: "EverOS: the requested project or session differs from this conversation. Check the destination." };
   }

@@ -222,14 +222,20 @@ class GuardedClient:
         if name == "search":
             if state["destination"] == "personal":
                 kwargs.pop("project_id", None)
-            read_only_search = (
-                kwargs.get("caller_session_id") is None
-                and state["destination"] == "auto"
-                and state.get("initial_project") is not None
-                and kwargs.get("project_id") == state["initial_project"]
-                and (
-                    "project_id" not in state
-                    or state["project_id"] == state["initial_project"]
+            read_only_search = kwargs.get("caller_session_id") is None and (
+                (
+                    state["destination"] == "auto"
+                    and state.get("initial_project") is not None
+                    and kwargs.get("project_id") == state["initial_project"]
+                    and (
+                        "project_id" not in state
+                        or state["project_id"] == state["initial_project"]
+                    )
+                )
+                or (
+                    state["destination"] == "project"
+                    and state.get("project_id") is not None
+                    and kwargs.get("project_id") == state["project_id"]
                 )
             )
             if not read_only_search and (

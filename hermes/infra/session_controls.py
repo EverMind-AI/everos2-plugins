@@ -76,11 +76,12 @@ class SessionControls:
             "pending": {},
         }
 
-    def _read(self) -> dict[str, Any]:
+    def _parse_and_reconcile(self, *, persist: bool) -> tuple[dict[str, Any], bool]:
+        """Load and validate session state; when persist=False, never save or mutate disk."""
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return self.default()
+            return self.default(), True
         except (OSError, ValueError) as error:
             raise ControlBlockedError(
                 "EverOS: session state is unreadable; run /everos:off or /everos:on to reset it."
@@ -134,9 +135,22 @@ class SessionControls:
             )
         reconciled = reconcile_session(state, self.default(), now_ms=time.time() * 1000)
         reconciled["pending"] = pending_receipts(reconciled["pending"])
-        if reconciled != state:
+        if persist and reconciled != state:
             self.save(reconciled)
+        return reconciled, False
+
+    def _read(self) -> dict[str, Any]:
+        reconciled, _ = self._parse_and_reconcile(persist=True)
         return reconciled
+
+    def inspect(self) -> dict[str, Any] | None:
+        """Pure read-only snapshot of an existing state file without locks or disk writes."""
+        if self._alternate.exists():
+            raise ControlBlockedError(
+                "EverOS: this conversation has conflicting state. Check the original installation before resuming."
+            )
+        reconciled, missing = self._parse_and_reconcile(persist=False)
+        return None if missing else reconciled
 
     def save(self, state: dict[str, Any]) -> None:
         if state.get("pending"):

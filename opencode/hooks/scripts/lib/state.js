@@ -381,3 +381,261 @@ export function pruneState(dataDir, ttlDays = STATE_TTL_DAYS) {
   }
   return removed;
 }
+
+const SUBAGENT_CLAIM_TTL_MS = 5 * 60 * 1000;
+const SUBAGENT_CLAIM_COLLIDED_TTL_MS = 5_000;
+const SUBAGENT_CLAIM_EXPIRED_GRACE_MS = 24 * 60 * 60 * 1000;
+const SUBAGENT_CLAIM_MAX_FILES = 256;
+
+function canonicalJsonValue(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(canonicalJsonValue);
+  const out = {};
+  for (const key of Object.keys(value).sort()) {
+    if (value[key] !== undefined) out[key] = canonicalJsonValue(value[key]);
+  }
+  return out;
+}
+
+function subagentArgsHash(args) {
+  return createHash("sha256")
+    .update(JSON.stringify(canonicalJsonValue(args && typeof args === "object" ? args : {})))
+    .digest("hex")
+    .slice(0, 24);
+}
+
+function subagentClaimsDir(dataDir) {
+  return path.join(dataDir, "subagent-calls");
+}
+
+function normalizeParentList(parentSession) {
+  const list = Array.isArray(parentSession) ? parentSession : (parentSession ? [parentSession] : []);
+  const clean = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (typeof item !== "string" || !item.trim()) continue;
+    const trimmed = item.trim();
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      clean.push(trimmed);
+    }
+  }
+  return clean.length ? clean : null;
+}
+
+function isClaimExpired(parsed, now) {
+  const ts = Number(parsed?.ts ?? 0);
+  if (!Number.isFinite(ts) || ts <= 0 || now - ts > SUBAGENT_CLAIM_TTL_MS) return true;
+  if (parsed?.collidedAt !== undefined && parsed?.collidedAt !== null) {
+    const cAt = Number(parsed.collidedAt);
+    if (!Number.isFinite(cAt) || now - cAt > SUBAGENT_CLAIM_COLLIDED_TTL_MS) return true;
+  }
+  return false;
+}
+
+function isClaimPastRetention(parsed, now) {
+  const ts = Number(parsed?.ts ?? 0);
+  if (!Number.isFinite(ts) || ts <= 0 || now - ts > SUBAGENT_CLAIM_EXPIRED_GRACE_MS) return true;
+  return false;
+}
+
+function readBridgeClaims(dir, now, maxFiles = SUBAGENT_CLAIM_MAX_FILES) {
+  let names;
+  try {
+    names = fs.readdirSync(dir).filter((name) => name.endsWith(".json")).sort();
+  } catch {
+    return [];
+  }
+  const active = [];
+  const expired = [];
+  for (const name of names) {
+    const file = path.join(dir, name);
+    const fileTs = Number(name.split("-")[0]);
+    if (Number.isFinite(fileTs) && fileTs > 0 && now - fileTs > SUBAGENT_CLAIM_EXPIRED_GRACE_MS) {
+      try { fs.unlinkSync(file); } catch { /* ignore */ }
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      try { fs.unlinkSync(file); } catch { /* ignore */ }
+      continue;
+    }
+    if (isClaimPastRetention(parsed, now)) {
+      try { fs.unlinkSync(file); } catch { /* ignore */ }
+      continue;
+    }
+    const entry = { name, file, parsed, expired: isClaimExpired(parsed, now) };
+    if (entry.expired) expired.push(entry);
+    else active.push(entry);
+  }
+  // Enforce the file cap by evicting expired tombstones before active claims.
+  while (active.length + expired.length > maxFiles) {
+    const oldest = expired.length ? expired.shift() : active.shift();
+    try { fs.unlinkSync(oldest.file); } catch { /* ignore */ }
+  }
+  return [...active, ...expired].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Record a single-use handoff claim from PreToolUse to the MCP bridge carrying
+ * the real host session ID, primary/subagent role, and any parent chain without
+ * touching any session state file.
+ */
+export function recordSubagentBridgeCall(
+  dataDir,
+  {
+    session = null,
+    primary = false,
+    tool,
+    args = {},
+    parentSession = null,
+    hookEvent = null,
+    dedupeFromEvent = null,
+    dedupeMs = 0,
+  } = {},
+) {
+  if (!dataDir || typeof tool !== "string" || !tool) return false;
+  try {
+    const dir = subagentClaimsDir(dataDir);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    const claims = readBridgeClaims(dir, now);
+    const argsHash = subagentArgsHash(args);
+    const sid = typeof session === "string" && session.trim() ? session.trim() : null;
+    const isPrimary = primary === true;
+    const parents = isPrimary ? null : normalizeParentList(parentSession);
+    const eventTag = typeof hookEvent === "string" && hookEvent.trim() ? hookEvent.trim() : null;
+    if (dedupeMs > 0) {
+      for (let i = claims.length - 1; i >= 0; i -= 1) {
+        const entry = claims[i];
+        if (entry.expired) continue;
+        const parsed = entry.parsed;
+        const ts = Number(parsed?.ts ?? 0);
+        if (!Number.isFinite(ts) || now - ts > dedupeMs) break;
+        if (dedupeFromEvent && parsed.hookEvent !== dedupeFromEvent) continue;
+        if (
+          parsed.tool === tool
+          && parsed.argsHash === argsHash
+          && (parsed.sid ?? null) === sid
+          && Boolean(parsed.primary) === isPrimary
+        ) {
+          return true;
+        }
+      }
+    }
+    // Reserve one slot before writing so total files never exceed SUBAGENT_CLAIM_MAX_FILES.
+    if (claims.length >= SUBAGENT_CLAIM_MAX_FILES) {
+      readBridgeClaims(dir, now, SUBAGENT_CLAIM_MAX_FILES - 1);
+    }
+    const payload = {
+      ts: now,
+      sid,
+      primary: isPrimary,
+      tool,
+      argsHash,
+      parentSession: parents,
+      ...(eventTag ? { hookEvent: eventTag } : {}),
+    };
+    const subMs = String(Number(process.hrtime.bigint() % 1_000_000_000n)).padStart(9, "0");
+    const nonce = createHash("sha256")
+      .update(`${now}:${subMs}:${process.pid}:${Math.random()}:${tool}:${argsHash}`)
+      .digest("hex")
+      .slice(0, 12);
+    const file = path.join(dir, `${String(now).padStart(15, "0")}-${subMs}-${nonce}.json`);
+    const tmp = `${file}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(payload), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Atomically consume one matching unexpired PreToolUse handoff claim (newest
+ * first). When active matching claims span multiple distinct sessions (on
+ * metadata-free hosts) or mix primary and subagent roles (including shared
+ * session-ID hosts), returns `ambiguous: true` and stamps `collidedAt` (5s
+ * expiry). When only expired/collided tombstones match, consumes one tombstone
+ * and returns `expired: true` so the bridge fails closed instead of falling
+ * back to `state/unknown.json`.
+ */
+export function consumeSubagentBridgeCall(dataDir, { session = null, tool, args = {} } = {}) {
+  if (!dataDir || typeof tool !== "string" || !tool) return null;
+  const dir = subagentClaimsDir(dataDir);
+  const now = Date.now();
+  const claims = readBridgeClaims(dir, now);
+  if (!claims.length) return null;
+  const targetHash = subagentArgsHash(args);
+  const targetSid = typeof session === "string" && session.trim() ? session.trim() : null;
+  const activeMatches = [];
+  const expiredMatches = [];
+  for (let i = claims.length - 1; i >= 0; i -= 1) {
+    const entry = claims[i];
+    const parsed = entry.parsed;
+    if (parsed.tool !== tool || parsed.argsHash !== targetHash) continue;
+    if (targetSid && parsed.sid !== targetSid) continue;
+    if (entry.expired) expiredMatches.push(entry);
+    else activeMatches.push(entry);
+  }
+  if (activeMatches.length > 1) {
+    const distinctSids = new Set(activeMatches.map((m) => m.parsed.sid ?? "").filter(Boolean));
+    const hasSubagent = activeMatches.some((m) => m.parsed.primary !== true);
+    const hasPrimary = activeMatches.some((m) => m.parsed.primary === true);
+    if ((!targetSid && distinctSids.size > 1) || (hasSubagent && hasPrimary)) {
+      // Stamp collidedAt so both concurrent peers observe the collision while
+      // preventing stale claims from blocking retries for the full 5-minute TTL.
+      for (const m of activeMatches) {
+        if (!m.parsed.collidedAt) {
+          try {
+            const tmp = `${m.file}.col.${process.pid}`;
+            fs.writeFileSync(tmp, JSON.stringify({ ...m.parsed, collidedAt: now }), { mode: 0o600 });
+            fs.renameSync(tmp, m.file);
+          } catch { /* ignore */ }
+        }
+      }
+      return {
+        matched: true,
+        ambiguous: true,
+        expired: false,
+        hasSubagent,
+        primary: !hasSubagent,
+        session: null,
+        parentSession: null,
+      };
+    }
+  }
+  for (const { file, parsed } of activeMatches) {
+    try {
+      fs.unlinkSync(file);
+      return {
+        matched: true,
+        ambiguous: false,
+        expired: false,
+        primary: parsed.primary === true,
+        session: typeof parsed.sid === "string" && parsed.sid.trim() ? parsed.sid.trim() : null,
+        parentSession: parsed.primary === true ? null : normalizeParentList(parsed.parentSession),
+      };
+    } catch {
+      // Another concurrent bridge call claimed this entry first; try next match.
+    }
+  }
+  for (const { file } of expiredMatches) {
+    try {
+      fs.unlinkSync(file);
+      return {
+        matched: true,
+        ambiguous: false,
+        expired: true,
+        primary: false,
+        session: null,
+        parentSession: null,
+      };
+    } catch {
+      // Already consumed by a concurrent delayed peer; try next expired match.
+    }
+  }
+  return null;
+}

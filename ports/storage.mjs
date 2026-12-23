@@ -14,9 +14,9 @@ export const ProfileStore = {
 /** Local evidence and checkpoints are scoped to the active session and device. */
 export const LocalState = {
   "session-store": [
-    "applyConnectionScope", "claimWarning", "connectionKey", "engineSessionIdFor", "ensureConnectionScope",
+    "applyConnectionScope", "claimWarning", "connectionKey", "consumeSubagentBridgeCall", "engineSessionIdFor", "ensureConnectionScope",
     "ledgerOf", "mergeLedger", "mutateState", "nextEngineSessionId", "readState", "readStateDetail",
-    "recordTurnAuth", "rememberPrompt", "toolRefreshFile", "pruneState", "replaceEngineIdentity", "requestToolRefresh", "sessionIdFor", "updateState",
+    "recordSubagentBridgeCall", "recordTurnAuth", "rememberPrompt", "toolRefreshFile", "pruneState", "replaceEngineIdentity", "requestToolRefresh", "sessionIdFor", "updateState",
   ],
   "session-data": ["emptyLedger"],
   "consolidation-store": [

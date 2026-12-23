@@ -194,6 +194,8 @@ function parseSyncIntent(raw) {
     ...(typeof raw.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {}),
     ...(plannedCompactions.length > 0 ? { plannedCompactions } : {}),
     ...(Number.isInteger(raw.frontierBefore) && raw.frontierBefore >= -1 ? { frontierBefore: raw.frontierBefore } : {}),
+    ...(Number.isInteger(raw.createdBySyncGen) && raw.createdBySyncGen >= 0 ? { createdBySyncGen: raw.createdBySyncGen } : {}),
+    ...(Number.isInteger(raw.ownerPrivacyGen) && raw.ownerPrivacyGen >= 0 ? { ownerPrivacyGen: raw.ownerPrivacyGen } : {}),
   };
 }
 
@@ -286,6 +288,13 @@ function parseSavedConnections(raw) {
 // A damaged recorded value must never be treated as a new conversation.
 function validInitialProject(state) {
   if (!isPlainObject(state)) return false;
+  if ("destination" in state && !["auto", "personal", "project"].includes(state.destination)) return false;
+  if ("personalConfirmed" in state && typeof state.personalConfirmed !== "boolean") return false;
+  if ("boundProject" in state && state.boundProject !== null && !(isPlainObject(state.boundProject) &&
+      typeof state.boundProject.id === "string" && state.boundProject.id.trim().length > 0)) return false;
+  if (state.destination === "project" && state.boundProject === null) return false;
+  if ("project" in state && !(state.project === null || (isPlainObject(state.project) &&
+      typeof state.project.id === "string" && state.project.id.trim().length > 0))) return false;
   if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
   if ("recordingAnchors" in state && !(Array.isArray(state.recordingAnchors) &&
       state.recordingAnchors.length >= 1 && state.recordingAnchors.length <= 2 &&
@@ -307,6 +316,7 @@ export function isValidDiskState(raw) {
   // Legacy files before the upload switch may omit `upload`, which defaults to true;
   // any present non-boolean value (`"false"`, `0`, `null`, etc.) is structurally corrupt.
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
+  if ("targetPaused" in raw && typeof raw.targetPaused !== "boolean") return false;
   if ("paused" in raw && (raw.paused !== true || raw.upload !== false)) return false;
   if ("requestedRead" in raw && (!raw.paused || typeof raw.requestedRead !== "string" || !raw.requestedRead)) return false;
   if ("protectHistory" in raw && typeof raw.protectHistory !== "boolean") return false;

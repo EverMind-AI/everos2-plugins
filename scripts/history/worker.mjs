@@ -78,7 +78,7 @@ var require_profile_store = __commonJS({
   "clients/plugins/infra/profile-store.cjs"(exports, module) {
     var { selectedProfile, writePlan } = require_profile_policy();
     var fs15 = __require("node:fs");
-    var path14 = __require("node:path");
+    var path16 = __require("node:path");
     var { createHash: createHash12, randomBytes } = __require("node:crypto");
     var text = (v) => typeof v === "string" && v.trim();
     var object = (v) => v && typeof v === "object" && !Array.isArray(v);
@@ -123,7 +123,7 @@ var require_profile_store = __commonJS({
       return { ...d, default: selected, profiles, assistants: assistants2 };
     }
     function atomic(file, value) {
-      fs15.mkdirSync(path14.dirname(file), { recursive: true, mode: 448 });
+      fs15.mkdirSync(path16.dirname(file), { recursive: true, mode: 448 });
       const tmp = file + "." + randomBytes(10).toString("hex") + ".tmp";
       const fd = fs15.openSync(tmp, "wx", 384);
       try {
@@ -179,7 +179,7 @@ var require_profile_store = __commonJS({
           } catch (e) {
             if (e.code !== "ESRCH") return;
           }
-          fs15.unlinkSync(path14.join(lock, names[0]));
+          fs15.unlinkSync(path16.join(lock, names[0]));
         }
         fs15.rmdirSync(lock);
       } catch {
@@ -193,7 +193,7 @@ var require_profile_store = __commonJS({
         reap(lock);
         return null;
       }
-      const owner = path14.join(lock, process.pid + "-" + randomBytes(12).toString("hex"));
+      const owner = path16.join(lock, process.pid + "-" + randomBytes(12).toString("hex"));
       try {
         fs15.writeFileSync(owner, "", { mode: 384, flag: "wx" });
       } catch (e) {
@@ -207,7 +207,7 @@ var require_profile_store = __commonJS({
     }
     async function withSubmission2(file, id, run3) {
       if (!/^[0-9a-f]{64}$/.test(id)) throw new Error("Invalid submission identifier");
-      fs15.mkdirSync(path14.dirname(file), { recursive: true, mode: 448 });
+      fs15.mkdirSync(path16.dirname(file), { recursive: true, mode: 448 });
       const marker = file + "." + id + ".redeeming";
       const release = acquire2(marker) ?? acquire2(marker);
       if (!release) throw new Error("A request is already in progress. Check EverOS status.");
@@ -218,7 +218,7 @@ var require_profile_store = __commonJS({
       }
     }
     async function withJoinLock2(file, signal, run3) {
-      fs15.mkdirSync(path14.dirname(file), { recursive: true, mode: 448 });
+      fs15.mkdirSync(path16.dirname(file), { recursive: true, mode: 448 });
       const until = Date.now() + 15e3;
       while (!signal?.aborted && Date.now() < until) {
         const release = acquire2(file + ".join-lock");
@@ -234,7 +234,7 @@ var require_profile_store = __commonJS({
       throw new Error("A connection is in progress. Check EverOS status before retrying.");
     }
     function withProfiles(file, run3) {
-      fs15.mkdirSync(path14.dirname(file), { recursive: true, mode: 448 });
+      fs15.mkdirSync(path16.dirname(file), { recursive: true, mode: 448 });
       let release;
       for (let tries = 0; !(release = acquire2(file + ".profiles-lock")); tries++) {
         if (tries >= 100) throw new Error("Client configuration busy. Retry later.");
@@ -277,14 +277,14 @@ var require_profile_store = __commonJS({
     }
     function legacyProfilePath(file, host) {
       checkHost(host);
-      return path14.join(path14.dirname(file), "assistants", host, "client.json");
+      return path16.join(path16.dirname(file), "assistants", host, "client.json");
     }
     function hasLegacyProfile2(file, host) {
       return fs15.existsSync(legacyProfilePath(file, host));
     }
     function receipt2(file, host) {
       checkHost(host);
-      return path14.join(file + ".approvals", host);
+      return path16.join(file + ".approvals", host);
     }
     function remembered(file, host) {
       try {
@@ -334,7 +334,7 @@ var require_profile_store = __commonJS({
     }
     function replaceReceipts(file, name, previous, entry) {
       const old = fingerprint2(name, previous);
-      const dir = path14.dirname(receipt2(file, "codex"));
+      const dir = path16.dirname(receipt2(file, "codex"));
       if (!fs15.existsSync(dir)) return;
       for (const host of fs15.readdirSync(dir)) {
         if (/^[a-z][a-z0-9-]{0,63}$/.test(host) && approved(file, host, old)) {
@@ -465,6 +465,7 @@ var prompt_transcript_exports = {};
 __export(prompt_transcript_exports, {
   compactionMessage: () => compactionMessage,
   fileIdentity: () => fileIdentity,
+  isSubagentTranscript: () => isSubagentTranscript,
   lastPromptId: () => lastPromptId,
   parseTranscript: () => parseTranscript,
   readAllMessages: () => readAllMessages,
@@ -608,6 +609,7 @@ function omitMemoryCleanupTurns(items, getMessage = (item) => item) {
 
 // clients/plugins/adapters/hosts/hooks/prompt-transcript.js
 import fs2 from "node:fs/promises";
+import path2 from "node:path";
 import { createHash as createHash2 } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -777,7 +779,9 @@ function parseSyncIntent(raw) {
     ...typeof raw.fileId === "string" && raw.fileId ? { fileId: raw.fileId } : {},
     ...typeof raw.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {},
     ...plannedCompactions.length > 0 ? { plannedCompactions } : {},
-    ...Number.isInteger(raw.frontierBefore) && raw.frontierBefore >= -1 ? { frontierBefore: raw.frontierBefore } : {}
+    ...Number.isInteger(raw.frontierBefore) && raw.frontierBefore >= -1 ? { frontierBefore: raw.frontierBefore } : {},
+    ...Number.isInteger(raw.createdBySyncGen) && raw.createdBySyncGen >= 0 ? { createdBySyncGen: raw.createdBySyncGen } : {},
+    ...Number.isInteger(raw.ownerPrivacyGen) && raw.ownerPrivacyGen >= 0 ? { ownerPrivacyGen: raw.ownerPrivacyGen } : {}
   };
 }
 function parseConnectionFields(raw) {
@@ -844,6 +848,11 @@ function parseSavedConnections(raw) {
 }
 function validInitialProject(state) {
   if (!isPlainObject(state)) return false;
+  if ("destination" in state && !["auto", "personal", "project"].includes(state.destination)) return false;
+  if ("personalConfirmed" in state && typeof state.personalConfirmed !== "boolean") return false;
+  if ("boundProject" in state && state.boundProject !== null && !(isPlainObject(state.boundProject) && typeof state.boundProject.id === "string" && state.boundProject.id.trim().length > 0)) return false;
+  if (state.destination === "project" && state.boundProject === null) return false;
+  if ("project" in state && !(state.project === null || isPlainObject(state.project) && typeof state.project.id === "string" && state.project.id.trim().length > 0)) return false;
   if ("autoPaused" in state && typeof state.autoPaused !== "boolean") return false;
   if ("recordingAnchors" in state && !(Array.isArray(state.recordingAnchors) && state.recordingAnchors.length >= 1 && state.recordingAnchors.length <= 2 && state.recordingAnchors.every((hash2) => typeof hash2 === "string" && /^[a-f0-9]{64}$/.test(hash2)))) return false;
   if ("awaitingProject" in state && (state.awaitingProject !== true || state.initialProject !== null || !state.recordingAnchors)) return false;
@@ -857,6 +866,7 @@ function isValidDiskState(raw) {
   if (!validInitialProject(raw)) return false;
   if (isPlainObject(raw.savedConnections) && !Object.values(raw.savedConnections).every(validInitialProject)) return false;
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
+  if ("targetPaused" in raw && typeof raw.targetPaused !== "boolean") return false;
   if ("paused" in raw && (raw.paused !== true || raw.upload !== false)) return false;
   if ("requestedRead" in raw && (!raw.paused || typeof raw.requestedRead !== "string" || !raw.requestedRead)) return false;
   if ("protectHistory" in raw && typeof raw.protectHistory !== "boolean") return false;
@@ -993,10 +1003,10 @@ function wordUnits(word) {
   return Math.max(12, word.length * 3, 10 * (1 + uncommon));
 }
 function estimateTokens(text) {
-  const parts = String(text ?? "").match(TOKEN_RE) ?? [];
+  const parts2 = String(text ?? "").match(TOKEN_RE) ?? [];
   let units = 0;
-  for (let i = 0; i < parts.length; i++) {
-    const tok = parts[i];
+  for (let i = 0; i < parts2.length; i++) {
+    const tok = parts2[i];
     const c = tok.codePointAt(0);
     if (c > 65535) {
       units += 48;
@@ -1006,7 +1016,7 @@ function estimateTokens(text) {
     } else if (c >= 65 && c <= 90 || c >= 97 && c <= 122) {
       units += wordUnits(tok);
     } else if (c === 32 || c === 9) {
-      if (tok.length === 1 && isSpaceMergeableNext(parts[i + 1]?.charCodeAt(0))) continue;
+      if (tok.length === 1 && isSpaceMergeableNext(parts2[i + 1]?.charCodeAt(0))) continue;
       units += 12 * Math.ceil(tok.length / 3);
     } else if (c >= 48 && c <= 57) {
       units += 12 * Math.ceil(tok.length / 3);
@@ -1073,6 +1083,23 @@ var STRAY_NOISE = new RegExp(`<\\/?(${NOISE_TAGS.join("|")})\\b[^>]*>`, "gi");
 function stripHostWrappers(s) {
   return String(s ?? "").replace(PAIRED_NOISE, "").replace(STRAY_NOISE, "");
 }
+function nonEmptyId(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed && trimmed !== "unknown" && trimmed !== "default" ? trimmed : null;
+}
+function parentSessionIdOf(input) {
+  if (!input || typeof input !== "object") return null;
+  return nonEmptyId(input.parent_session_id) ?? nonEmptyId(input.parentSessionId) ?? nonEmptyId(input.parent_conversation_id) ?? nonEmptyId(input.parentConversationId) ?? nonEmptyId(input.parent_thread_id) ?? nonEmptyId(input.parentThreadId);
+}
+function hasNonEmptyValue(value) {
+  return typeof value === "string" ? value.trim() !== "" : Boolean(value);
+}
+function isPrimaryInput(input) {
+  if (!input || typeof input !== "object") return true;
+  if (input.primary === false || input.is_subagent === true || input.isSubagent === true) return false;
+  return !(hasNonEmptyValue(input.agent_id) || hasNonEmptyValue(input.subagent_id) || Boolean(parentSessionIdOf(input)));
+}
 function sessionEvent(input = {}) {
   return {
     prompt: input.prompt ?? "",
@@ -1080,7 +1107,8 @@ function sessionEvent(input = {}) {
     id: input.session_id,
     transcript: input.transcript_path,
     cwd: input.cwd,
-    primary: !input.agent_id && !input.subagent_id
+    primary: isPrimaryInput(input),
+    parentSessionId: parentSessionIdOf(input)
   };
 }
 
@@ -1088,6 +1116,29 @@ function sessionEvent(input = {}) {
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
+
+// clients/plugins/core/memory/session-policy.js
+function parts(key) {
+  try {
+    const value = JSON.parse(key);
+    return Array.isArray(value) && value.length >= 4 ? value : [];
+  } catch {
+    return [];
+  }
+}
+function sessionBinding(state, next) {
+  if (!next || !state.connKey || state.connKey === next) return "unchanged";
+  const [url, , subject, fingerprint2, space] = parts(state.connKey);
+  const [to, , person, credential, scope] = parts(next);
+  if (url && to === url && (!subject || !person || subject === person) && (!space || !scope || space === scope) && fingerprint2 && fingerprint2 === credential) return "rotate";
+  if (url && to === url && subject && subject === person && scope === space) return "rotate";
+  return hasDestination(state) ? "pause" : "unbound";
+}
+function hasDestination(state) {
+  return state.initialProject !== void 0 || state.project !== void 0 || state.boundProject || state.destination === "personal" || state.wrote || state.engineSessionId || state.hasEngineTurns || state.autoConfirmed || state.autoPaused || state.personalCheck || state.recordingAnchors;
+}
+
+// clients/plugins/infra/state.js
 var EMPTY = () => ({ wrote: false, warned: false, recalls: 0, prompts: {}, upload: true, destination: "auto" });
 var SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 var CORRUPT_LOCK_REAP_MS = 6e4;
@@ -1284,6 +1335,8 @@ function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, connKey, d
     return { ...cur, turnAuth: auth, ...gap };
   });
 }
+var SUBAGENT_CLAIM_TTL_MS = 5 * 60 * 1e3;
+var SUBAGENT_CLAIM_EXPIRED_GRACE_MS = 24 * 60 * 60 * 1e3;
 
 // clients/plugins/core/memory/agent-memory.js
 var AGENT_TYPE_SET = new Set(AGENT_MEMORY_TYPES);
@@ -1383,6 +1436,54 @@ function parseTranscript(text) {
     }
   }
   return entries;
+}
+async function isSubagentTranscript(filePath) {
+  if (!filePath || typeof filePath !== "string") return false;
+  const normalized = filePath.replace(/\\/g, "/");
+  const base = path2.posix.basename(normalized);
+  const parentDir = path2.posix.basename(path2.posix.dirname(normalized));
+  if (/^agent-[^/]+\.jsonl$/i.test(base) || parentDir.toLowerCase() === "subagents") {
+    return true;
+  }
+  let handle;
+  try {
+    handle = await fs2.open(filePath, "r");
+    const chunk = Buffer.allocUnsafe(8192);
+    const pieces = [];
+    let pos = 0;
+    const maxBytes = 65536;
+    while (pos < maxBytes) {
+      const toRead = Math.min(chunk.length, maxBytes - pos);
+      const { bytesRead } = await handle.read(chunk, 0, toRead, pos);
+      if (bytesRead <= 0) break;
+      pieces.push(Buffer.from(chunk.subarray(0, bytesRead)));
+      pos += bytesRead;
+    }
+    const text = Buffer.concat(pieces).toString("utf8").replace(/^\uFEFF/, "");
+    for (const rawLine of text.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!row || typeof row !== "object") continue;
+      if (typeof row.isSidechain === "boolean") {
+        return row.isSidechain === true;
+      }
+      if (row.type === "user" || row.type === "assistant") {
+        return row.isSidechain === true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => {
+    });
+  }
 }
 function sliceTurn(entries, promptId) {
   const start2 = entries.findIndex((e) => e?.promptId === promptId && e?.isSidechain !== true);
@@ -1829,12 +1930,16 @@ function scanToTaggedMessages(scan, { userId, agentId, includeCompactions = "all
   const knownByTurn = /* @__PURE__ */ new Map();
   const turnFirstIndex = /* @__PURE__ */ new Map();
   const cleanupTurns = /* @__PURE__ */ new Set();
+  let firstCleanupStart = Infinity;
   let anonTurnId = null;
   let anonSeq = 0;
   for (const event of scan?.events ?? []) {
     if (event.kind === "compaction") {
       staged.push({ kind: "compaction", compaction: event.compaction });
       continue;
+    }
+    if (Number.isInteger(event.privateTurnStart)) {
+      firstCleanupStart = Math.min(firstCleanupStart, event.privateTurnStart);
     }
     if (event.turnId) anonTurnId = null;
     const tid = event.turnId ?? "__none__";
@@ -1894,7 +1999,6 @@ function scanToTaggedMessages(scan, { userId, agentId, includeCompactions = "all
       anonTurnId = `\0anon:s:${lastUserStart}`;
     }
   }
-  let firstCleanupStart = Infinity;
   for (const tid of cleanupTurns) {
     firstCleanupStart = Math.min(firstCleanupStart, turnFirstIndex.get(tid) ?? Infinity);
   }
@@ -1933,6 +2037,7 @@ function turnToTaggedMessages(scan, turnId, { userId, agentId, allowedCompaction
   const checkCleanupBefore = Boolean(allowedCompactions?.size && !emptyCompactionSummary);
   const turnFirstIndex = /* @__PURE__ */ new Map();
   const cleanupTurns = /* @__PURE__ */ new Set();
+  let firstCleanupStart = Infinity;
   let anonTurnId = null;
   let anonSeq = 0;
   let isCleanup = false;
@@ -1946,6 +2051,9 @@ function turnToTaggedMessages(scan, turnId, { userId, agentId, allowedCompaction
     if (event.turnId) anonTurnId = null;
     if (event.turnId !== turnId) {
       if (checkCleanupBefore && event.startIndex <= upper) {
+        if (Number.isInteger(event.privateTurnStart)) {
+          firstCleanupStart = Math.min(firstCleanupStart, event.privateTurnStart);
+        }
         const tid = event.turnId ?? "__none__";
         if (!priorKnownByTurn.has(tid)) priorKnownByTurn.set(tid, /* @__PURE__ */ new Set());
         const rawCleanupCalls = [];
@@ -1998,6 +2106,10 @@ function turnToTaggedMessages(scan, turnId, { userId, agentId, allowedCompaction
       }
       continue;
     }
+    if (Number.isInteger(event.privateTurnStart)) {
+      isCleanup = true;
+      cleanupTurns.add(turnId);
+    }
     let rawTargetCleanup = false;
     const rows2 = toEverosMessagesIndexed(event.entries, event.entryIndices, {
       userId,
@@ -2020,7 +2132,6 @@ function turnToTaggedMessages(scan, turnId, { userId, agentId, allowedCompaction
     }
   }
   if (isCleanup) return [];
-  let firstCleanupStart = Infinity;
   for (const tid of cleanupTurns) {
     firstCleanupStart = Math.min(firstCleanupStart, turnFirstIndex.get(tid) ?? Infinity);
   }
@@ -2096,6 +2207,11 @@ var transcript_exports = {};
 __export(transcript_exports, {
   compactionMessage: () => compactionMessage2,
   fileIdentity: () => fileIdentity2,
+  inspectCodexTranscript: () => inspectCodexTranscript,
+  inspectSubagentTranscript: () => inspectSubagentTranscript,
+  isEphemeralHookInput: () => isEphemeralHookInput,
+  isSubagentRollout: () => isSubagentRollout,
+  isSubagentTranscript: () => isSubagentTranscript2,
   lastTurnId: () => lastTurnId,
   parseTranscript: () => parseTranscript2,
   readAllMessages: () => readAllMessages2,
@@ -2106,6 +2222,7 @@ __export(transcript_exports, {
   scanToTaggedMessages: () => scanToTaggedMessages2,
   scanTranscript: () => scanTranscript2,
   sliceTurn: () => sliceTurn2,
+  subagentParentSession: () => subagentParentSession,
   toEverosMessages: () => toEverosMessages2,
   transcriptFloor: () => transcriptFloor2,
   truncateMiddle: () => truncateMiddle2,
@@ -2113,6 +2230,8 @@ __export(transcript_exports, {
   turnToTaggedMessages: () => turnToTaggedMessages2
 });
 import fs3 from "node:fs/promises";
+import os from "node:os";
+import path3 from "node:path";
 import { createHash as createHash3 } from "node:crypto";
 import { setTimeout as sleep2 } from "node:timers/promises";
 function parseTranscript2(text) {
@@ -2136,8 +2255,294 @@ function turnIdOf(entry) {
 function isTurnBoundaryEntry(entry) {
   return entry?.type === "turn_context" || entry?.type === "event_msg" && entry?.payload?.type === "task_started";
 }
+function isEphemeralHookInput(input) {
+  if (!input || typeof input !== "object") return false;
+  return Object.prototype.hasOwnProperty.call(input, "transcript_path") && (input.transcript_path === null || typeof input.transcript_path === "string" && input.transcript_path.trim() === "");
+}
+function isSubagentSessionMeta(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  const src = payload.source;
+  const threadSrc = payload.thread_source;
+  return Boolean(src?.subagent) || src === "subagent" || threadSrc === "subagent" || Boolean(src?.internal) || src === "internal" || src === "guardian_review" || src === "memory_consolidation" || threadSrc === "guardian_review" || threadSrc === "memory_consolidation";
+}
+function parentSessionFromMeta(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const raw = payload.source?.subagent?.thread_spawn?.parent_thread_id ?? payload.source?.subagent?.parent_thread_id ?? payload.parent_thread_id ?? payload.parent_session_id;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed && trimmed !== "unknown" && trimmed !== "default" ? trimmed : null;
+}
+function isSubagentRollout(entries) {
+  for (const entry of entries ?? []) {
+    if (entry?.type === "session_meta") return isSubagentSessionMeta(entry.payload);
+  }
+  return false;
+}
+async function readFirstNonEmptyLine(filePath, maxBytes = 4 * 1024 * 1024) {
+  let handle;
+  try {
+    handle = await fs3.open(filePath, "r");
+    const chunk = Buffer.allocUnsafe(16384);
+    const pieces = [];
+    let total = 0;
+    let reachedEof = false;
+    while (total < maxBytes) {
+      const toRead = Math.min(chunk.length, maxBytes - total);
+      const { bytesRead } = await handle.read(chunk, 0, toRead, total);
+      if (bytesRead <= 0) {
+        reachedEof = true;
+        break;
+      }
+      const slice = Buffer.from(chunk.subarray(0, bytesRead));
+      total += bytesRead;
+      let start2 = 0;
+      while (start2 < slice.length) {
+        const nl = slice.indexOf(10, start2);
+        if (nl < 0) {
+          pieces.push(slice.subarray(start2));
+          break;
+        }
+        pieces.push(slice.subarray(start2, nl));
+        const candidate = Buffer.concat(pieces).toString("utf8").replace(/^\uFEFF/, "").trim();
+        if (candidate) return { line: candidate, missing: false, error: false, truncated: false };
+        pieces.length = 0;
+        start2 = nl + 1;
+      }
+    }
+    if (!reachedEof && total >= maxBytes) {
+      const probe = Buffer.allocUnsafe(1);
+      const { bytesRead } = await handle.read(probe, 0, 1, total);
+      if (bytesRead > 0) {
+        return { line: null, missing: false, error: true, truncated: true };
+      }
+    }
+    if (!pieces.length) return { line: "", missing: false, error: false, truncated: false };
+    return {
+      line: Buffer.concat(pieces).toString("utf8").replace(/^\uFEFF/, "").trim(),
+      missing: false,
+      error: false,
+      truncated: false
+    };
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return { line: null, missing: true, error: false, truncated: false };
+    }
+    return { line: null, missing: false, error: true, truncated: false };
+  } finally {
+    await handle?.close().catch(() => {
+    });
+  }
+}
+var MAX_ANCESTOR_DEPTH = 8;
+var MAX_ROLLOUT_SCAN_DIRS = 64;
+var MAX_SAME_DIR_SCAN_FILES = 32;
+var ROLLOUT_SCAN_BUDGET_MS = 500;
+function matchesRolloutThread(fileName, threadId) {
+  return fileName.endsWith(".jsonl") && (fileName === `${threadId}.jsonl` || fileName.endsWith(`-${threadId}.jsonl`));
+}
+async function readDirCached(dir, cache) {
+  if (cache?.dirEntries?.has(dir)) return cache.dirEntries.get(dir);
+  let result;
+  try {
+    const entries = await fs3.readdir(dir, { withFileTypes: true });
+    result = { entries, error: false };
+  } catch (error) {
+    result = { entries: null, error: error?.code !== "ENOENT" };
+  }
+  cache?.dirEntries?.set(dir, result);
+  return result;
+}
+async function scanDirForThreadRollout(dir, threadId, cache) {
+  const { entries, error } = await readDirCached(dir, cache);
+  if (!entries) return { hit: null, subdirs: [], error };
+  const subdirs = [];
+  for (const entry of entries) {
+    if (entry.isFile() && matchesRolloutThread(entry.name, threadId)) {
+      return { hit: path3.join(dir, entry.name), subdirs: [], error: false };
+    }
+    if (entry.isDirectory()) {
+      subdirs.push(entry.name);
+    }
+  }
+  subdirs.sort((a, b) => b.localeCompare(a));
+  return { hit: null, subdirs: subdirs.map((name) => path3.join(dir, name)), error: false };
+}
+async function scanSameDirByMetaId(dir, threadId, excludeFile, cache) {
+  const { entries, error } = await readDirCached(dir, cache);
+  if (!entries) return { file: null, timedOut: false, truncated: error };
+  const names = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+    const candidate = path3.join(dir, entry.name);
+    if (candidate === excludeFile) continue;
+    names.push(entry.name);
+  }
+  names.sort((a, b) => b.localeCompare(a));
+  const limited = names.slice(0, MAX_SAME_DIR_SCAN_FILES);
+  let sawUnreadable = false;
+  for (const name of limited) {
+    if (cache?.deadlineAt && Date.now() > cache.deadlineAt) {
+      return { file: null, timedOut: true, truncated: true };
+    }
+    const candidate = path3.join(dir, name);
+    const first = await readFirstNonEmptyLine(candidate);
+    if (first.error || first.truncated) {
+      sawUnreadable = true;
+      continue;
+    }
+    if (!first.line) continue;
+    try {
+      const entry = JSON.parse(first.line);
+      if (entry?.type === "session_meta" && entry?.payload?.id === threadId) {
+        return { file: candidate, timedOut: false, truncated: false };
+      }
+    } catch {
+      sawUnreadable = true;
+    }
+  }
+  return {
+    file: null,
+    timedOut: false,
+    truncated: Boolean(sawUnreadable || names.length > MAX_SAME_DIR_SCAN_FILES)
+  };
+}
+async function findCodexRolloutForThread(childFilePath, threadId, cache) {
+  if (!threadId || typeof threadId !== "string") return { file: null, timedOut: false, truncated: false };
+  const roots = [];
+  const seenRoots = /* @__PURE__ */ new Set();
+  const addRoot = (dir) => {
+    if (!dir || seenRoots.has(dir)) return;
+    seenRoots.add(dir);
+    roots.push(dir);
+  };
+  let startDir = null;
+  if (typeof childFilePath === "string" && childFilePath.trim()) {
+    startDir = path3.dirname(childFilePath);
+    addRoot(startDir);
+    let cur = startDir;
+    for (let depth = 0; depth < 3; depth += 1) {
+      const parent = path3.dirname(cur);
+      if (!parent || parent === cur) break;
+      if (path3.basename(parent) === "sessions") {
+        addRoot(parent);
+        break;
+      }
+      cur = parent;
+    }
+  }
+  const codexHome = process.env.CODEX_HOME?.trim() || path3.join(os.homedir(), ".codex");
+  addRoot(path3.join(codexHome, "sessions"));
+  const visitedDirs = /* @__PURE__ */ new Set();
+  const queue = [...roots];
+  let scanned = 0;
+  let sawReadError = false;
+  while (queue.length && scanned < MAX_ROLLOUT_SCAN_DIRS) {
+    if (cache?.deadlineAt && Date.now() > cache.deadlineAt) {
+      return { file: null, timedOut: true, truncated: true };
+    }
+    const dir = queue.shift();
+    if (!dir || visitedDirs.has(dir)) continue;
+    visitedDirs.add(dir);
+    scanned += 1;
+    const { hit, subdirs, error } = await scanDirForThreadRollout(dir, threadId, cache);
+    if (error) sawReadError = true;
+    if (hit) return { file: hit, timedOut: false, truncated: false };
+    for (const sub of subdirs) {
+      if (!visitedDirs.has(sub) && queue.length + scanned < MAX_ROLLOUT_SCAN_DIRS * 2) {
+        queue.push(sub);
+      }
+    }
+  }
+  const hitDirCap = queue.length > 0 && scanned >= MAX_ROLLOUT_SCAN_DIRS;
+  if (startDir) {
+    const metaHit = await scanSameDirByMetaId(startDir, threadId, childFilePath, cache);
+    if (metaHit.file) return metaHit;
+    return {
+      file: null,
+      timedOut: metaHit.timedOut,
+      truncated: Boolean(metaHit.truncated || hitDirCap || sawReadError)
+    };
+  }
+  return { file: null, timedOut: false, truncated: Boolean(hitDirCap || sawReadError) };
+}
+async function inspectCodexTranscript(filePath) {
+  if (!filePath || typeof filePath !== "string") return { isSubagent: false, parentSessionId: null, readError: false };
+  try {
+    const first = await readFirstNonEmptyLine(filePath);
+    if (first.missing) return { isSubagent: false, parentSessionId: null, readError: false };
+    if (first.error || first.truncated) return { isSubagent: false, parentSessionId: null, readError: true };
+    if (!first.line) return { isSubagent: false, parentSessionId: null, readError: false };
+    const entry = JSON.parse(first.line);
+    if (entry?.type !== "session_meta") return { isSubagent: false, parentSessionId: null, readError: false };
+    return {
+      isSubagent: isSubagentSessionMeta(entry.payload),
+      parentSessionId: parentSessionFromMeta(entry.payload),
+      readError: false
+    };
+  } catch {
+    return { isSubagent: false, parentSessionId: null, readError: true };
+  }
+}
+async function inspectSubagentTranscript(filePath, input, directParentId = null) {
+  if (isEphemeralHookInput(input)) {
+    return { isSubagent: true, parentSessionId: null, parentSessions: null, unresolved: false, unresolvedParents: false };
+  }
+  const info = await inspectCodexTranscript(filePath);
+  const directParent = typeof directParentId === "string" && directParentId.trim() ? directParentId.trim() : null;
+  const firstParent = info.parentSessionId ?? directParent;
+  const isSubagent = info.isSubagent || Boolean(directParent);
+  if (!isSubagent) {
+    return {
+      isSubagent: false,
+      parentSessionId: null,
+      parentSessions: null,
+      unresolved: Boolean(info.readError),
+      unresolvedParents: false
+    };
+  }
+  if (!firstParent) {
+    return { isSubagent: true, parentSessionId: null, parentSessions: null, unresolved: false, unresolvedParents: false };
+  }
+  const chain = [];
+  const seen = new Set(typeof input?.session_id === "string" && input.session_id ? [input.session_id] : []);
+  const cache = { dirEntries: /* @__PURE__ */ new Map(), deadlineAt: Date.now() + ROLLOUT_SCAN_BUDGET_MS };
+  let cur = firstParent;
+  let curFile = filePath;
+  let unresolvedParents = false;
+  while (cur && chain.length < MAX_ANCESTOR_DEPTH && !seen.has(cur)) {
+    seen.add(cur);
+    chain.push(cur);
+    const found = await findCodexRolloutForThread(curFile, cur, cache);
+    if (found.timedOut || found.truncated) {
+      unresolvedParents = true;
+      break;
+    }
+    if (!found.file) break;
+    const parentInfo = await inspectCodexTranscript(found.file);
+    if (parentInfo.readError) {
+      unresolvedParents = true;
+      break;
+    }
+    curFile = found.file;
+    cur = parentInfo.parentSessionId;
+  }
+  if (cur && !seen.has(cur)) unresolvedParents = true;
+  return {
+    isSubagent: true,
+    parentSessionId: firstParent,
+    parentSessions: chain.length ? chain : null,
+    unresolved: false,
+    unresolvedParents
+  };
+}
+async function isSubagentTranscript2(filePath, input) {
+  return (await inspectSubagentTranscript(filePath, input)).isSubagent;
+}
+async function subagentParentSession(filePath, input) {
+  return (await inspectSubagentTranscript(filePath, input)).parentSessionId;
+}
 function sliceTurn2(entries, turnId) {
-  if (!turnId) return [];
+  if (!turnId || isSubagentRollout(entries)) return [];
   let activeTurnId = null;
   const out = [];
   for (const e of entries ?? []) {
@@ -2256,6 +2661,9 @@ function scanTranscript2(entries, { baseIndex = 0, initialTurnId = null } = {}) 
   const turnStart = /* @__PURE__ */ new Map();
   const turnEnd = /* @__PURE__ */ new Map();
   const messageIndex = /* @__PURE__ */ new Map();
+  if (isSubagentRollout(list)) {
+    return { events, compactions, turnOrder, turnStart, turnEnd, messageIndex, lastEntryIndex: -1 };
+  }
   let previousTs = firstMillis2(list);
   let segmentTurns = /* @__PURE__ */ new Map();
   let activeTurnId = initialTurnId;
@@ -2931,23 +3339,23 @@ function parseTimestampMs(value) {
 function extractText(content) {
   if (typeof content === "string") return content.trim();
   if (!Array.isArray(content)) return "";
-  const parts = [];
+  const parts2 = [];
   for (const block of content) {
     if (typeof block === "string") {
-      if (block.trim()) parts.push(block.trim());
+      if (block.trim()) parts2.push(block.trim());
     } else if (block && typeof block === "object") {
       if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
-        parts.push(block.text.trim());
+        parts2.push(block.text.trim());
       } else if (block.type === "output_text" && typeof block.text === "string" && block.text.trim()) {
-        parts.push(block.text.trim());
+        parts2.push(block.text.trim());
       } else if (block.type === "input_text" && typeof block.text === "string" && block.text.trim()) {
-        parts.push(block.text.trim());
+        parts2.push(block.text.trim());
       } else if (typeof block.content === "string" && block.content.trim()) {
-        parts.push(block.content.trim());
+        parts2.push(block.content.trim());
       }
     }
   }
-  return parts.join("\n").trim();
+  return parts2.join("\n").trim();
 }
 function truncateMiddle3(text, maxChars = TOOL_RESULT_MAX_CHARS) {
   const s = String(text ?? "");
@@ -2981,27 +3389,51 @@ function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "agent",
   }
   if (anchorTs === void 0) anchorTs = Date.now();
   let seq = 0;
+  let lastTs = null;
   const skipped = /* @__PURE__ */ new Set();
+  let bucket = [];
+  let bucketDirty = false;
+  const flushBucket = () => {
+    if (bucket.length && !bucketDirty) out.push(...bucket);
+    bucket = [];
+    bucketDirty = false;
+  };
+  const pushMsg = (msg) => {
+    lastTs = msg.timestamp;
+    if (filterCleanup) bucket.push(msg);
+    else out.push(msg);
+  };
   for (const m of items) {
     if (!m || typeof m !== "object") continue;
+    const role = String(m.role ?? "").toLowerCase();
+    if (role === "user" && filterCleanup) {
+      const userText3 = stripInjectedEverosContext(extractText(m.content));
+      if (userText3 && !parseCommand(userText3)) flushBucket();
+    }
+    if (hasMemoryCleanupCall(m)) {
+      bucketDirty = true;
+    }
     if (isSetupMessage(m)) {
+      bucketDirty = true;
       for (const list of [m.content, m.tool_calls, m.toolCalls]) {
-        if (Array.isArray(list)) {
-          for (const call of list) if (call?.id) skipped.add(call.id);
+        if (!Array.isArray(list)) continue;
+        for (const call of list) {
+          const cid = call?.id ?? call?.call_id ?? call?.callID;
+          if (cid !== void 0 && cid !== null && cid !== "") skipped.add(String(cid));
         }
       }
       continue;
     }
-    if (skipped.has(m.toolCallId ?? m.tool_call_id)) continue;
-    const role = String(m.role ?? "").toLowerCase();
+    const replyCallId = m.toolCallId ?? m.tool_call_id;
+    if (replyCallId !== void 0 && replyCallId !== null && skipped.has(String(replyCallId))) continue;
     const parsedTs = parseTimestampMs(m.ts);
     const rawTs = parsedTs !== void 0 ? parsedTs : anchorTs + seq;
-    const timestamp = out.length && rawTs <= out[out.length - 1].timestamp ? out[out.length - 1].timestamp + 1 : rawTs;
+    const timestamp = lastTs !== null && rawTs <= lastTs ? lastTs + 1 : rawTs;
     if (role === "user") {
       const text = stripInjectedEverosContext(extractText(m.content));
       if (!text || parseCommand(text)) continue;
       const redacted = redactInviteCodes(text);
-      out.push({
+      pushMsg({
         message_id: stableMessageId("u", m.id ?? `${turnKey}:u:${seq}:${redacted.slice(0, 120)}`),
         role: "user",
         sender_id: userId,
@@ -3058,18 +3490,22 @@ function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "agent",
       });
       if (!text && !calls.length) continue;
       const redacted = redactInviteCodes(text);
-      out.push({
+      const assistantMsg = {
         message_id: stableMessageId("a", m.id ?? `${turnKey}:a:${seq}:${redacted.slice(0, 120)}`),
         role: "assistant",
         sender_id: agentId,
         content: redacted,
         timestamp,
         ...calls.length ? { tool_calls: calls } : {}
-      });
+      };
+      if (hasMemoryCleanupCall(assistantMsg) || isSetupMessage(assistantMsg)) {
+        bucketDirty = true;
+      }
+      pushMsg(assistantMsg);
       seq++;
       for (const st of syntheticTools) {
-        const stTs = out[out.length - 1].timestamp + 1;
-        out.push({
+        const stTs = lastTs + 1;
+        pushMsg({
           message_id: stableMessageId("t", `${turnKey}:t:${seq}:${st.callId}`),
           role: "tool",
           sender_id: agentId,
@@ -3085,7 +3521,7 @@ function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "agent",
       const text = redactInviteCodes(truncateMiddle3(extractText(m.content)));
       if (!text) continue;
       const toolCallId = String(m.toolCallId ?? m.tool_call_id ?? `call_${seq}`);
-      out.push({
+      pushMsg({
         message_id: stableMessageId("tr", m.id ?? `${turnKey}:tr:${toolCallId}:${seq}`),
         role: "tool",
         sender_id: agentId,
@@ -3096,12 +3532,13 @@ function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "agent",
       seq++;
     }
   }
+  if (filterCleanup) flushBucket();
   return filterCleanup ? omitMemoryCleanupTurns(out) : out;
 }
 
 // clients/plugins/adapters/hosts/antigravity/transcript.js
 import fs5 from "node:fs/promises";
-import path2 from "node:path";
+import path4 from "node:path";
 
 // clients/plugins/adapters/hosts/generic/generic-transcript.js
 import { createHash as createHash4 } from "node:crypto";
@@ -3396,7 +3833,18 @@ function compactionMessage3(compaction, { empty = false } = {}) {
     timestamp: compaction.ts
   };
 }
-function collectSegmentRows(event, { userId, agentId, turnKey, knownToolCalls, scan, turnFirstIndex, cleanupTurns, anon }) {
+function extractEntryCallIds(entry) {
+  const ids = [];
+  for (const list of [entry?.content, entry?.tool_calls, entry?.toolCalls]) {
+    if (!Array.isArray(list)) continue;
+    for (const call of list) {
+      const cid = call?.id ?? call?.call_id ?? call?.callID;
+      if (cid !== void 0 && cid !== null && cid !== "") ids.push(String(cid));
+    }
+  }
+  return ids;
+}
+function collectSegmentRows(event, { userId, agentId, turnKey, knownToolCalls, skippedToolCalls, scan, turnFirstIndex, cleanupTurns, anon }) {
   const out = [];
   if (event.turnId && !turnFirstIndex.has(event.turnId)) {
     turnFirstIndex.set(event.turnId, scan?.turnStart?.get(event.turnId) ?? event.startIndex);
@@ -3420,7 +3868,12 @@ function collectSegmentRows(event, { userId, agentId, turnKey, knownToolCalls, s
     if (prevFirst === void 0 || entryIndex < prevFirst) {
       turnFirstIndex.set(logicalTurnId, entryIndex);
     }
-    if (hasMemoryCleanupCall(entry)) cleanupTurns.add(logicalTurnId);
+    if (hasMemoryCleanupCall(entry) || isSetupMessage(entry)) {
+      cleanupTurns.add(logicalTurnId);
+      if (isSetupMessage(entry)) {
+        for (const cid of extractEntryCallIds(entry)) skippedToolCalls.add(cid);
+      }
+    }
     const msgs = toEverosTurnMessages([entry], {
       userId,
       agentId,
@@ -3435,10 +3888,10 @@ function collectSegmentRows(event, { userId, agentId, turnKey, knownToolCalls, s
       lastTs = msg.timestamp;
       if (msg.role === "assistant") {
         for (const tc of msg.tool_calls ?? []) knownToolCalls.add(tc.id);
-      } else if (msg.role === "tool" && knownToolCalls.size > 0 && !knownToolCalls.has(msg.tool_call_id)) {
+      } else if (msg.role === "tool" && (skippedToolCalls.has(String(msg.tool_call_id ?? "")) || knownToolCalls.size > 0 && !knownToolCalls.has(msg.tool_call_id))) {
         continue;
       }
-      if (hasMemoryCleanupCall(msg)) cleanupTurns.add(logicalTurnId);
+      if (hasMemoryCleanupCall(msg) || isSetupMessage(msg)) cleanupTurns.add(logicalTurnId);
       out.push({
         row: { message: msg, entryIndex, turnId: event.turnId, compactionId: null },
         logicalTurnId
@@ -3452,9 +3905,9 @@ function isCleanupTurn(scan, turnId) {
   for (const event of scan.events ?? []) {
     if (event.kind === "compaction" || event.turnId !== turnId) continue;
     for (const entry of event.entries ?? []) {
-      if (hasMemoryCleanupCall(entry)) return true;
+      if (hasMemoryCleanupCall(entry) || isSetupMessage(entry)) return true;
       const msgs = toEverosTurnMessages([entry], { filterCleanup: false });
-      if (msgs.some(hasMemoryCleanupCall)) return true;
+      if (msgs.some((m) => hasMemoryCleanupCall(m) || isSetupMessage(m))) return true;
     }
   }
   return false;
@@ -3462,6 +3915,7 @@ function isCleanupTurn(scan, turnId) {
 function scanToTaggedMessages3(scan, { userId = "user", agentId = AGENT_NAME, includeCompactions = "all", emptyCompactionSummary = false } = {}) {
   const staged = [];
   const knownByTurn = /* @__PURE__ */ new Map();
+  const skippedByTurn = /* @__PURE__ */ new Map();
   const turnFirstIndex = /* @__PURE__ */ new Map();
   const cleanupTurns = /* @__PURE__ */ new Set();
   const turnKey = scan?.turnKey ?? "history";
@@ -3474,11 +3928,13 @@ function scanToTaggedMessages3(scan, { userId = "user", agentId = AGENT_NAME, in
     if (event.turnId) anon.id = null;
     const tid = event.turnId ?? "__none__";
     if (!knownByTurn.has(tid)) knownByTurn.set(tid, /* @__PURE__ */ new Set());
+    if (!skippedByTurn.has(tid)) skippedByTurn.set(tid, /* @__PURE__ */ new Set());
     const collected = collectSegmentRows(event, {
       userId,
       agentId,
       turnKey,
       knownToolCalls: knownByTurn.get(tid),
+      skippedToolCalls: skippedByTurn.get(tid),
       scan,
       turnFirstIndex,
       cleanupTurns,
@@ -3526,7 +3982,9 @@ function turnToTaggedMessages3(scan, turnId, { userId = "user", agentId = AGENT_
   const turnEnd = scan?.turnEnd?.get(turnId);
   const upper = turnEnd === void 0 ? Infinity : turnEnd;
   const knownToolCalls = /* @__PURE__ */ new Set();
+  const skippedToolCalls = /* @__PURE__ */ new Set();
   const priorKnownByTurn = /* @__PURE__ */ new Map();
+  const priorSkippedByTurn = /* @__PURE__ */ new Map();
   const turnKey = scan?.turnKey ?? "history";
   const checkCleanupBefore = Boolean(allowedCompactions?.size && !emptyCompactionSummary);
   const turnFirstIndex = /* @__PURE__ */ new Map();
@@ -3544,11 +4002,13 @@ function turnToTaggedMessages3(scan, turnId, { userId = "user", agentId = AGENT_
       if (checkCleanupBefore && event.startIndex <= upper) {
         const tid = event.turnId ?? "__none__";
         if (!priorKnownByTurn.has(tid)) priorKnownByTurn.set(tid, /* @__PURE__ */ new Set());
+        if (!priorSkippedByTurn.has(tid)) priorSkippedByTurn.set(tid, /* @__PURE__ */ new Set());
         collectSegmentRows(event, {
           userId,
           agentId,
           turnKey,
           knownToolCalls: priorKnownByTurn.get(tid),
+          skippedToolCalls: priorSkippedByTurn.get(tid),
           scan,
           turnFirstIndex,
           cleanupTurns,
@@ -3562,6 +4022,7 @@ function turnToTaggedMessages3(scan, turnId, { userId = "user", agentId = AGENT_
       agentId,
       turnKey,
       knownToolCalls,
+      skippedToolCalls,
       scan,
       turnFirstIndex,
       cleanupTurns,
@@ -3666,8 +4127,8 @@ function isRowTruncated(obj) {
   return false;
 }
 async function loadFullRowIndex(transcriptPath) {
-  if (!transcriptPath || path2.basename(transcriptPath) !== "transcript.jsonl") return null;
-  const fullPath = path2.join(path2.dirname(transcriptPath), "transcript_full.jsonl");
+  if (!transcriptPath || path4.basename(transcriptPath) !== "transcript.jsonl") return null;
+  const fullPath = path4.join(path4.dirname(transcriptPath), "transcript_full.jsonl");
   let fullText;
   try {
     fullText = await fs5.readFile(fullPath, "utf8");
@@ -4666,27 +5127,29 @@ function describeError(error) {
 }
 function createClient(config) {
   const { url, key, fetchImpl } = config;
-  function checkTarget() {
+  function checkTarget(afterSend = false) {
     if (config.isCurrent && (!key || !config.isCurrent())) {
-      throw new EverosError(0, "CONNECTION_CHANGED", "The connection changed. Retry in the current profile.");
+      const err = new EverosError(0, "CONNECTION_CHANGED", "The connection changed. Retry in the current profile.");
+      if (afterSend) err.afterSend = true;
+      throw err;
     }
   }
-  async function call(method, path14, body, signal, identity2 = false) {
+  async function call(method, path16, body, signal, identity2 = false) {
     let res;
-    checkTarget();
+    checkTarget(false);
     const form = body instanceof FormData;
     const encoded = body === void 0 || form ? body : JSON.stringify(body);
     if (!form && encoded && includesCredential(encoded)) {
       throw new EverosError(400, "CREDENTIAL_IN_INPUT", "EverOS: remove credentials from the input.");
     }
     try {
-      res = await sendHttp(`${url}/api/v3${path14}`, {
+      res = await sendHttp(`${url}/api/v3${path16}`, {
         method,
         redirect: "error",
         signal,
         headers: {
           authorization: `Bearer ${key}`,
-          ...path14 === "/memories/search" ? { "x-source": "hook" } : {},
+          ...path16 === "/memories/search" ? { "x-source": "hook" } : {},
           // a form sets its own type, with the boundary
           ...body === void 0 || form ? {} : { "content-type": "application/json" }
         },
@@ -4697,23 +5160,23 @@ function createClient(config) {
       throw new EverosError(
         0,
         timedOut ? "TIMEOUT" : "NETWORK_ERROR",
-        `${method} ${path14} failed: ${timedOut ? "deadline exceeded" : String(cause?.message ?? cause)}`
+        `${method} ${path16} failed: ${timedOut ? "deadline exceeded" : String(cause?.message ?? cause)}`
       );
     }
     let parsed;
     try {
       parsed = await res.json();
     } catch {
-      throw new EverosError(res.status, void 0, `${method} ${path14}: non-JSON response (HTTP ${res.status})`);
+      throw new EverosError(res.status, void 0, `${method} ${path16}: non-JSON response (HTTP ${res.status})`);
     }
-    checkTarget();
+    checkTarget(true);
     if (res.ok && parsed && typeof parsed === "object" && "data" in parsed) {
       if (identity2) return { ...parsed.data, space_id: res.headers?.get?.("x-everos-space-id") || null };
       return parsed.data;
     }
     const err = parsed?.error;
-    if (err) throw new EverosError(res.status, err.code, `${method} ${path14}: ${err.message ?? res.status}`, err.details);
-    throw new EverosError(res.status, void 0, `${method} ${path14}: unexpected response (HTTP ${res.status})`);
+    if (err) throw new EverosError(res.status, err.code, `${method} ${path16}: ${err.message ?? res.status}`, err.details);
+    throw new EverosError(res.status, void 0, `${method} ${path16}: unexpected response (HTTP ${res.status})`);
   }
   return {
     approveWebLogin(code, signal) {
@@ -4723,8 +5186,8 @@ function createClient(config) {
       return call("GET", "/me", void 0, signal, true);
     },
     // Only local, typed tools construct routes. No raw HTTP operation is exposed to a host.
-    workspace(method, path14, body, signal) {
-      return call(method, path14, body, signal);
+    workspace(method, path16, body, signal) {
+      return call(method, path16, body, signal);
     },
     listJoinRequests(signal) {
       return call("GET", "/me/join-requests", void 0, signal);
@@ -4780,12 +5243,12 @@ function createClient(config) {
       return call("GET", "/imports", void 0, signal);
     },
     async updateImport(id, body, signal) {
-      const path14 = `/imports/${encodeURIComponent(id)}`;
+      const path16 = `/imports/${encodeURIComponent(id)}`;
       try {
-        return await call("POST", path14, body, signal);
+        return await call("POST", path16, body, signal);
       } catch (error) {
         if (error.status !== 405 || signal?.aborted) throw error;
-        return call("PATCH", path14, body, signal);
+        return call("PATCH", path16, body, signal);
       }
     },
     /** What this session works on now; answers who else changes the same files and the tasks it looks like. */
@@ -4900,7 +5363,7 @@ import { createHash as createHash6 } from "node:crypto";
 
 // clients/plugins/infra/git.js
 import fs7 from "node:fs";
-import path3 from "node:path";
+import path5 from "node:path";
 import { execFileSync } from "node:child_process";
 function checkoutEvidence(cwd) {
   try {
@@ -4925,11 +5388,11 @@ function checkoutEvidence(cwd) {
       top = git(["rev-parse", "--show-toplevel"]);
     } catch (error) {
       if (error.status !== 128) return null;
-      const ceilings = new Set((process.env.GIT_CEILING_DIRECTORIES ?? "").split(path3.delimiter));
-      for (let dir = directory; ; dir = path3.dirname(dir)) {
+      const ceilings = new Set((process.env.GIT_CEILING_DIRECTORIES ?? "").split(path5.delimiter));
+      for (let dir = directory; ; dir = path5.dirname(dir)) {
         if (dir !== directory && ceilings.has(dir)) break;
-        if (fs7.lstatSync(path3.join(dir, ".git"), { throwIfNoEntry: false })) return null;
-        if (dir === path3.dirname(dir)) break;
+        if (fs7.lstatSync(path5.join(dir, ".git"), { throwIfNoEntry: false })) return null;
+        if (dir === path5.dirname(dir)) break;
       }
       return { directory };
     }
@@ -5184,8 +5647,8 @@ async function openSession(client, { hostSessionId, dataDir, cwd, memory, signal
     }
   }
 }
-async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false, sourceHost = AGENT_NAME }) {
-  const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal, replayingHistory });
+async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false, sourceHost = AGENT_NAME, allowDeferredUpload = false, expectedPrivacyGen }) {
+  const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal, replayingHistory, allowDeferredUpload, expectedPrivacyGen });
   if (!allowed) {
     if (!replayingHistory) recordTurnAuth(dataDir, hostSessionId, null, { denied: true, protect: true });
     throw recordingDenied("automatic_memory_off", "Automatic memory is off for this session.");
@@ -5303,11 +5766,17 @@ async function workspaceLocation(client, { cwd, me, signal, writeMode, retry = f
 async function automaticDestination(client, options) {
   return (await automaticDecision(client, options)).destination;
 }
+function uploadAllowed(state, { allowDeferredUpload = false, expectedPrivacyGen } = {}) {
+  if (state.upload) return true;
+  return Boolean(
+    allowDeferredUpload && expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) === expectedPrivacyGen
+  );
+}
 async function automaticDecision(client, options) {
   const paused = (reason2, extra = {}) => ({ destination: null, canRecall: false, canCapture: false, mode: null, reason: reason2, ...extra });
-  const { hostSessionId, dataDir, signal } = options;
+  const { hostSessionId, dataDir, signal, allowDeferredUpload = false, expectedPrivacyGen } = options;
   const start2 = readStateDetail(dataDir, hostSessionId);
-  if (!start2.ok || !start2.state.upload || start2.state.targetPaused) return paused("local");
+  if (!start2.ok || !uploadAllowed(start2.state, { allowDeferredUpload, expectedPrivacyGen }) || start2.state.targetPaused) return paused("local");
   const scope = await assistantScope(client, signal);
   if (!scope) return paused("scope");
   const me = options.me ?? await client.me(signal);
@@ -5324,7 +5793,7 @@ async function automaticDecision(client, options) {
     return paused(reason);
   }
   const saved = mutateState(dataDir, hostSessionId, (state) => {
-    if (state.connKey !== start2.state.connKey || !state.upload || state.privacyGen !== start2.state.privacyGen) return null;
+    if (state.connKey !== start2.state.connKey || !uploadAllowed(state, { allowDeferredUpload, expectedPrivacyGen }) || state.privacyGen !== start2.state.privacyGen) return null;
     if (where.retryAnchors && state.destination === "auto" && state.initialProject === null && state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
       return {
         ...state,
@@ -5340,7 +5809,7 @@ async function automaticDecision(client, options) {
     if (state.destination !== "auto" || state.initialProject !== void 0) return null;
     return { ...state, initialProject: id, personalCheck: where.personalCheck, recordingAnchors: where.personalCheck };
   });
-  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !uploadAllowed(saved.state, { allowDeferredUpload, expectedPrivacyGen }) || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
   if (saved.state.personalCheck === "blocked") return paused("former_project");
   const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
   if (policy.canRecall && !policy.canCapture) {
@@ -5357,7 +5826,7 @@ async function automaticDecision(client, options) {
     if (typeof result?.pause !== "boolean") return paused("scope");
     if (saved.state.awaitingProject) return paused(result.pending_approval ? "pending_approval" : "unresolved");
     const verified = mutateState(dataDir, hostSessionId, (state) => {
-      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" || (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
+      if (!uploadAllowed(state, { allowDeferredUpload, expectedPrivacyGen }) || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" || (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
       if (result.pending_approval) return {
         ...state,
         awaitingProject: true,
@@ -5384,12 +5853,13 @@ async function automaticDecision(client, options) {
     reason: null
   };
 }
-function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
+function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey, allowDeferredUpload = false }) {
   const detail = readStateDetail(dataDir, hostSessionId);
-  return detail.ok && authorized(detail.state, expectedPrivacyGen, expectedConnKey);
+  return detail.ok && authorized(detail.state, expectedPrivacyGen, expectedConnKey, { allowDeferredUpload });
 }
-function authorized(state, expectedPrivacyGen, expectedConnKey) {
-  if (!state.upload || state.targetPaused) return false;
+function authorized(state, expectedPrivacyGen, expectedConnKey, { allowDeferredUpload = false } = {}) {
+  if (state.targetPaused) return false;
+  if (!uploadAllowed(state, { allowDeferredUpload, expectedPrivacyGen })) return false;
   if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
   if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
   return true;
@@ -5398,6 +5868,7 @@ async function addMessages(client, {
   automatic = false,
   stillCurrent,
   replayingHistory = false,
+  allowDeferredUpload = false,
   expectedSessionId,
   hostSessionId,
   dataDir,
@@ -5406,6 +5877,8 @@ async function addMessages(client, {
   debug,
   expectedPrivacyGen,
   expectedConnKey,
+  onRemoteCommit,
+  onRemoteUncertain,
   onBatchCommitted,
   onPersistenceFailure
 }) {
@@ -5413,7 +5886,7 @@ async function addMessages(client, {
   if (expectedSessionId && expectedSessionId !== id) throw sessionConflict("destination_changed", "The session changed. Review its history again.");
   let committed = 0;
   for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES) {
-    if (stillCurrent?.() === false || !authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+    if (stillCurrent?.() === false || !authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey, allowDeferredUpload })) {
       debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
       break;
     }
@@ -5430,15 +5903,29 @@ async function addMessages(client, {
       observed = automatic && saved?.session_id === id && Number.isSafeInteger(saved.last_seq) && saved.last_seq > 0;
     } catch (error) {
       if (replayingHistory && serviceFailure(error) === "gone") throw error;
+      const status2 = error?.status;
+      const confirmedRejection = Number.isInteger(status2) && status2 >= 400 && status2 !== 502 && status2 !== 504 && Boolean(error?.code);
+      const preSendSwitch = error?.code === "CONNECTION_CHANGED" && !error?.afterSend;
+      if (!confirmedRejection && !preSendSwitch) {
+        onRemoteUncertain?.();
+      }
       debug?.(`add failed at offset ${start2}: ${error.message}`);
       break;
     }
     committed += batch.length;
+    onRemoteCommit?.(batch.length);
     if (stillCurrent?.() === false) break;
     const wroteSave = mutateState(dataDir, hostSessionId, (cur) => {
-      if (!authorized(cur, expectedPrivacyGen, expectedConnKey)) return null;
+      if (!authorized(cur, expectedPrivacyGen, expectedConnKey, { allowDeferredUpload })) return null;
       if ((cur.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) return null;
-      return { ...cur, wrote: true, writeRevision: (cur.writeRevision ?? 0) + 1, hasEngineTurns: true, ...observed ? { captured: true } : {} };
+      return {
+        ...cur,
+        ...allowDeferredUpload ? { upload: true } : {},
+        wrote: true,
+        writeRevision: (cur.writeRevision ?? 0) + 1,
+        hasEngineTurns: true,
+        ...observed ? { captured: true } : {}
+      };
     });
     if (!wroteSave.ok) {
       debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
@@ -5474,7 +5961,10 @@ async function sealDetail(client, { hostSessionId, dataDir, signal, debug = () =
 }
 async function lockPersonal(client, hostSessionId, config, signal, expectedGen, floor = null, retainedId = null, { replayingHistory = false } = {}) {
   const key = connectionKey(config);
-  const binding = () => applyConnectionScope(readState(config.dataDir, hostSessionId), key).state;
+  const binding = () => {
+    const cur = readState(config.dataDir, hostSessionId);
+    return sessionBinding(cur, key) === "rotate" ? cur : applyConnectionScope(cur, key).state;
+  };
   const engineId = (state) => retainedId ?? state.engineSessionId ?? sessionIdFor(hostSessionId);
   const probe = async (id) => {
     try {
@@ -5503,7 +5993,7 @@ async function lockPersonal(client, hostSessionId, config, signal, expectedGen, 
   }
   const saved = mutateState(config.dataDir, hostSessionId, (state) => {
     if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
-    const scoped = applyConnectionScope(state, key).state;
+    const scoped = sessionBinding(state, key) === "rotate" ? { ...state, targetPaused: void 0, connKey: key } : applyConnectionScope(state, key).state;
     if (retainedId && (!state.upload || scoped.engineSessionId && scoped.engineSessionId !== retainedId)) return null;
     const nextGen = (state.privacyGen ?? 0) + 1;
     const next = {
@@ -5597,8 +6087,8 @@ function advanceCommittedBatch(current, batch, {
   }
   return next;
 }
-function stillAuthorized(cur, privacyGen, connKey) {
-  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
+function stillAuthorized(cur, privacyGen, connKey, allowDeferredUpload = false) {
+  return (cur.upload || allowDeferredUpload) && !cur.targetPaused && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
 }
 function createBatchCommitter({
   dataDir,
@@ -5612,7 +6102,8 @@ function createBatchCommitter({
   freshEngine = false,
   onPersistenceFailure,
   capturedTurn,
-  initialFileId
+  initialFileId,
+  allowDeferredUpload = false
 }) {
   const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
   const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS } : {};
@@ -5621,7 +6112,7 @@ function createBatchCommitter({
     const batch = summarizeBatch(entries);
     const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
     const saved = mutateState(dataDir, sessionId, (cur) => {
-      if (!stillAuthorized(cur, privacyGen, connKey)) return null;
+      if (!stillAuthorized(cur, privacyGen, connKey, allowDeferredUpload)) return null;
       if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
       const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch(cur, batch, {
         scan,
@@ -5693,16 +6184,19 @@ function ensureMessageId(message) {
   const message_id = "gen_msg_" + createHash7("md5").update(canonical, "utf8").digest("hex");
   return { ...message, message_id };
 }
+function sameIdentityConn(previous, current) {
+  return Boolean(previous) && (previous === current || sessionBinding({ connKey: previous }, current) === "rotate");
+}
 function forCurrentConnection(rows2, state, key) {
   const auth = state.turnAuth ?? {};
-  if (state.connKey && state.connKey !== key) return [];
-  const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
+  if (state.connKey && !sameIdentityConn(state.connKey, key)) return [];
+  const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && !sameIdentityConn(turn.connKey, key));
   if (!mixed && !state.protectHistory) return rows2;
   let start2 = rows2.length;
   while (start2 > 0) {
     const row = rows2[start2 - 1];
     const turn = row.turnId && auth[row.turnId];
-    if (row.compactionId || !turn || turn.denied || turn.connKey !== key) break;
+    if (row.compactionId || !turn || turn.denied || !sameIdentityConn(turn.connKey, key)) break;
     start2--;
   }
   return rows2.slice(start2);
@@ -5712,17 +6206,21 @@ async function syncHistory(client, hostSessionId, input, {
   debug,
   snapshot,
   onSynced,
+  onRemoteCommit,
+  onRemoteUncertain,
   messageIds,
   onPrepared,
   sourceHost = AGENT_NAME,
   transcript = transcript_exports7,
   commandPrefix = COMMAND_PREFIX,
   sessionControls,
-  retainedPersonalId
+  retainedPersonalId,
+  allowDeferredUpload = false
 }, signal, syncGen, engineLastSeq) {
   const { scanCompactions: scanCompactions8, scanToTaggedMessages: scanToTaggedMessages9, transcriptFloor: transcriptFloor8 } = transcript;
   const SYNC_COMMAND = commandPrefix + "sync";
   const connKey = connectionKey(config);
+  const syncStateActive = (cur) => (cur.upload || allowDeferredUpload) && (cur.privacyGen ?? 0) === syncGen && (!cur.connKey || cur.connKey === connKey) && !cur.targetPaused;
   const state = readStateDetail(config.dataDir, hostSessionId).state;
   const expectedSessionId = state.engineSessionId ?? sessionIdFor(hostSessionId);
   const event = sessionEvent(input);
@@ -5740,31 +6238,45 @@ async function syncHistory(client, hostSessionId, input, {
   if (rows2.length && !allTagged.length) {
     return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent.";
   }
-  const saveEmptyFloor = async () => {
-    if (messageIds || !transcriptFloor8) return;
-    const floor = await transcriptFloor8(transcriptPath);
-    if (!floor) return;
-    mutateState(
+  const finishEmptySync = async () => {
+    const floor = !messageIds && transcriptFloor8 ? await transcriptFloor8(transcriptPath) : null;
+    if (!floor && !allowDeferredUpload) {
+      onSynced?.(0);
+      return "EverOS: upload is on for this session; no local messages to sync yet.";
+    }
+    let abortedBySwitch = false;
+    const saved = mutateState(
       config.dataDir,
       hostSessionId,
       (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+        if (!syncStateActive(cur)) {
+          abortedBySwitch = true;
           return null;
         }
-        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
+        return {
+          ...cur,
+          ...allowDeferredUpload ? { upload: true } : {},
+          ...floor ? { privacyFloor: { ...floor, privacyGen: syncGen } } : {}
+        };
       },
       { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS }
     );
-  };
-  if (!allTagged.length) {
-    await saveEmptyFloor();
+    if (abortedBySwitch) {
+      return "EverOS: sync cancelled because upload state changed.";
+    }
+    if (!saved.ok) {
+      return `EverOS: could not save local session state during sync. Please retry ${SYNC_COMMAND}.`;
+    }
     onSynced?.(0);
     return "EverOS: upload is on for this session; no local messages to sync yet.";
+  };
+  if (!allTagged.length) {
+    return finishEmptySync();
   }
   let confirmedPersonal = false;
   if (engineLastSeq === null) {
     const preOpen = readStateDetail(config.dataDir, hostSessionId);
-    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
+    if (!preOpen.ok || !syncStateActive(preOpen.state)) {
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
     if (retainedPersonalId) {
@@ -5782,7 +6294,9 @@ async function syncHistory(client, hostSessionId, input, {
         cwd: event.cwd ?? process.cwd(),
         memory: config.memory,
         signal,
-        debug
+        debug,
+        allowDeferredUpload,
+        expectedPrivacyGen: syncGen
       });
       engineLastSeq = info.lastSeq;
     }
@@ -5790,7 +6304,7 @@ async function syncHistory(client, hostSessionId, input, {
   if (scan.verifyFirstId && engineLastSeq > 0) {
     const first = await originalSessionPage(config, expectedSessionId, 1, signal, () => {
       const current = readStateDetail(config.dataDir, hostSessionId);
-      if (!current.ok || !current.state.upload || (current.state.privacyGen ?? 0) !== syncGen || current.state.connKey !== connKey) throw new Error("Session changed during import.");
+      if (!current.ok || !syncStateActive(current.state) || current.state.connKey !== connKey) throw new Error("Session changed during import.");
     });
     if (first?.sessionId !== expectedSessionId || first.turns?.[0]?.message_id !== allTagged[0].message.message_id) {
       throw new Error("Session already has a different live or imported history.");
@@ -5805,27 +6319,29 @@ async function syncHistory(client, hostSessionId, input, {
   if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
   await onPrepared?.(tagged.map((t) => t.message));
   if (!tagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
+    return finishEmptySync();
   }
   const prevIntentMatches = Boolean(
     state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
   );
   const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
-  const syncIntent = prevIntentMatches ? state.syncIntent : {
+  const syncIntent = prevIntentMatches ? {
+    ...state.syncIntent,
+    ...Number.isInteger(syncGen) && syncGen >= 0 ? { ownerPrivacyGen: syncGen } : {}
+  } : {
     engineLastSeqAtStart: engineLastSeq ?? 0,
     ...scan.fileId ? { fileId: scan.fileId } : {},
     ...transcriptPath ? { transcriptPath } : {},
     ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
-    ...hasTrustedFrontier(state, scan, transcriptPath) ? { frontierBefore: frontierIndex(scan, state, transcriptPath) } : {}
+    ...hasTrustedFrontier(state, scan, transcriptPath) ? { frontierBefore: frontierIndex(scan, state, transcriptPath) } : {},
+    ...Number.isInteger(syncGen) && syncGen >= 0 ? { createdBySyncGen: syncGen, ownerPrivacyGen: syncGen } : {}
   };
   let walAborted = false;
   const walSave = mutateState(
     config.dataDir,
     hostSessionId,
     (cur) => {
-      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+      if (!syncStateActive(cur)) {
         walAborted = true;
         return null;
       }
@@ -5858,7 +6374,8 @@ async function syncHistory(client, hostSessionId, input, {
     tagged,
     sync: true,
     freshEngine: engineLastSeq === 0,
-    onPersistenceFailure
+    onPersistenceFailure,
+    allowDeferredUpload
   });
   const messages = tagged.map((t) => t.message);
   const committed = await addMessages(client, {
@@ -5868,9 +6385,12 @@ async function syncHistory(client, hostSessionId, input, {
     signal,
     debug,
     replayingHistory: true,
+    allowDeferredUpload,
     expectedSessionId,
     expectedPrivacyGen: syncGen,
     expectedConnKey: connKey,
+    onRemoteCommit,
+    onRemoteUncertain,
     onBatchCommitted,
     onPersistenceFailure
   });
@@ -5885,11 +6405,11 @@ async function syncHistory(client, hostSessionId, input, {
       config.dataDir,
       hostSessionId,
       (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+        if (!syncStateActive(cur)) {
           abortedBySwitch = true;
           return null;
         }
-        const next = { ...cur };
+        const next = { ...cur, ...allowDeferredUpload ? { upload: true } : {} };
         if (!selected) {
           if (!next.protectHistory) delete next.hadOffGap;
           delete next.pendingCompactions;
@@ -5926,7 +6446,7 @@ async function syncHistory(client, hostSessionId, input, {
     }
   } else {
     const latest = readStateDetail(config.dataDir, hostSessionId);
-    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
+    if (latest.ok && !syncStateActive(latest.state)) {
       return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
     }
   }
@@ -5934,8 +6454,9 @@ async function syncHistory(client, hostSessionId, input, {
   const after = readStateDetail(config.dataDir, hostSessionId).state;
   const project = after.boundProject ?? after.project;
   const where = project ? `project ${project.name}` : "your personal memory";
+  const uploadNote = after.upload ? "Upload is on for subsequent messages." : "Upload remains off for subsequent messages.";
   const retry = committed < messages.length ? ` Run ${SYNC_COMMAND} again to retry the remaining messages.` : "";
-  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
+  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. ${uploadNote}${retry}`;
 }
 
 // clients/plugins/core/history/import/replay.mjs
@@ -6008,7 +6529,7 @@ function reviewExcerpts(client, project, body, signal) {
 
 // clients/plugins/infra/history/workspace.mjs
 import fs8 from "node:fs";
-import path4 from "node:path";
+import path6 from "node:path";
 import { stripVTControlCharacters } from "node:util";
 var safeLabel = (value) => {
   const text = stripVTControlCharacters(String(value ?? "")).replace(/[\p{Cc}\p{Cf}]/gu, " ");
@@ -6026,7 +6547,7 @@ function workspaceAnchors(cwd) {
 function readWorkspaceBrief(workspace) {
   let fd;
   try {
-    const file = path4.join(workspace, "README.md");
+    const file = path6.join(workspace, "README.md");
     if (!fs8.lstatSync(file).isFile()) return "";
     fd = fs8.openSync(file, fs8.constants.O_RDONLY | (fs8.constants.O_NOFOLLOW ?? 0));
     const bytes = Buffer.alloc(4096);
@@ -6043,8 +6564,8 @@ import paths from "node:path";
 
 // clients/plugins/adapters/hosts/history/catalog.mjs
 import fs10 from "node:fs";
-import os2 from "node:os";
-import path7 from "node:path";
+import os3 from "node:os";
+import path9 from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters as stripVTControlCharacters2 } from "node:util";
 import zlib2 from "node:zlib";
@@ -6122,6 +6643,7 @@ function parseTranscript3(text, { inspect: inspect2, filterSetup } = {}) {
       if (inspect2) throw new Error("Malformed WorkBuddy transcript.");
       continue;
     }
+    if (row?.isSidechain === true) continue;
     inspect2?.(row);
     if (row?.type === "function_call" || row?.type === "function_call_result") {
       if (skip || sessionId && row.sessionId && sessionId !== row.sessionId) continue;
@@ -6210,8 +6732,8 @@ function resolveLineage(tip, lineage, evidence, allowProject) {
 // clients/plugins/adapters/hosts/history/sources.mjs
 import { createHash as createHash8 } from "node:crypto";
 import fs9 from "node:fs";
-import os from "node:os";
-import path5 from "node:path";
+import os2 from "node:os";
+import path7 from "node:path";
 
 // clients/plugins/adapters/hosts/history/zstd-frames.mjs
 import zlib from "node:zlib";
@@ -6326,10 +6848,10 @@ var HERMES_MEMORY_CONTEXT_RE = /<\s*memory-context\s*>[\s\S]*?<\s*\/\s*memory-co
 var HERMES_EVEROS_MEMORY_RE = /<\s*everos_memory\s*>[\s\S]*?<\s*\/\s*everos_memory\s*>/gi;
 var CURSOR_BOUNDARY_WARNING = "Cursor history import covers Cursor CLI sessions only (Cursor IDE state.vscdb and tool results are not included).";
 function within(root, dir) {
-  if (typeof dir !== "string" || !path5.isAbsolute(dir)) return false;
-  const target = fs9.existsSync(dir) ? fs9.realpathSync(dir) : path5.resolve(dir);
-  const rel = path5.relative(root, target);
-  return !path5.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path5.sep);
+  if (typeof dir !== "string" || !path7.isAbsolute(dir)) return false;
+  const target = fs9.existsSync(dir) ? fs9.realpathSync(dir) : path7.resolve(dir);
+  const rel = path7.relative(root, target);
+  return !path7.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path7.sep);
 }
 function validPathId(value) {
   return typeof value === "string" && /^[\w-]{1,64}$/.test(value);
@@ -6345,7 +6867,7 @@ function fileStamp(file) {
 }
 function directories(root) {
   if (!root || !fs9.existsSync(root)) return [];
-  return fs9.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path5.join(root, d.name));
+  return fs9.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path7.join(root, d.name));
 }
 function openSqliteReadOnly(dbPath) {
   const { DatabaseSync } = process.getBuiltinModule?.("node:sqlite") ?? {};
@@ -6468,7 +6990,7 @@ function discoverPi(roots, workspace, add, counters, recent = false) {
   };
   for (const root of roots) {
     if (!root) continue;
-    const sessionsDir = path5.join(root, "sessions");
+    const sessionsDir = path7.join(root, "sessions");
     if (fs9.existsSync(sessionsDir)) {
       pushDir(sessionsDir);
       for (const sub of directories(sessionsDir)) pushDir(sub);
@@ -6480,7 +7002,7 @@ function discoverPi(roots, workspace, add, counters, recent = false) {
   for (const dir of dirs) {
     for (const entry of fs9.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-      const file = path5.join(dir, entry.name);
+      const file = path7.join(dir, entry.name);
       try {
         const before = fileStamp(file);
         const parsed = parsePiTranscript(file);
@@ -6548,7 +7070,7 @@ function resolveOpenCodeDb(root) {
   const stat = fs9.lstatSync(root, { throwIfNoEntry: false });
   if (!stat) return null;
   if (stat.isFile()) return root;
-  const candidate = path5.join(root, "opencode.db");
+  const candidate = path7.join(root, "opencode.db");
   return fs9.lstatSync(candidate, { throwIfNoEntry: false })?.isFile() ? candidate : null;
 }
 function openCodeRevertCutoff(revertRaw) {
@@ -6566,9 +7088,10 @@ function opencodeStamp(item) {
   const db = openSqliteReadOnly(item.file);
   try {
     const session = db.prepare(
-      "SELECT directory, revert, time_updated FROM session WHERE id = ?"
+      "SELECT directory, revert, time_updated, parent_id FROM session WHERE id = ?"
     ).get(item.id);
     if (!session) return "missing";
+    if (typeof session.parent_id === "string" && session.parent_id.trim()) return "excluded";
     const msg = db.prepare(
       "SELECT COUNT(*) AS n, COALESCE(MAX(time_updated), 0) AS u, COALESCE(MAX(id), '') AS m FROM message WHERE session_id = ?"
     ).get(item.id);
@@ -6579,6 +7102,7 @@ function opencodeStamp(item) {
       session.directory ?? "",
       session.revert ?? "",
       session.time_updated ?? 0,
+      session.parent_id ?? "",
       msg.n,
       msg.u,
       msg.m,
@@ -6684,9 +7208,12 @@ function discoverOpenCode(roots, workspace, add, warnings, recent = false) {
 function readOpenCodeSnapshot(item, workspace) {
   const db = openSqliteReadOnly(item.file);
   try {
-    const session = db.prepare("SELECT id, directory, revert, time_created FROM session WHERE id = ?").get(item.id);
+    const session = db.prepare("SELECT id, directory, revert, time_created, parent_id FROM session WHERE id = ?").get(item.id);
     if (!session || !within(workspace, session.directory)) {
       throw new Error("Contains history from a different workspace.");
+    }
+    if (typeof session.parent_id === "string" && session.parent_id.trim()) {
+      throw new Error("OpenCode subagent session is excluded from history import.");
     }
     const allMsgs = db.prepare(
       "SELECT id, time_created, time_updated, data FROM message WHERE session_id = ? ORDER BY time_created ASC, id ASC"
@@ -6713,9 +7240,9 @@ function readOpenCodeSnapshot(item, workspace) {
         if (text && blocksReplay(text)) return null;
       }
     }
-    for (const [msgId, parts] of partsByMsg.entries()) {
+    for (const [msgId, parts2] of partsByMsg.entries()) {
       if (!parsedInfoById.has(msgId)) {
-        const text = stripInjectedEverosContext(extractText(parts));
+        const text = stripInjectedEverosContext(extractText(parts2));
         if (text && blocksReplay(text)) return null;
       }
     }
@@ -6724,18 +7251,18 @@ function readOpenCodeSnapshot(item, workspace) {
     for (let i = 0; i < activeMsgs.length; i += 1) {
       const m = activeMsgs[i];
       const info = parsedInfoById.get(m.id);
-      const parts = partsByMsg.get(m.id) ?? info.content ?? [];
+      const parts2 = partsByMsg.get(m.id) ?? info.content ?? [];
       const ts = parseTimestampMs(info?.time?.created ?? m.time_created);
       if (info?.role === "assistant" && info?.summary) {
         if (info.finish && !info.error) {
-          raw.push({ role: "compaction", id: m.id, ts, summary: extractText(parts), entryIndex: i });
+          raw.push({ role: "compaction", id: m.id, ts, summary: extractText(parts2), entryIndex: i });
         }
         continue;
       }
       if (info?.role === "user") {
-        raw.push({ role: "user", content: parts, id: m.id, turnId: m.id, ts, entryIndex: i });
+        raw.push({ role: "user", content: parts2, id: m.id, turnId: m.id, ts, entryIndex: i });
       } else if (info?.role === "assistant") {
-        raw.push({ role: "assistant", content: parts, id: m.id, ts, entryIndex: i });
+        raw.push({ role: "assistant", content: parts2, id: m.id, ts, entryIndex: i });
       }
     }
     return buildScanFromRaw(raw, {
@@ -6765,19 +7292,19 @@ function readDshLog(file, { headerOnly = false } = {}) {
   if (!header || header.type !== "session" || header.version !== 4 || typeof header.id !== "string" || typeof header.cwd !== "string") {
     return null;
   }
-  const isSubagent = header.origin === "subagent" || Boolean(header.parentSession) || Number.isInteger(header.delegationDepth) && header.delegationDepth > 0;
+  const isSubagent = header.origin === "subagent" || Boolean(header.parentSession) || Boolean(header.parent_session_id) || Number.isInteger(header.delegationDepth) && header.delegationDepth > 0;
   if (isSubagent) return null;
   return { header, events: rows2.slice(1), firstLine: JSON.stringify(header) };
 }
 function discoverDsh(roots, workspace, add, counters, recent = false) {
   for (const root of roots) {
     if (!root) continue;
-    const sessionsRoot = path5.join(root, "sessions");
+    const sessionsRoot = path7.join(root, "sessions");
     if (!fs9.existsSync(sessionsRoot)) continue;
     for (const projDir of directories(sessionsRoot)) {
       for (const sessDir of directories(projDir)) {
         for (const name of ["session.v4.jsonl.zstd", "session.v4.jsonl"]) {
-          const file = path5.join(sessDir, name);
+          const file = path7.join(sessDir, name);
           if (!fs9.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
           if (file.endsWith(".zstd") && !hasZstdSupport()) {
             counters.compressed++;
@@ -6862,9 +7389,9 @@ function resolveHermesDbs(roots) {
       pushDb(root);
       continue;
     }
-    pushDb(path5.join(root, "state.db"));
-    for (const profileDir of directories(path5.join(root, "profiles"))) {
-      pushDb(path5.join(profileDir, "state.db"));
+    pushDb(path7.join(root, "state.db"));
+    for (const profileDir of directories(path7.join(root, "profiles"))) {
+      pushDb(path7.join(profileDir, "state.db"));
     }
   }
   return out;
@@ -6894,10 +7421,11 @@ function loadHermesSessionsMap(db) {
   }
   return map;
 }
+var HERMES_EXCLUDED_SOURCES = /* @__PURE__ */ new Set(["tool", "cron", "flush"]);
 function isHermesCompressionChild(child, parent) {
   if (!child || !parent || child.parent_session_id !== parent.id) return false;
   if (parent.end_reason !== "compression") return false;
-  if (child.source === "tool") return false;
+  if (HERMES_EXCLUDED_SOURCES.has(child.source)) return false;
   const cfg = child._cfg;
   return cfg._branched_from !== parent.id && cfg._delegate_from !== parent.id && cfg._reset_from !== parent.id;
 }
@@ -6911,15 +7439,26 @@ function isHermesResetChild(child, parent) {
   if (child._cfg._reset_from) return true;
   return Boolean(parent && HERMES_RESET_END_REASONS.has(parent.end_reason) && child.session_key && child.session_key === parent.session_key);
 }
-function isHermesExcludedSession(row, sessionsById) {
+function isHermesDirectlyExcluded(row) {
   if (!row || Number(row.hidden) === 1) return true;
-  if (row.source === "tool") return true;
-  if (row._cfg._delegate_from || row._cfg._subagent_id) return true;
-  if (row.parent_session_id) {
-    const parent = sessionsById.get(row.parent_session_id);
-    if (!isHermesCompressionChild(row, parent) && !isHermesBranchChild(row, parent) && !isHermesResetChild(row, parent)) {
+  if (HERMES_EXCLUDED_SOURCES.has(row.source)) return true;
+  return Boolean(row._cfg._delegate_from || row._cfg._subagent_id);
+}
+function isHermesExcludedSession(row, sessionsById) {
+  if (isHermesDirectlyExcluded(row)) return true;
+  if (!row.parent_session_id) return false;
+  let cur = row;
+  const seen = /* @__PURE__ */ new Set([cur.id]);
+  while (cur.parent_session_id) {
+    const ancestor = sessionsById.get(cur.parent_session_id);
+    if (!isHermesCompressionChild(cur, ancestor) && !isHermesBranchChild(cur, ancestor) && !isHermesResetChild(cur, ancestor)) {
       return true;
     }
+    if (!ancestor) break;
+    if (seen.has(ancestor.id)) return true;
+    seen.add(ancestor.id);
+    if (isHermesDirectlyExcluded(ancestor)) return true;
+    cur = ancestor;
   }
   return false;
 }
@@ -7004,6 +7543,31 @@ function hermesChainFromDb(dbPath, tipId) {
     db.close();
   }
 }
+function hermesExclusionAncestry(row, sessionsById) {
+  const chain = [];
+  let cur = row;
+  const seen = /* @__PURE__ */ new Set();
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    chain.push([
+      cur.id,
+      Number(cur.hidden ?? 0),
+      cur.source ?? null,
+      cur.parent_session_id ?? null,
+      cur.end_reason ?? null,
+      Boolean(cur._cfg?._delegate_from),
+      Boolean(cur._cfg?._subagent_id),
+      cur._cfg?._branched_from ?? null,
+      cur._cfg?._reset_from ?? null,
+      cur.session_key ?? null,
+      cur.started_at ?? null,
+      cur.ended_at ?? null
+    ]);
+    if (!cur.parent_session_id) break;
+    cur = sessionsById.get(cur.parent_session_id) ?? null;
+  }
+  return chain;
+}
 function hermesStamp(item) {
   if (!item?.file || !fs9.existsSync(item.file)) return "missing";
   const db = openSqliteReadOnly(item.file);
@@ -7011,8 +7575,10 @@ function hermesStamp(item) {
     const sessionsById = loadHermesSessionsMap(db);
     const self = sessionsById.get(item.id);
     if (!self) return "missing";
+    if (isHermesExcludedSession(self, sessionsById)) return "excluded";
     const lineage = hermesLineage(sessionsById, item.id);
     const descendants = hermesCompressionDescendants(sessionsById, item.id);
+    const exclusionAncestry = hermesExclusionAncestry(self, sessionsById);
     const allIds = [...lineage, ...descendants];
     const marks = hermesPlaceholders(allIds);
     const msgCols = tableColumns(db, "messages");
@@ -7024,6 +7590,7 @@ function hermesStamp(item) {
     const raw = JSON.stringify([
       lineage,
       descendants,
+      exclusionAncestry,
       self.end_reason ?? null,
       Number(self.transcript_revision ?? 0),
       Number(self.rewind_count ?? 0),
@@ -7157,7 +7724,11 @@ function readHermesSnapshot(item, workspace) {
   const db = openSqliteReadOnly(item.file);
   try {
     const sessionsById = loadHermesSessionsMap(db);
-    if (!sessionsById.has(item.id)) throw new Error("Hermes session is no longer available.");
+    const self = sessionsById.get(item.id);
+    if (!self) throw new Error("Hermes session is no longer available.");
+    if (isHermesExcludedSession(self, sessionsById)) {
+      throw new Error("Hermes session is excluded from history import.");
+    }
     const lineage = hermesLineage(sessionsById, item.id);
     const descendants = hermesCompressionDescendants(sessionsById, item.id);
     const cwds = hermesLineageCwds(sessionsById, lineage);
@@ -7279,19 +7850,19 @@ function readHermesControlState(item, config, allowProject) {
   }
   const allChainIds = [.../* @__PURE__ */ new Set([...lineage, ...descendants])];
   const explicitCfg = [config?.clientConfig, process.env.EVEROS_AUTH__CLIENT_CONFIG].filter(Boolean);
-  const cfgCandidates = explicitCfg.length ? explicitCfg : [path5.join(os.homedir(), ".config", "everos2", "client.json")];
+  const cfgCandidates = explicitCfg.length ? explicitCfg : [path7.join(os2.homedir(), ".config", "everos2", "client.json")];
   const baseDirs = /* @__PURE__ */ new Set();
   for (const cfgFile of cfgCandidates) {
-    const dir = path5.dirname(cfgFile);
+    const dir = path7.dirname(cfgFile);
     baseDirs.add(dir);
-    if (path5.basename(path5.dirname(dir)) === "assistants") {
-      baseDirs.add(path5.dirname(path5.dirname(dir)));
+    if (path7.basename(path7.dirname(dir)) === "assistants") {
+      baseDirs.add(path7.dirname(path7.dirname(dir)));
     }
   }
   const stateDirs = /* @__PURE__ */ new Set();
   for (const base of baseDirs) {
-    stateDirs.add(path5.join(base, "hermes-session-state"));
-    stateDirs.add(path5.join(base, "assistants", "hermes", "hermes-session-state"));
+    stateDirs.add(path7.join(base, "hermes-session-state"));
+    stateDirs.add(path7.join(base, "assistants", "hermes", "hermes-session-state"));
   }
   const hermesConn = config?.url && config?.key ? createHash8("sha256").update(JSON.stringify([config.url, config.key])).digest("hex") : null;
   const evidence = [];
@@ -7299,7 +7870,7 @@ function readHermesControlState(item, config, allowProject) {
   for (const stateDir2 of stateDirs) {
     if (!fs9.existsSync(stateDir2)) continue;
     for (const sid of allChainIds) {
-      const file = path5.join(stateDir2, createHash8("sha256").update(String(sid)).digest("hex") + ".json");
+      const file = path7.join(stateDir2, createHash8("sha256").update(String(sid)).digest("hex") + ".json");
       if (!fs9.existsSync(file)) continue;
       let parsed;
       try {
@@ -7363,34 +7934,35 @@ function discoverCursor(roots, workspace, add, warnings, counters, recent = fals
   for (const root of roots) {
     if (!root || !fs9.existsSync(root)) continue;
     const transcriptsById = /* @__PURE__ */ new Map();
-    const projectsDir = path5.join(root, "projects");
+    const projectsDir = path7.join(root, "projects");
     for (const proj of directories(projectsDir)) {
-      const trRoot = path5.join(proj, "agent-transcripts");
+      const trRoot = path7.join(proj, "agent-transcripts");
       if (!fs9.existsSync(trRoot)) continue;
       for (const entry of fs9.readdirSync(trRoot, { withFileTypes: true })) {
         if (entry.isDirectory() && validPathId(entry.name)) {
-          const candidate = path5.join(trRoot, entry.name, `${entry.name}.jsonl`);
+          const candidate = path7.join(trRoot, entry.name, `${entry.name}.jsonl`);
           if (fs9.lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) {
             transcriptsById.set(entry.name, candidate);
           }
         } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-          const id = path5.basename(entry.name, ".jsonl");
-          if (validPathId(id)) transcriptsById.set(id, path5.join(trRoot, entry.name));
+          const id = path7.basename(entry.name, ".jsonl");
+          if (validPathId(id)) transcriptsById.set(id, path7.join(trRoot, entry.name));
         }
       }
     }
     const matchedIds = /* @__PURE__ */ new Set();
-    const chatsDir = path5.join(root, "chats");
+    const chatsDir = path7.join(root, "chats");
     for (const hashDir of directories(chatsDir)) {
       for (const sessDir of directories(hashDir)) {
-        const uuid = path5.basename(sessDir);
+        const uuid = path7.basename(sessDir);
         if (!validPathId(uuid)) continue;
-        const metaFile = path5.join(sessDir, "meta.json");
+        const metaFile = path7.join(sessDir, "meta.json");
         if (!fs9.lstatSync(metaFile, { throwIfNoEntry: false })?.isFile()) continue;
         try {
           const meta = parseJsonSafe(fs9.readFileSync(metaFile, "utf8"));
           if (!meta || typeof meta.cwd !== "string" || !within(workspace, meta.cwd)) continue;
           if (meta.hasConversation === false) continue;
+          if (meta.isSubagent === true || meta.is_subagent === true || Boolean(meta.parentSessionId || meta.parent_session_id || meta.parentConversationId || meta.parent_conversation_id)) continue;
           const file = transcriptsById.get(uuid);
           if (!file) continue;
           matchedIds.add(uuid);
@@ -7420,6 +7992,9 @@ async function readCursorSnapshot(item, workspace) {
     if (!meta || typeof meta.cwd !== "string" || !within(workspace, meta.cwd)) {
       throw new Error("Contains history from a different workspace.");
     }
+    if (meta.isSubagent === true || meta.is_subagent === true || Boolean(meta.parentSessionId || meta.parent_session_id || meta.parentConversationId || meta.parent_conversation_id)) {
+      throw new Error("Cursor subagent session is excluded from history import.");
+    }
   }
   const rows2 = parseJsonlLines(fs9.readFileSync(item.file, "utf8"));
   for (const row of rows2) {
@@ -7444,7 +8019,8 @@ function inspectSession(file, workspace) {
   function inspect2(row) {
     if (!row || typeof row !== "object" || Array.isArray(row)) throw new Error("Malformed WorkBuddy transcript.");
     if (!["message", "function_call", "function_call_result"].includes(row.type)) return;
-    if (row.isSidechain || row.sessionId !== id) throw new Error("WorkBuddy session identity changed.");
+    if (row.isSidechain === true) return;
+    if (row.sessionId !== id) throw new Error("WorkBuddy session identity changed.");
     const user = row.type === "message" && row.role === "user";
     if (user || row.cwd != null) {
       if (!dirs.has(row.cwd) && (!within(workspace, row.cwd) || resolveDir(row.cwd) === "/")) {
@@ -7473,6 +8049,7 @@ function inspectSession(file, workspace) {
 async function workBuddyMetadata(file, workspace, entries) {
   const session = inspectSession(file, workspace);
   for await (const row of entries) {
+    if (row?.isSidechain === true) continue;
     if (row?.type === "message" && row.role === "user" && !within(workspace, row.cwd)) return null;
     session.inspect(row);
   }
@@ -7497,21 +8074,41 @@ function readWorkBuddySnapshot(item, workspace, { filterSetup = true } = {}) {
 }
 
 // clients/plugins/adapters/hosts/qwenwork/history.mjs
-import { existsSync, lstatSync as lstatSync2, readFileSync as readFileSync2, readdirSync } from "node:fs";
+import { existsSync, lstatSync as lstatSync2, readFileSync as readFileSync2, readdirSync as readdirSync2 } from "node:fs";
 import { join as logPath } from "node:path";
 
 // clients/plugins/adapters/hosts/qwenwork/flash.mjs
-import { lstatSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join as profilePath, dirname } from "node:path";
+var MAX_HOOK_HEAD_BYTES = 4 * 1024 * 1024;
+var PYTHON_SQLITE_SCRIPT = [
+  "import pathlib, sqlite3, sys",
+  "uri = pathlib.Path(sys.argv[1]).resolve().as_uri() + '?mode=ro'",
+  "con = sqlite3.connect(uri, uri=True, timeout=0.2)",
+  "try:",
+  "  for row in con.execute(sys.argv[2]):",
+  "    print('|'.join('' if v is None else str(v) for v in row))",
+  "finally:",
+  "  con.close()"
+].join("\n");
 function flashFile(root = profilePath(homedir(), ".qwenworkcn")) {
   return profilePath(root, ".harness/flash-cli/qwenwork/qwenwork.db");
 }
 function openFlash(file) {
-  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null;
+  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return null;
   const { DatabaseSync } = process.getBuiltinModule?.("node:sqlite") ?? {};
   if (!DatabaseSync) throw new Error("QwenWork history requires Node.js SQLite support.");
-  return new DatabaseSync(file, { readOnly: true });
+  try {
+    return new DatabaseSync(file, { readOnly: true, timeout: 200 });
+  } catch {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      db.exec("PRAGMA busy_timeout = 200;");
+    } catch {
+    }
+    return db;
+  }
 }
 function promptText(text) {
   if (typeof text !== "string") return "";
@@ -7526,7 +8123,7 @@ function visibleText(message) {
 }
 function loadTools(db, prompt, entry) {
   if (!db || typeof entry.message?.id !== "string" || typeof prompt.promptId !== "string" || !prompt.sessionId || prompt.sessionId !== entry.sessionId) return [];
-  const parts = db.prepare(`
+  const parts2 = db.prepare(`
     SELECT t.data FROM part f
     JOIN message m ON m.id=f.message_id AND m.session_id=f.session_id
     JOIN message u ON u.id=? AND u.session_id=m.session_id
@@ -7538,7 +8135,7 @@ function loadTools(db, prompt, entry) {
       AND json_extract(t.data,'$.type')='tool'
     ORDER BY t.time_created,t.id
   `).all(prompt.promptId, entry.message.id);
-  return parts.map((part) => JSON.parse(part.data));
+  return parts2.map((part) => JSON.parse(part.data));
 }
 function captureFlashTool(part) {
   const { callID, state, tool: tool2 } = part;
@@ -7555,12 +8152,57 @@ function captureFlashTool(part) {
   const content = toolOutput({ output: state.status === "error" ? state.error : state.output, status: state.status }, call);
   return { call, content };
 }
-function normalizeFlash(scan, db, filterSetup) {
+function lookupFlashParent(db, sessionId, promptId) {
+  if (!db) return { found: false, error: false, parentId: null };
+  try {
+    if (typeof promptId === "string" && promptId) {
+      const byPrompt = db.prepare(
+        "SELECT s.parent_id FROM message m JOIN session s ON s.id=m.session_id WHERE m.id=? LIMIT 1"
+      ).get(promptId);
+      if (byPrompt) {
+        const parentId = typeof byPrompt.parent_id === "string" ? byPrompt.parent_id.trim() : "";
+        return { found: true, error: false, parentId: parentId || null };
+      }
+    }
+    if (typeof sessionId === "string" && sessionId) {
+      const bySession = db.prepare("SELECT parent_id FROM session WHERE id=? LIMIT 1").get(sessionId);
+      if (bySession) {
+        const parentId = typeof bySession.parent_id === "string" ? bySession.parent_id.trim() : "";
+        return { found: true, error: false, parentId: parentId || null };
+      }
+    }
+  } catch {
+    return { found: false, error: true, parentId: null };
+  }
+  return { found: false, error: false, parentId: null };
+}
+function inspectFlashParent(db, sessionId, promptId, cliSubagentIds, failClosed = false) {
+  if (failClosed && (promptId || sessionId)) return { isSubagent: true, failed: true };
+  if (db) {
+    const res = lookupFlashParent(db, sessionId, promptId);
+    return { isSubagent: Boolean(res.parentId || res.error), failed: Boolean(res.error) };
+  }
+  if (cliSubagentIds) {
+    return {
+      isSubagent: Boolean(
+        typeof promptId === "string" && promptId && cliSubagentIds.has(`p:${promptId}`) || typeof sessionId === "string" && sessionId && cliSubagentIds.has(`s:${sessionId}`)
+      ),
+      failed: false
+    };
+  }
+  return { isSubagent: false, failed: false };
+}
+function normalizeFlash(scan, db, filterSetup, cliSubagentIds = null, failClosed = false) {
   for (const segment of scan.events) {
     if (segment.kind !== "segment") continue;
     const user = segment.entries.find((e) => e.type === "user" && e.promptId);
     const text = promptText(visibleText(user?.message));
-    let hidden = !text || parseCommand(text) || setupRequest(text, filterSetup) || segment.entries.some((e) => e.message && (isSetupMessage(e.message) || hasMemoryCleanupCall(e.message)));
+    const privateInline = Boolean(
+      setupRequest(text, filterSetup) || segment.entries.some((e) => e.message && (isSetupMessage(e.message) || hasMemoryCleanupCall(e.message)))
+    );
+    const parentCheck = inspectFlashParent(db, user?.sessionId, user?.promptId, cliSubagentIds, failClosed);
+    let hidden = !text || parseCommand(text) || privateInline || parentCheck.isSubagent;
+    let privateTurn = privateInline || parentCheck.failed;
     const entries = [], indices = [], seen = /* @__PURE__ */ new Set();
     for (const [i, entry] of segment.entries.entries()) {
       if (hidden || !entry.uuid) continue;
@@ -7571,11 +8213,34 @@ function normalizeFlash(scan, db, filterSetup) {
       if (entry === user) {
         push({ ...entry, promptSource: "typed", message: { role: "user", content: text } });
       } else if (entry.type === "assistant" && entry.message?.stop_reason === "tool_use") {
+        const inlineTools = Array.isArray(entry.message?.content) && entry.message.content.some((b) => b?.type === "tool_use" && typeof b?.name === "string" && b.name.trim());
+        if (!db) {
+          if (!inlineTools) {
+            hidden = true;
+            privateTurn = true;
+            break;
+          }
+          continue;
+        }
+        let loaded;
+        try {
+          loaded = loadTools(db, user, entry);
+        } catch {
+          hidden = true;
+          privateTurn = true;
+          break;
+        }
+        if (!inlineTools && (!loaded.length || loaded.some((part) => !part?.state || !["completed", "error"].includes(part.state.status)))) {
+          hidden = true;
+          privateTurn = true;
+          break;
+        }
         const calls = [], results = [];
-        for (const part of loadTools(db, user, entry)) {
+        for (const part of loaded) {
           const pair = captureFlashTool(part);
           if (pair?.privateTurn) {
             hidden = true;
+            privateTurn = true;
             break;
           }
           if (!pair || seen.has(pair.call.id)) continue;
@@ -7584,13 +8249,17 @@ function normalizeFlash(scan, db, filterSetup) {
           calls.push({ type: "tool_use", id: call.id, name: call.name, input: JSON.parse(call.arguments) });
           results.push({ type: "tool_result", tool_use_id: call.id, content });
         }
-        if (calls.length) {
+        if (!hidden && calls.length) {
           push({ ...entry, message: { role: "assistant", content: calls } });
           push({ type: "user", timestamp: entry.timestamp, message: { role: "user", content: results } });
         }
       } else if (entry.type === "assistant") {
         push({ ...entry, message: { role: "assistant", content: visibleText(entry.message) } });
       }
+    }
+    if (privateTurn || failClosed && segment.entries.some((e) => e.type === "assistant" && e.message?.stop_reason === "tool_use")) {
+      const firstIdx = segment.entryIndices[0] ?? segment.startIndex;
+      if (Number.isInteger(firstIdx)) segment.privateTurnStart = firstIdx;
     }
     segment.entries = hidden ? [] : entries;
     segment.entryIndices = hidden ? [] : indices;
@@ -7609,7 +8278,7 @@ function hookIndex(root) {
   const byPrompt = /* @__PURE__ */ new Map();
   if (!existsSync(dir)) return byPrompt;
   if (!lstatSync2(dir).isDirectory()) throw new Error("Invalid QwenWork hook directory.");
-  for (const file of readdirSync(dir, { withFileTypes: true })) {
+  for (const file of readdirSync2(dir, { withFileTypes: true })) {
     if (!file.isFile() || !file.name.endsWith(".jsonl")) continue;
     const log = logPath(dir, file.name);
     const alias = { log, records: /* @__PURE__ */ new Map() };
@@ -7617,7 +8286,8 @@ function hookIndex(root) {
       if (!line.trim()) continue;
       const row = JSON.parse(line);
       if (!["user", "assistant"].includes(row.type)) continue;
-      if (!validPathId(row.sessionId) || alias.id && row.sessionId !== alias.id || row.isSidechain || !validPathId(row.uuid)) throw new Error("Invalid QwenWork hook identity.");
+      if (row.isSidechain === true) continue;
+      if (!validPathId(row.sessionId) || alias.id && row.sessionId !== alias.id || !validPathId(row.uuid)) throw new Error("Invalid QwenWork hook identity.");
       alias.id = row.sessionId;
       const key = row.type === "user" ? row.promptId : row.message?.id;
       if (!Number.isFinite(Date.parse(row.timestamp))) throw new Error("Invalid QwenWork hook timestamp.");
@@ -7663,9 +8333,9 @@ function qwenSession(db, nativeId, workspace, index, snapshot) {
     } else if (!prompt || data.parentID !== prompt) {
       throw new Error("Unexpected QwenWork message parent.");
     }
-    const parts = readParts.all(nativeId, m.id).map((p) => ({ id: p.id, data: JSON.parse(p.data) }));
-    const end = parts.find((p) => p.data.type === "step-finish");
-    const text = parts.map((p) => p.data).filter((p) => p.type === "text" && !p.synthetic && !p.ignored).map((p) => p.text).join("\n");
+    const parts2 = readParts.all(nativeId, m.id).map((p) => ({ id: p.id, data: JSON.parse(p.data) }));
+    const end = parts2.find((p) => p.data.type === "step-finish");
+    const text = parts2.map((p) => p.data).filter((p) => p.type === "text" && !p.synthetic && !p.ignored).map((p) => p.text).join("\n");
     if (user) {
       if (!text) throw new Error("Missing QwenWork prompt.");
       const command = parseHistoryCommand(promptText(text));
@@ -7750,20 +8420,20 @@ function readQwenSnapshot(item, workspace, { filterSetup = true } = {}) {
 }
 
 // clients/plugins/adapters/hosts/history/locations.mjs
-import path6 from "node:path";
+import path8 from "node:path";
 function historyRoots(home2, env = process.env) {
   return {
-    "claude-code": env.CLAUDE_CONFIG_DIR || path6.join(home2, ".claude"),
-    codex: env.CODEX_HOME || path6.join(home2, ".codex"),
-    antigravity: path6.join(home2, ".gemini", "antigravity-cli"),
-    pi: env.PI_CODING_AGENT_DIR || path6.join(home2, ".pi", "agent"),
-    opencode: env.OPENCODE_DB || (env.OPENCODE_DATA ? env.OPENCODE_DATA : path6.join(env.XDG_DATA_HOME || path6.join(home2, ".local", "share"), "opencode")),
-    dsh: env.DSH_HOME || path6.join(home2, ".dsh"),
-    hermes: env.HERMES_HOME || path6.join(home2, ".hermes"),
-    cursor: path6.join(home2, ".cursor"),
-    doubaowork: path6.join(home2, "Library/Application Support/DoubaoWork"),
-    qwenwork: path6.join(home2, ".qwenworkcn"),
-    workbuddy: env.WORKBUDDY_CONFIG_DIR || path6.join(home2, ".workbuddy-ai")
+    "claude-code": env.CLAUDE_CONFIG_DIR || path8.join(home2, ".claude"),
+    codex: env.CODEX_HOME || path8.join(home2, ".codex"),
+    antigravity: path8.join(home2, ".gemini", "antigravity-cli"),
+    pi: env.PI_CODING_AGENT_DIR || path8.join(home2, ".pi", "agent"),
+    opencode: env.OPENCODE_DB || (env.OPENCODE_DATA ? env.OPENCODE_DATA : path8.join(env.XDG_DATA_HOME || path8.join(home2, ".local", "share"), "opencode")),
+    dsh: env.DSH_HOME || path8.join(home2, ".dsh"),
+    hermes: env.HERMES_HOME || path8.join(home2, ".hermes"),
+    cursor: path8.join(home2, ".cursor"),
+    doubaowork: path8.join(home2, "Library/Application Support/DoubaoWork"),
+    qwenwork: path8.join(home2, ".qwenworkcn"),
+    workbuddy: env.WORKBUDDY_CONFIG_DIR || path8.join(home2, ".workbuddy-ai")
   };
 }
 var hostDirs = {
@@ -7781,11 +8451,11 @@ var hostDirs = {
 };
 
 // clients/plugins/adapters/hosts/doubaowork/history.mjs
-import { closeSync as closeSync2, constants as constants2, existsSync as existsSync2, fstatSync, lstatSync as lstatSync4, openSync as openSync2, readSync, readdirSync as readdirSync3 } from "node:fs";
+import { closeSync as closeSync3, constants as constants2, existsSync as existsSync2, fstatSync, lstatSync as lstatSync4, openSync as openSync3, readSync as readSync2, readdirSync as readdirSync4 } from "node:fs";
 import { isAbsolute, join as join2, resolve as absolutePath } from "node:path";
 
 // clients/plugins/adapters/hosts/doubaowork/trajectory.mjs
-import { closeSync, constants, lstatSync as lstatSync3, openSync, readFileSync as readFileSync3, readdirSync as readdirSync2, realpathSync } from "node:fs";
+import { closeSync as closeSync2, constants, lstatSync as lstatSync3, openSync as openSync2, readFileSync as readFileSync3, readdirSync as readdirSync3, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { homedir as homedir2 } from "node:os";
 import { createHash as traceDigest } from "node:crypto";
@@ -7802,19 +8472,19 @@ function traceDirectory(root, relative) {
 function loadTraceFile(file, limit) {
   const stat = lstatSync3(file);
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit) throw new Error("Invalid Doubao Work file.");
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fd = openSync2(file, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const data = readFileSync3(fd);
     if (data.length !== stat.size) throw new Error("Doubao Work file changed while reading.");
     return { data, stat };
   } finally {
-    closeSync(fd);
+    closeSync2(fd);
   }
 }
 function mainFolder(root, id) {
   if (!/^\d{1,48}$/.test(id)) throw new Error("Invalid Doubao Work session ID.");
   const relative = join(sessionFolder, id, "agents");
-  const agents = readdirSync2(traceDirectory(root, relative)).filter((n) => /^m_[a-zA-Z0-9_-]{1,96}$/.test(n));
+  const agents = readdirSync3(traceDirectory(root, relative)).filter((n) => /^m_[a-zA-Z0-9_-]{1,96}$/.test(n));
   if (agents.length !== 1) throw new Error("Ambiguous main agent.");
   return { folder: traceDirectory(root, join(relative, agents[0], "system")), agent: agents[0] };
 }
@@ -7913,19 +8583,19 @@ function recordWorkspace(line, index) {
 }
 function workspaceIndex(root) {
   const dir = traceDirectory(root, "sdk_storage/log");
-  const files = readdirSync3(dir, { withFileTypes: true }).filter((f) => f.isFile() && /^saman_frontend_\d{4}\.\d{4}\.\d+\.log$/.test(f.name)).map((f) => join2(dir, f.name)).sort();
+  const files = readdirSync4(dir, { withFileTypes: true }).filter((f) => f.isFile() && /^saman_frontend_\d{4}\.\d{4}\.\d+\.log$/.test(f.name)).map((f) => join2(dir, f.name)).sort();
   const version = files.map((file) => file + ":" + fileStamp(file)).join("|");
   const previous = indexes.get(root);
   if (previous?.version === version) return previous.index;
   const index = /* @__PURE__ */ new Map();
   for (const file of files) {
-    const fd = openSync2(file, constants2.O_RDONLY | constants2.O_NOFOLLOW);
+    const fd = openSync3(file, constants2.O_RDONLY | constants2.O_NOFOLLOW);
     const buffer = Buffer.alloc(256 * 1024);
     let rest = "", skip = false;
     try {
       const size = fstatSync(fd).size;
       for (let pos = 0; pos < size; ) {
-        const n = readSync(fd, buffer, 0, Math.min(size - pos, buffer.length), pos);
+        const n = readSync2(fd, buffer, 0, Math.min(size - pos, buffer.length), pos);
         if (!n) throw new Error("Doubao Work log changed.");
         pos += n;
         const rows2 = (rest + buffer.toString("latin1", 0, n)).split("\n");
@@ -7940,7 +8610,7 @@ function workspaceIndex(root) {
         }
       }
     } finally {
-      closeSync2(fd);
+      closeSync3(fd);
     }
   }
   indexes.set(root, { version, index });
@@ -7995,7 +8665,7 @@ function discoverDoubao(root, workspace, add, warnings) {
   let skipped = 0;
   try {
     const index = workspaceIndex(root);
-    for (const entry of readdirSync3(traceDirectory(root, sessionFolder), { withFileTypes: true })) {
+    for (const entry of readdirSync4(traceDirectory(root, sessionFolder), { withFileTypes: true })) {
       if (!entry.isDirectory() || !/^\d{1,48}$/.test(entry.name)) continue;
       const cwd = index.get(entry.name);
       if (!cwd) {
@@ -8035,16 +8705,16 @@ function readDoubaoSnapshot(item, workspace) {
 function printable(value) {
   return stripVTControlCharacters2(String(value)).replace(/[\p{Cc}\p{Cf}]/gu, " ");
 }
-var home = os2.homedir();
+var home = os3.homedir();
 var hosts2 = historyRoots(home);
 function directories2(root) {
   if (!fs10.existsSync(root)) return [];
-  return fs10.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path7.join(root, d.name));
+  return fs10.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path9.join(root, d.name));
 }
 function* logFiles(root, codex) {
   if (!fs10.existsSync(root)) return;
   for (const f of fs10.readdirSync(root, { withFileTypes: true })) {
-    const file = path7.join(root, f.name);
+    const file = path9.join(root, f.name);
     if (f.isDirectory() && codex) yield* logFiles(file, true);
     if (f.isFile() && (codex ? /^rollout-.*\.jsonl(?:\.zst)?$/ : /\.jsonl$/).test(f.name)) yield file;
   }
@@ -8096,20 +8766,20 @@ async function metadata(host, file, recent = false) {
     if (host === "codex") {
       if (row.type !== "session_meta") return null;
       const p = row.payload;
-      if (p.source?.subagent || p.source === "subagent" || p.thread_source === "subagent") return null;
+      if (p.source?.subagent || p.source === "subagent" || p.thread_source === "subagent" || p.source?.internal || p.source === "internal" || p.source === "guardian_review" || p.source === "memory_consolidation" || p.thread_source === "guardian_review" || p.thread_source === "memory_consolidation") return null;
       found = { id: p.id ?? p.session_id, cwd: p.cwd, time: p.timestamp ?? row.timestamp };
       if (!recent) return found;
       continue;
     }
     if (row.isSidechain || !row.cwd || !row.sessionId) continue;
-    if (row.sessionId !== path7.basename(file, ".jsonl")) continue;
+    if (row.sessionId !== path9.basename(file, ".jsonl")) continue;
     found = { id: row.sessionId, cwd: row.cwd, time: row.timestamp };
     if (!recent) return found;
   }
   return found ? { ...found, time: last ? new Date(last).toISOString() : null } : null;
 }
 function agyCatalog(root, workspace, add, missing, recent, agentReview) {
-  const dbPath = path7.join(root, "conversation_summaries.db");
+  const dbPath = path9.join(root, "conversation_summaries.db");
   if (!fs10.existsSync(dbPath)) return;
   const { DatabaseSync } = process.getBuiltinModule?.("node:sqlite") ?? {};
   if (!DatabaseSync) throw new Error("SQLite unavailable");
@@ -8129,8 +8799,8 @@ function agyCatalog(root, workspace, add, missing, recent, agentReview) {
         continue;
       }
       if (!dirs.length || !(recent ? dirs.some((dir) => within(workspace, dir)) : dirs.every((dir) => within(workspace, dir)))) continue;
-      const log = path7.join(root, "brain", id, ".system_generated", "logs");
-      const file = ["transcript.jsonl", "transcript_full.jsonl"].map((name) => path7.join(log, name)).find((f) => fs10.lstatSync(f, { throwIfNoEntry: false })?.isFile());
+      const log = path9.join(root, "brain", id, ".system_generated", "logs");
+      const file = ["transcript.jsonl", "transcript_full.jsonl"].map((name) => path9.join(log, name)).find((f) => fs10.lstatSync(f, { throwIfNoEntry: false })?.isFile());
       if (file) add("antigravity", file, {
         id,
         cwd: dirs.find((dir) => within(workspace, dir)),
@@ -8156,8 +8826,8 @@ function stamp(target) {
     return stamp(target.file);
   }
   const file = target;
-  const full = path7.join(path7.dirname(file), "transcript_full.jsonl");
-  return fileStamp(file) + (path7.basename(file) === "transcript.jsonl" ? "+" + fileStamp(full) : "");
+  const full = path9.join(path9.dirname(file), "transcript_full.jsonl");
+  return fileStamp(file) + (path9.basename(file) === "transcript.jsonl" ? "+" + fileStamp(full) : "");
 }
 function activityMtime(item) {
   const reader = historyReaderFor(item.host);
@@ -8207,11 +8877,11 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
     const useDefaults = owner === host && sourceRoots === hosts2;
     const add = (_format, file, meta, before) => remember(owner, file, meta, before);
     if (host === "antigravity") {
-      const profiles = useDefaults ? directories2(path7.join(home, ".amux", "agy-accounts", "profiles")) : [];
+      const profiles = useDefaults ? directories2(path9.join(home, ".amux", "agy-accounts", "profiles")) : [];
       const roots2 = [
         ownRoot,
-        ...recent && useDefaults ? [path7.join(home, ".gemini", "antigravity")] : [],
-        ...profiles.map((p) => path7.join(p, "antigravity-cli"))
+        ...recent && useDefaults ? [path9.join(home, ".gemini", "antigravity")] : [],
+        ...profiles.map((p) => path9.join(p, "antigravity-cli"))
       ].flat().filter(Boolean);
       const seen = /* @__PURE__ */ new Set();
       for (const root of roots2) {
@@ -8266,7 +8936,7 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
     if (host !== "codex" && host !== "claude-code" && host !== "workbuddy") throw new Error("History import is unavailable for this assistant.");
     const codex = host === "codex";
     if (!ownRoot) continue;
-    const roots = codex ? ["sessions", "archived_sessions"].map((d) => path7.join(ownRoot, d)) : directories2(path7.join(ownRoot, "projects"));
+    const roots = codex ? ["sessions", "archived_sessions"].map((d) => path9.join(ownRoot, d)) : directories2(path9.join(ownRoot, "projects"));
     for (const root of roots) {
       for (const file of logFiles(root, codex)) {
         if (file.endsWith(".zst") && !zlib2.createZstdDecompress) {
@@ -8282,7 +8952,7 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
         }
       }
     }
-    const titles = path7.join(ownRoot ?? "", "session_index.jsonl");
+    const titles = path9.join(ownRoot ?? "", "session_index.jsonl");
     if (codex && fs10.existsSync(titles)) {
       try {
         for await (const row of rows(titles)) {
@@ -8298,7 +8968,7 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
   if (missing.size) warnings.push("Antigravity sessions in this workspace without a local transcript: " + missing.size);
   if (counters.compressed) warnings.push("Compressed logs skipped without Zstandard support: " + counters.compressed + ". Use Node.js 24+.");
   if (counters.unreadable) warnings.push("Unreadable local logs across all workspaces: " + counters.unreadable);
-  const names = path7.join(home, ".amux", "native-session-index.json");
+  const names = path9.join(home, ".amux", "native-session-index.json");
   if (process.stdout.isTTY && fs10.existsSync(names)) {
     try {
       for (const row of JSON.parse(fs10.readFileSync(names, "utf8")).records) {
@@ -8435,16 +9105,16 @@ function agentEvidence(item, messages) {
     if (query) queries.push(query);
   }
   const fields = [title, snippet, queries[0] ?? "", queries.at(-1) ?? ""];
-  const parts = fields.map((text, i) => fields.indexOf(text) === i ? text : "");
-  if (queries.length > 2 && (!title || [title, parts[2], parts[3]].some((s) => [...s].length < 8))) {
+  const parts2 = fields.map((text, i) => fields.indexOf(text) === i ? text : "");
+  if (queries.length > 2 && (!title || [title, parts2[2], parts2[3]].some((s) => [...s].length < 8))) {
     const pool = [...new Set(queries.slice(1, -1))].filter((q) => !fields.includes(q) && [...q].length >= 6);
     const selected = new Set([...pool].sort((a, b) => b.length - a.length).slice(0, 2));
-    const room = Math.floor((300 - [...parts.join("")].length) / (selected.size || 1));
+    const room = Math.floor((300 - [...parts2.join("")].length) / (selected.size || 1));
     for (const q of pool) {
-      if (selected.has(q) && room >= 6) parts.push([...q].slice(0, room).join(""));
+      if (selected.has(q) && room >= 6) parts2.push([...q].slice(0, room).join(""));
     }
   }
-  return parts;
+  return parts2;
 }
 function brief(text) {
   if (typeof text !== "string") return "";
@@ -8454,9 +9124,9 @@ async function agentPacket(preview4, evidence, client, projects, matches) {
   const rows2 = [], omitted = /* @__PURE__ */ new Map(), ids = /* @__PURE__ */ new Set();
   preview4.entries.forEach((entry, index) => {
     const number = index + 1;
-    const parts = evidence.get(entry);
-    if (!parts?.some(Boolean)) {
-      const reason = agentOmission(entry) ?? (parts === null ? "changed" : "no_safe_text");
+    const parts2 = evidence.get(entry);
+    if (!parts2?.some(Boolean)) {
+      const reason = agentOmission(entry) ?? (parts2 === null ? "changed" : "no_safe_text");
       if (!omitted.has(reason)) omitted.set(reason, []);
       omitted.get(reason).push(number);
       return;
@@ -8469,7 +9139,7 @@ async function agentPacket(preview4, evidence, client, projects, matches) {
       entry.messages_total,
       new Date(entry.time).toISOString().slice(0, 16),
       [entry.prescreen.warning, entry.partial].filter(Boolean).join(" "),
-      ...parts
+      ...parts2
     ]);
   });
   const backgrounds = await Promise.all([...ids].map(async (id) => {
@@ -8638,8 +9308,8 @@ This uploads whole conversations as previewed, including earlier messages and an
 }
 
 // clients/plugins/infra/history/checkpoints.mjs
-import fs11, { statSync } from "node:fs";
-import path8 from "node:path";
+import fs11, { statSync as statSync2 } from "node:fs";
+import path10 from "node:path";
 import { randomUUID } from "node:crypto";
 var consumePreview = (file) => fs11.unlinkSync(file);
 var hasCheckpoint = (file) => fs11.existsSync(file);
@@ -8649,12 +9319,12 @@ function directoryForImport(workspacePath) {
   return workspace;
 }
 function importDeviceId(context) {
-  const deviceFile = path8.join(context.dir, "device.json");
+  const deviceFile = path10.join(context.dir, "device.json");
   if (!fs11.existsSync(deviceFile)) atomicJson(deviceFile, { id: randomUUID() });
   return readJson(deviceFile).id;
 }
 function atomicJson(file, value) {
-  fs11.mkdirSync(path8.dirname(file), { recursive: true, mode: 448 });
+  fs11.mkdirSync(path10.dirname(file), { recursive: true, mode: 448 });
   const temporary = file + "." + randomUUID() + ".tmp";
   let fd;
   try {
@@ -8665,7 +9335,7 @@ function atomicJson(file, value) {
     fd = void 0;
     fs11.renameSync(temporary, file);
     if (process.platform !== "win32") {
-      const parent = fs11.openSync(path8.dirname(file), "r");
+      const parent = fs11.openSync(path10.dirname(file), "r");
       try {
         fs11.fsyncSync(parent);
       } finally {
@@ -8682,24 +9352,24 @@ function readJson(file) {
 }
 function manifestPath(context, kind, id) {
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new Error("Invalid local task identity.");
-  return path8.join(context.dir, kind, id + ".json");
+  return path10.join(context.dir, kind, id + ".json");
 }
 function localTasks(context) {
-  const dir = path8.join(context.dir, "tasks");
-  return fs11.existsSync(dir) ? fs11.readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => ({ file: path8.join(dir, name), task: readJson(path8.join(dir, name)) })) : [];
+  const dir = path10.join(context.dir, "tasks");
+  return fs11.existsSync(dir) ? fs11.readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => ({ file: path10.join(dir, name), task: readJson(path10.join(dir, name)) })) : [];
 }
 function previousCheckpoint(context, remote, matches) {
-  const root = path8.dirname(context.dir);
+  const root = path10.dirname(context.dir);
   if (!fs11.existsSync(root)) return null;
   for (const entry of fs11.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory() || !/^[0-9a-f]{64}$/.test(entry.name) || entry.name === context.fingerprint) continue;
-    const dir = path8.join(root, entry.name);
+    const dir = path10.join(root, entry.name);
     const file = manifestPath({ dir }, "tasks", remote.request_id);
-    if (!fs11.existsSync(file) || fs11.existsSync(path8.join(dir, "worker.lock")) || !fs11.lstatSync(path8.dirname(file)).isDirectory() || !fs11.lstatSync(file).isFile()) continue;
+    if (!fs11.existsSync(file) || fs11.existsSync(path10.join(dir, "worker.lock")) || !fs11.lstatSync(path10.dirname(file)).isDirectory() || !fs11.lstatSync(file).isFile()) continue;
     const task = readJson(file);
     if (!matches(task, entry.name)) continue;
     const target = manifestPath(context, "tasks", remote.request_id);
-    fs11.mkdirSync(path8.dirname(target), { recursive: true, mode: 448 });
+    fs11.mkdirSync(path10.dirname(target), { recursive: true, mode: 448 });
     if (fs11.existsSync(target)) throw new Error("Another worker already restored this checkpoint.");
     fs11.renameSync(file, target);
     return { file: target, task };
@@ -8707,13 +9377,13 @@ function previousCheckpoint(context, remote, matches) {
   return null;
 }
 function importLocation(dataDir, fingerprint2, env, defaults) {
-  const dir = path8.join(dataDir, "history-imports", fingerprint2);
+  const dir = path10.join(dataDir, "history-imports", fingerprint2);
   const sourceRoots = env.EVEROS_HISTORY_SOURCES ? readJson(env.EVEROS_HISTORY_SOURCES) : defaults;
   return { dir, sourceRoots };
 }
 
 // clients/plugins/core/history/import/consent.mjs
-import path12 from "node:path";
+import path14 from "node:path";
 import { randomUUID as randomUUID3 } from "node:crypto";
 
 // clients/plugins/core/history/import/project-scope.mjs
@@ -8729,8 +9399,8 @@ function historyOwner(url, me) {
 
 // clients/plugins/adapters/hosts/history/readers.mjs
 import fs12 from "node:fs";
-import os3 from "node:os";
-import path9 from "node:path";
+import os4 from "node:os";
+import path11 from "node:path";
 var snapshots = {
   doubaowork: readDoubaoSnapshot,
   pi: readPiSnapshot,
@@ -8758,16 +9428,16 @@ function sourceState(item, config, allowProject, sourceRoots = hosts2) {
   }
   const dirs = [];
   if (process.env.EVEROS_SYNC_STATE_DIR) {
-    dirs.push(path9.join(process.env.EVEROS_SYNC_STATE_DIR, hostDirs[host] ?? host));
+    dirs.push(path11.join(process.env.EVEROS_SYNC_STATE_DIR, hostDirs[host] ?? host));
   }
   if ((!allowProject || config.assistant === host) && (process.env.CLAUDE_PLUGIN_DATA || process.env.PLUGIN_DATA)) {
     dirs.push(config.dataDir);
   }
   const explicit = dirs[0];
   if ((reader === "claude-code" || reader === "codex") && typeof sourceRoots[host] === "string") {
-    dirs.push(path9.join(sourceRoots[host], "plugins", "data", "everos-everos2"));
+    dirs.push(path11.join(sourceRoots[host], "plugins", "data", "everos-everos2"));
   }
-  dirs.push(path9.join(os3.homedir(), ".everos2", "plugins", host));
+  dirs.push(path11.join(os4.homedir(), ".everos2", "plugins", host));
   return { dirs, explicit, control };
 }
 function userText2(row) {
@@ -8819,8 +9489,8 @@ async function readSnapshot(item, workspace, transcript, verifyDirectory) {
     }
     entries.push(row);
   }
-  if (agy && path9.basename(item.file) === "transcript.jsonl") {
-    const full = path9.join(path9.dirname(item.file), "transcript_full.jsonl");
+  if (agy && path11.basename(item.file) === "transcript.jsonl") {
+    const full = path11.join(path11.dirname(item.file), "transcript_full.jsonl");
     if (fs12.existsSync(full)) {
       for await (const row of rows(full)) {
         if (row.type === "USER_INPUT" && blocksReplay(userText2(row))) return null;
@@ -8836,13 +9506,13 @@ async function readSnapshot(item, workspace, transcript, verifyDirectory) {
 // clients/plugins/infra/config.js
 var import_profile_store = __toESM(require_profile_store(), 1);
 import fs13 from "node:fs";
-import os4 from "node:os";
-import path10 from "node:path";
+import os5 from "node:os";
+import path12 from "node:path";
 function nonBlank(v) {
   return typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
 }
 function expandHome(p, home2) {
-  return p === "~" || p.startsWith("~/") ? path10.join(home2, p.slice(1)) : p;
+  return p === "~" || p.startsWith("~/") ? path12.join(home2, p.slice(1)) : p;
 }
 function normalizeUrl(raw) {
   const candidate = nonBlank(raw);
@@ -8905,7 +9575,7 @@ function loadConfig(env = process.env, {
   useDefault = false,
   readOnly = false
 } = {}) {
-  const home2 = nonBlank(env.HOME) ?? nonBlank(env.USERPROFILE) ?? os4.homedir();
+  const home2 = nonBlank(env.HOME) ?? nonBlank(env.USERPROFILE) ?? os5.homedir();
   const file = expandHome(nonBlank(env.EVEROS_AUTH__CLIENT_CONFIG) ?? DEFAULT_CLIENT_CONFIG, home2);
   const envKey = nonBlank(env.EVEROS_KEY);
   const envUrl = nonBlank(env.EVEROS_URL);
@@ -9002,7 +9672,7 @@ function loadConfig(env = process.env, {
     consolidateIdleCount,
     consolidateIdleMs,
     consolidateCheckIntervalMs,
-    dataDir: nonBlank(env.CLAUDE_PLUGIN_DATA) ?? nonBlank(env.PLUGIN_DATA) ?? path10.join(home2, ".everos2", "plugins", assistant),
+    dataDir: nonBlank(env.CLAUDE_PLUGIN_DATA) ?? nonBlank(env.PLUGIN_DATA) ?? path12.join(home2, ".everos2", "plugins", assistant),
     recallTimeoutMs: boundedInt(rawTimeout, RECALL_DEADLINE_MS, RECALL_DEADLINE_MIN_MS, RECALL_DEADLINE_MAX_MS),
     verbose: truthy(env.EVEROS_PLUGIN_VERBOSE),
     debug: truthy(env.EVEROS_PLUGIN_DEBUG)
@@ -9271,7 +9941,7 @@ function checkSelection(preview4, item, project) {
 }
 
 // clients/plugins/core/history/import/tasks.mjs
-import path11 from "node:path";
+import path13 from "node:path";
 import { createHash as createHash11, randomUUID as randomUUID2 } from "node:crypto";
 
 // clients/plugins/infra/profile-access.js
@@ -9417,7 +10087,7 @@ async function preview3(context, workspacePath, days, { agentReview = false, app
   if (invited) {
     validateScope(project, scope);
     if (!agentReview) throw new Error("Use agent-preview for an invited project.");
-    if (typeof workspacePath !== "string" || !path11.isAbsolute(workspacePath) || workspacePath.includes("\0")) {
+    if (typeof workspacePath !== "string" || !path13.isAbsolute(workspacePath) || workspacePath.includes("\0")) {
       throw new Error("An absolute project workspace is required.");
     }
   }
@@ -9491,7 +10161,7 @@ async function preview3(context, workspacePath, days, { agentReview = false, app
     fingerprint: context.fingerprint,
     owner: historyOwner(context.config.url, me),
     workspace,
-    workspace_name: safeLabel(path11.basename(workspace)),
+    workspace_name: safeLabel(path13.basename(workspace)),
     days,
     scanned_at: new Date(scanned).toISOString(),
     entries,
@@ -9726,7 +10396,7 @@ async function cliOffer(context, project, days) {
 async function cliPreview(context, { project, scope, workspace, days, source }) {
   validateProject(project);
   requireDays(days);
-  if (typeof scope !== "string" || !validId.test(scope) || typeof workspace !== "string" || !path12.isAbsolute(workspace) || workspace.includes("\0")) throw new Error("Check the project review and workspace.");
+  if (typeof scope !== "string" || !validId.test(scope) || typeof workspace !== "string" || !path14.isAbsolute(workspace) || workspace.includes("\0")) throw new Error("Check the project review and workspace.");
   const file = manifestPath(context, "previews", scope);
   let choice;
   try {
@@ -9755,7 +10425,7 @@ function validateArgs(args) {
   }
   validateProject(args.project_id);
   if (Object.hasOwn(args, "days")) requireDays(args.days);
-  if (args.action === "preview" && (typeof args.workspace !== "string" || !path12.isAbsolute(args.workspace) || args.workspace.includes("\0"))) throw new Error("Provide the absolute candidate checkout path.");
+  if (args.action === "preview" && (typeof args.workspace !== "string" || !path14.isAbsolute(args.workspace) || args.workspace.includes("\0"))) throw new Error("Provide the absolute candidate checkout path.");
   if (args.action === "import" && (typeof args.preview_id !== "string" || !validId.test(args.preview_id) || !Array.isArray(args.numbers) || !args.numbers.length || args.numbers.some((n) => !Number.isSafeInteger(n) || n < 1) || new Set(args.numbers).size !== args.numbers.length)) throw new Error("Choose original numbers from a single preview.");
 }
 function importResult(result) {
@@ -9892,8 +10562,8 @@ function domainHints(workspace) {
   const modules = [], features = [], evaluations = /* @__PURE__ */ new Set();
   for (const file of tracked(workspace, ["ls-files", "-z", "--", "."]).split("\0")) {
     if (!/\.(?:py|[cm]?[jt]sx?|go|rs|java|kt|rb|cs|cpp|swift|php)$/i.test(file) || /(?:^|\/)(?:tests?|fixtures?|vendor|node_modules|dist|build|generated|examples?|migrations?|third_party)\//i.test(file) || /(?:^|\/)[._]|(?:test|spec)\.|(?:secret|password|private|token|credential|api[_-]?key)/i.test(file) || sensitive2(file)) continue;
-    const parts = file.replace(/\.[^.]+$/, "").split("/");
-    const stem = parts.pop();
+    const parts2 = file.replace(/\.[^.]+$/, "").split("/");
+    const stem = parts2.pop();
     const words = stem.split(/[-_]/);
     if (/^(?:eval|evaluate|benchmark)$/.test(words[0])) {
       for (const word of words.slice(1)) {
@@ -9901,7 +10571,7 @@ function domainHints(workspace) {
       }
     }
     const valid = (term) => /^[a-z]{3,20}\d{0,2}$/.test(term);
-    modules.push(...new Set(parts.slice(-2).filter(valid)));
+    modules.push(...new Set(parts2.slice(-2).filter(valid)));
     features.push(...new Set(words.filter(valid)));
   }
   const acronyms = tracked(workspace, [
@@ -10205,7 +10875,7 @@ function readPlan(context, plan, preview4, project) {
   return { source: saved.source, description: saved.description };
 }
 async function reviewHistory(context, file) {
-  const stat = file && statSync(file);
+  const stat = file && statSync2(file);
   if (!stat?.isFile() || stat.size > 65536) throw new Error("Invalid review file.");
   const input = reviewJson(file);
   if (input?.plan !== void 0 && !Object.hasOwn(input, "experience_id")) {
@@ -10353,7 +11023,7 @@ async function dispatchReviews(context, project, rows2, background, experienceId
 
 // clients/plugins/adapters/hosts/history/worker.mjs
 import fs14 from "node:fs";
-import path13 from "node:path";
+import path15 from "node:path";
 import { randomUUID as randomUUID5 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -10608,7 +11278,7 @@ var alive = (pid) => {
 };
 function acquire(context) {
   fs14.mkdirSync(context.dir, { recursive: true, mode: 448 });
-  const lock = path13.join(context.dir, "worker.lock");
+  const lock = path15.join(context.dir, "worker.lock");
   const token = randomUUID5();
   try {
     const fd = fs14.openSync(lock, "wx", 384);
@@ -10637,7 +11307,7 @@ function acquire(context) {
   };
 }
 function launch(context) {
-  const log = path13.join(context.dir, "worker.log");
+  const log = path15.join(context.dir, "worker.log");
   fs14.mkdirSync(context.dir, { recursive: true, mode: 448 });
   const fd = fs14.openSync(log, "a", 384);
   try {

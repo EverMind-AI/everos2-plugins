@@ -70,10 +70,42 @@ function invitationText(raw) {
   return text;
 }
 
+function nonEmptyId(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed && trimmed !== "unknown" && trimmed !== "default" ? trimmed : null;
+}
+
+export function parentSessionIdOf(input) {
+  if (!input || typeof input !== "object") return null;
+  return (
+    nonEmptyId(input.parent_session_id)
+    ?? nonEmptyId(input.parentSessionId)
+    ?? nonEmptyId(input.parent_conversation_id)
+    ?? nonEmptyId(input.parentConversationId)
+    ?? nonEmptyId(input.parent_thread_id)
+    ?? nonEmptyId(input.parentThreadId)
+  );
+}
+
+function hasNonEmptyValue(value) {
+  return typeof value === "string" ? value.trim() !== "" : Boolean(value);
+}
+
+function isPrimaryInput(input) {
+  if (!input || typeof input !== "object") return true;
+  if (input.primary === false || input.is_subagent === true || input.isSubagent === true) return false;
+  return !(
+    hasNonEmptyValue(input.agent_id)
+    || hasNonEmptyValue(input.subagent_id)
+    || Boolean(parentSessionIdOf(input))
+  );
+}
+
 export function promptSession(input) {
   const id = input.session_id;
   return typeof id === "string" && id.trim() && id !== "unknown" && id !== "default" &&
-    !input.agent_id && !input.subagent_id ? id : undefined;
+    isPrimaryInput(input) ? id : undefined;
 }
 
 // Preserve a single complete user input. Model tool arguments are not prompts.
@@ -90,6 +122,7 @@ export function sessionEvent(input = {}) {
   return {
     prompt: input.prompt ?? "", turn: input.prompt_id ?? input.turn_id ?? null,
     id: input.session_id, transcript: input.transcript_path, cwd: input.cwd,
-    primary: !input.agent_id && !input.subagent_id,
+    primary: isPrimaryInput(input),
+    parentSessionId: parentSessionIdOf(input),
   };
 }

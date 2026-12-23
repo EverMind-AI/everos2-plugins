@@ -1,5 +1,7 @@
 import { hasMemoryCleanupCall, isSetupMessage, redactInviteCodes } from "#everos/credentials";
 import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -42,8 +44,329 @@ function isTurnBoundaryEntry(entry) {
     || (entry?.type === "event_msg" && entry?.payload?.type === "task_started");
 }
 
+export function isEphemeralHookInput(input) {
+  if (!input || typeof input !== "object") return false;
+  // Codex serializes Option<PathBuf> as `"transcript_path": null` for ephemeral
+  // threads (app-generated background helpers and `codex exec --ephemeral`),
+  // which can never be captured on Stop and would otherwise leave empty sessions.
+  // An omitted key (`undefined`) is left alone for synthetic callers without one.
+  return Object.prototype.hasOwnProperty.call(input, "transcript_path")
+    && (input.transcript_path === null
+      || (typeof input.transcript_path === "string" && input.transcript_path.trim() === ""));
+}
+
+function isSubagentSessionMeta(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  const src = payload.source;
+  const threadSrc = payload.thread_source;
+  return Boolean(src?.subagent)
+    || src === "subagent"
+    || threadSrc === "subagent"
+    || Boolean(src?.internal)
+    || src === "internal"
+    || src === "guardian_review"
+    || src === "memory_consolidation"
+    || threadSrc === "guardian_review"
+    || threadSrc === "memory_consolidation";
+}
+
+function parentSessionFromMeta(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const raw = payload.source?.subagent?.thread_spawn?.parent_thread_id
+    ?? payload.source?.subagent?.parent_thread_id
+    ?? payload.parent_thread_id
+    ?? payload.parent_session_id;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed && trimmed !== "unknown" && trimmed !== "default" ? trimmed : null;
+}
+
+export function isSubagentRollout(entries) {
+  for (const entry of entries ?? []) {
+    if (entry?.type === "session_meta") return isSubagentSessionMeta(entry.payload);
+  }
+  return false;
+}
+
+async function readFirstNonEmptyLine(filePath, maxBytes = 4 * 1024 * 1024) {
+  let handle;
+  try {
+    handle = await fs.open(filePath, "r");
+    const chunk = Buffer.allocUnsafe(16384);
+    const pieces = [];
+    let total = 0;
+    let reachedEof = false;
+    while (total < maxBytes) {
+      const toRead = Math.min(chunk.length, maxBytes - total);
+      const { bytesRead } = await handle.read(chunk, 0, toRead, total);
+      if (bytesRead <= 0) {
+        reachedEof = true;
+        break;
+      }
+      const slice = Buffer.from(chunk.subarray(0, bytesRead));
+      total += bytesRead;
+      let start = 0;
+      while (start < slice.length) {
+        const nl = slice.indexOf(0x0a, start);
+        if (nl < 0) {
+          pieces.push(slice.subarray(start));
+          break;
+        }
+        pieces.push(slice.subarray(start, nl));
+        const candidate = Buffer.concat(pieces).toString("utf8").replace(/^\uFEFF/, "").trim();
+        if (candidate) return { line: candidate, missing: false, error: false, truncated: false };
+        pieces.length = 0;
+        start = nl + 1;
+      }
+    }
+    if (!reachedEof && total >= maxBytes) {
+      const probe = Buffer.allocUnsafe(1);
+      const { bytesRead } = await handle.read(probe, 0, 1, total);
+      if (bytesRead > 0) {
+        return { line: null, missing: false, error: true, truncated: true };
+      }
+    }
+    if (!pieces.length) return { line: "", missing: false, error: false, truncated: false };
+    return {
+      line: Buffer.concat(pieces).toString("utf8").replace(/^\uFEFF/, "").trim(),
+      missing: false,
+      error: false,
+      truncated: false,
+    };
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return { line: null, missing: true, error: false, truncated: false };
+    }
+    return { line: null, missing: false, error: true, truncated: false };
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+const MAX_ANCESTOR_DEPTH = 8;
+const MAX_ROLLOUT_SCAN_DIRS = 64;
+const MAX_SAME_DIR_SCAN_FILES = 32;
+const ROLLOUT_SCAN_BUDGET_MS = 500;
+
+function matchesRolloutThread(fileName, threadId) {
+  return fileName.endsWith(".jsonl")
+    && (fileName === `${threadId}.jsonl` || fileName.endsWith(`-${threadId}.jsonl`));
+}
+
+async function readDirCached(dir, cache) {
+  if (cache?.dirEntries?.has(dir)) return cache.dirEntries.get(dir);
+  let result;
+  try {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    result = { entries, error: false };
+  } catch (error) {
+    result = { entries: null, error: error?.code !== "ENOENT" };
+  }
+  cache?.dirEntries?.set(dir, result);
+  return result;
+}
+
+async function scanDirForThreadRollout(dir, threadId, cache) {
+  const { entries, error } = await readDirCached(dir, cache);
+  if (!entries) return { hit: null, subdirs: [], error };
+  const subdirs = [];
+  for (const entry of entries) {
+    if (entry.isFile() && matchesRolloutThread(entry.name, threadId)) {
+      return { hit: path.join(dir, entry.name), subdirs: [], error: false };
+    }
+    if (entry.isDirectory()) {
+      subdirs.push(entry.name);
+    }
+  }
+  subdirs.sort((a, b) => b.localeCompare(a));
+  return { hit: null, subdirs: subdirs.map((name) => path.join(dir, name)), error: false };
+}
+
+async function scanSameDirByMetaId(dir, threadId, excludeFile, cache) {
+  const { entries, error } = await readDirCached(dir, cache);
+  if (!entries) return { file: null, timedOut: false, truncated: error };
+  const names = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+    const candidate = path.join(dir, entry.name);
+    if (candidate === excludeFile) continue;
+    names.push(entry.name);
+  }
+  // Sort by filename descending (Codex rollout names carry ISO timestamps)
+  // BEFORE opening files so huge session directories never stat thousands of files.
+  names.sort((a, b) => b.localeCompare(a));
+  const limited = names.slice(0, MAX_SAME_DIR_SCAN_FILES);
+  let sawUnreadable = false;
+  for (const name of limited) {
+    if (cache?.deadlineAt && Date.now() > cache.deadlineAt) {
+      return { file: null, timedOut: true, truncated: true };
+    }
+    const candidate = path.join(dir, name);
+    const first = await readFirstNonEmptyLine(candidate);
+    if (first.error || first.truncated) {
+      sawUnreadable = true;
+      continue;
+    }
+    if (!first.line) continue;
+    try {
+      const entry = JSON.parse(first.line);
+      if (entry?.type === "session_meta" && entry?.payload?.id === threadId) {
+        return { file: candidate, timedOut: false, truncated: false };
+      }
+    } catch {
+      sawUnreadable = true;
+    }
+  }
+  return {
+    file: null,
+    timedOut: false,
+    truncated: Boolean(sawUnreadable || names.length > MAX_SAME_DIR_SCAN_FILES),
+  };
+}
+
+async function findCodexRolloutForThread(childFilePath, threadId, cache) {
+  if (!threadId || typeof threadId !== "string") return { file: null, timedOut: false, truncated: false };
+  const roots = [];
+  const seenRoots = new Set();
+  const addRoot = (dir) => {
+    if (!dir || seenRoots.has(dir)) return;
+    seenRoots.add(dir);
+    roots.push(dir);
+  };
+  let startDir = null;
+  if (typeof childFilePath === "string" && childFilePath.trim()) {
+    startDir = path.dirname(childFilePath);
+    addRoot(startDir);
+    let cur = startDir;
+    for (let depth = 0; depth < 3; depth += 1) {
+      const parent = path.dirname(cur);
+      if (!parent || parent === cur) break;
+      if (path.basename(parent) === "sessions") {
+        addRoot(parent);
+        break;
+      }
+      cur = parent;
+    }
+  }
+  const codexHome = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), ".codex");
+  addRoot(path.join(codexHome, "sessions"));
+
+  const visitedDirs = new Set();
+  const queue = [...roots];
+  let scanned = 0;
+  let sawReadError = false;
+  while (queue.length && scanned < MAX_ROLLOUT_SCAN_DIRS) {
+    if (cache?.deadlineAt && Date.now() > cache.deadlineAt) {
+      return { file: null, timedOut: true, truncated: true };
+    }
+    const dir = queue.shift();
+    if (!dir || visitedDirs.has(dir)) continue;
+    visitedDirs.add(dir);
+    scanned += 1;
+    const { hit, subdirs, error } = await scanDirForThreadRollout(dir, threadId, cache);
+    if (error) sawReadError = true;
+    if (hit) return { file: hit, timedOut: false, truncated: false };
+    for (const sub of subdirs) {
+      if (!visitedDirs.has(sub) && queue.length + scanned < MAX_ROLLOUT_SCAN_DIRS * 2) {
+        queue.push(sub);
+      }
+    }
+  }
+  const hitDirCap = queue.length > 0 && scanned >= MAX_ROLLOUT_SCAN_DIRS;
+  if (startDir) {
+    const metaHit = await scanSameDirByMetaId(startDir, threadId, childFilePath, cache);
+    if (metaHit.file) return metaHit;
+    return {
+      file: null,
+      timedOut: metaHit.timedOut,
+      truncated: Boolean(metaHit.truncated || hitDirCap || sawReadError),
+    };
+  }
+  return { file: null, timedOut: false, truncated: Boolean(hitDirCap || sawReadError) };
+}
+
+export async function inspectCodexTranscript(filePath) {
+  if (!filePath || typeof filePath !== "string") return { isSubagent: false, parentSessionId: null, readError: false };
+  try {
+    const first = await readFirstNonEmptyLine(filePath);
+    if (first.missing) return { isSubagent: false, parentSessionId: null, readError: false };
+    if (first.error || first.truncated) return { isSubagent: false, parentSessionId: null, readError: true };
+    if (!first.line) return { isSubagent: false, parentSessionId: null, readError: false };
+    const entry = JSON.parse(first.line);
+    if (entry?.type !== "session_meta") return { isSubagent: false, parentSessionId: null, readError: false };
+    return {
+      isSubagent: isSubagentSessionMeta(entry.payload),
+      parentSessionId: parentSessionFromMeta(entry.payload),
+      readError: false,
+    };
+  } catch {
+    return { isSubagent: false, parentSessionId: null, readError: true };
+  }
+}
+
+export async function inspectSubagentTranscript(filePath, input, directParentId = null) {
+  if (isEphemeralHookInput(input)) {
+    return { isSubagent: true, parentSessionId: null, parentSessions: null, unresolved: false, unresolvedParents: false };
+  }
+  const info = await inspectCodexTranscript(filePath);
+  const directParent = typeof directParentId === "string" && directParentId.trim() ? directParentId.trim() : null;
+  const firstParent = info.parentSessionId ?? directParent;
+  const isSubagent = info.isSubagent || Boolean(directParent);
+  if (!isSubagent) {
+    return {
+      isSubagent: false,
+      parentSessionId: null,
+      parentSessions: null,
+      unresolved: Boolean(info.readError),
+      unresolvedParents: false,
+    };
+  }
+  if (!firstParent) {
+    return { isSubagent: true, parentSessionId: null, parentSessions: null, unresolved: false, unresolvedParents: false };
+  }
+  const chain = [];
+  const seen = new Set(typeof input?.session_id === "string" && input.session_id ? [input.session_id] : []);
+  const cache = { dirEntries: new Map(), deadlineAt: Date.now() + ROLLOUT_SCAN_BUDGET_MS };
+  let cur = firstParent;
+  let curFile = filePath;
+  let unresolvedParents = false;
+  while (cur && chain.length < MAX_ANCESTOR_DEPTH && !seen.has(cur)) {
+    seen.add(cur);
+    chain.push(cur);
+    const found = await findCodexRolloutForThread(curFile, cur, cache);
+    if (found.timedOut || found.truncated) {
+      unresolvedParents = true;
+      break;
+    }
+    if (!found.file) break;
+    const parentInfo = await inspectCodexTranscript(found.file);
+    if (parentInfo.readError) {
+      unresolvedParents = true;
+      break;
+    }
+    curFile = found.file;
+    cur = parentInfo.parentSessionId;
+  }
+  if (cur && !seen.has(cur)) unresolvedParents = true;
+  return {
+    isSubagent: true,
+    parentSessionId: firstParent,
+    parentSessions: chain.length ? chain : null,
+    unresolved: false,
+    unresolvedParents,
+  };
+}
+
+export async function isSubagentTranscript(filePath, input) {
+  return (await inspectSubagentTranscript(filePath, input)).isSubagent;
+}
+
+export async function subagentParentSession(filePath, input) {
+  return (await inspectSubagentTranscript(filePath, input)).parentSessionId;
+}
+
 export function sliceTurn(entries, turnId) {
-  if (!turnId) return [];
+  if (!turnId || isSubagentRollout(entries)) return [];
   let activeTurnId = null;
   const out = [];
   for (const e of entries ?? []) {
@@ -189,6 +512,9 @@ export function scanTranscript(entries, { baseIndex = 0, initialTurnId = null } 
   const turnStart = new Map();
   const turnEnd = new Map();
   const messageIndex = new Map();
+  if (isSubagentRollout(list)) {
+    return { events, compactions, turnOrder, turnStart, turnEnd, messageIndex, lastEntryIndex: -1 };
+  }
   let previousTs = firstMillis(list);
   let segmentTurns = new Map(); // turnId -> { entries, startIndex, endIndex }
   let activeTurnId = initialTurnId;

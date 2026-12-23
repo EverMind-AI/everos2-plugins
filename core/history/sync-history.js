@@ -10,6 +10,7 @@ import {
 import { AGENT_NAME, COMMAND_PREFIX, STATE_COMMAND_LOCK_TIMEOUT_MS } from "../../ports/constants.js";
 import { createBatchCommitter } from "../memory/progress.js";
 import { addMessages, ensureSessionDetail, openPersonalReplay } from "../memory/session.js";
+import { sessionBinding } from "../memory/session-policy.js";
 import { connectionKey, mutateState, readStateDetail, sessionIdFor } from "#everos/session-store";
 import * as localTranscript from "../../ports/transcript.js";
 
@@ -47,17 +48,21 @@ export function ensureMessageId(message) {
 
 // A transcript can outlive a connection. Never replay an old segment or
 // an unassignable compaction to the newly selected identity.
+function sameIdentityConn(previous, current) {
+  return Boolean(previous) && (previous === current || sessionBinding({ connKey: previous }, current) === "rotate");
+}
+
 export function forCurrentConnection(rows, state, key) {
   const auth = state.turnAuth ?? {};
-  if (state.connKey && state.connKey !== key) return [];
+  if (state.connKey && !sameIdentityConn(state.connKey, key)) return [];
   const mixed = Object.keys(state.savedConnections ?? {}).length ||
-    Object.values(auth).some(turn => turn.connKey && turn.connKey !== key);
+    Object.values(auth).some(turn => turn.connKey && !sameIdentityConn(turn.connKey, key));
   if (!mixed && !state.protectHistory) return rows;
   let start = rows.length;
   while (start > 0) {
     const row = rows[start - 1];
     const turn = row.turnId && auth[row.turnId];
-    if (row.compactionId || !turn || turn.denied || turn.connKey !== key) break;
+    if (row.compactionId || !turn || turn.denied || !sameIdentityConn(turn.connKey, key)) break;
     start--;
   }
   return rows.slice(start);
@@ -65,13 +70,19 @@ export function forCurrentConnection(rows, state, key) {
 
 /** Replay a single transcript snapshot after its destination and upload switch are authorized. */
 export async function syncHistory(client, hostSessionId, input, {
-  config, debug, snapshot, onSynced, messageIds, onPrepared,
+  config, debug, snapshot, onSynced, onRemoteCommit, onRemoteUncertain, messageIds, onPrepared,
   sourceHost = AGENT_NAME, transcript = localTranscript, commandPrefix = COMMAND_PREFIX, sessionControls,
-  retainedPersonalId,
+  retainedPersonalId, allowDeferredUpload = false,
 }, signal, syncGen, engineLastSeq) {
   const { scanCompactions, scanToTaggedMessages, transcriptFloor } = transcript;
   const SYNC_COMMAND = commandPrefix + "sync";
   const connKey = connectionKey(config);
+  const syncStateActive = (cur) => (
+    (cur.upload || allowDeferredUpload)
+    && (cur.privacyGen ?? 0) === syncGen
+    && (!cur.connKey || cur.connKey === connKey)
+    && !cur.targetPaused
+  );
   const state = readStateDetail(config.dataDir, hostSessionId).state;
   const expectedSessionId = state.engineSessionId ?? sessionIdFor(hostSessionId);
   const event = sessionEvent(input);
@@ -94,33 +105,47 @@ export async function syncHistory(client, hostSessionId, input, {
     return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent.";
   }
 
-  const saveEmptyFloor = async () => {
-    if (messageIds || !transcriptFloor) return;
-    const floor = await transcriptFloor(transcriptPath);
-    if (!floor) return;
-    mutateState(
+  const finishEmptySync = async () => {
+    const floor = !messageIds && transcriptFloor ? await transcriptFloor(transcriptPath) : null;
+    if (!floor && !allowDeferredUpload) {
+      onSynced?.(0);
+      return "EverOS: upload is on for this session; no local messages to sync yet.";
+    }
+    let abortedBySwitch = false;
+    const saved = mutateState(
       config.dataDir,
       hostSessionId,
       (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || (cur.connKey && cur.connKey !== connKey)) {
+        if (!syncStateActive(cur)) {
+          abortedBySwitch = true;
           return null;
         }
-        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
+        return {
+          ...cur,
+          ...(allowDeferredUpload ? { upload: true } : {}),
+          ...(floor ? { privacyFloor: { ...floor, privacyGen: syncGen } } : {}),
+        };
       },
       { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS },
     );
+    if (abortedBySwitch) {
+      return "EverOS: sync cancelled because upload state changed.";
+    }
+    if (!saved.ok) {
+      return `EverOS: could not save local session state during sync. Please retry ${SYNC_COMMAND}.`;
+    }
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
   };
 
   if (!allTagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
+    return finishEmptySync();
   }
 
   let confirmedPersonal = false;
   if (engineLastSeq === null) {
     const preOpen = readStateDetail(config.dataDir, hostSessionId);
-    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
+    if (!preOpen.ok || !syncStateActive(preOpen.state)) {
       return "EverOS: sync stopped before opening session because upload state changed.";
     }
     if (retainedPersonalId) {
@@ -133,6 +158,7 @@ export async function syncHistory(client, hostSessionId, input, {
       const info = await ensureSessionDetail(client, {
         replayingHistory: true, sourceHost,
         hostSessionId, dataDir: config.dataDir, cwd: event.cwd ?? process.cwd(), memory: config.memory, signal, debug,
+        allowDeferredUpload, expectedPrivacyGen: syncGen,
       });
       engineLastSeq = info.lastSeq;
     }
@@ -143,7 +169,7 @@ export async function syncHistory(client, hostSessionId, input, {
     // under live IDs that cannot be matched to the offline transcript.
     const first = await originalSessionPage(config, expectedSessionId, 1, signal, () => {
       const current = readStateDetail(config.dataDir, hostSessionId);
-      if (!current.ok || !current.state.upload || (current.state.privacyGen ?? 0) !== syncGen ||
+      if (!current.ok || !syncStateActive(current.state) ||
           current.state.connKey !== connKey) throw new Error("Session changed during import.");
     });
     if (first?.sessionId !== expectedSessionId || first.turns?.[0]?.message_id !== allTagged[0].message.message_id) {
@@ -166,9 +192,7 @@ export async function syncHistory(client, hostSessionId, input, {
   if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
   await onPrepared?.(tagged.map(t => t.message));
   if (!tagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
+    return finishEmptySync();
   }
 
   // Write-ahead sync intent BEFORE sending batch 1: if batch 1 commits
@@ -185,7 +209,10 @@ export async function syncHistory(client, hostSessionId, input, {
     ? new Set(tagged.map(t => t.compactionId).filter(Boolean))
     : allowedCompactions;
   const syncIntent = prevIntentMatches
-    ? state.syncIntent
+    ? {
+      ...state.syncIntent,
+      ...(Number.isInteger(syncGen) && syncGen >= 0 ? { ownerPrivacyGen: syncGen } : {}),
+    }
     : {
       engineLastSeqAtStart: engineLastSeq ?? 0,
       ...(scan.fileId ? { fileId: scan.fileId } : {}),
@@ -194,13 +221,14 @@ export async function syncHistory(client, hostSessionId, input, {
       ...(hasTrustedFrontier(state, scan, transcriptPath)
         ? { frontierBefore: frontierIndex(scan, state, transcriptPath) }
         : {}),
+      ...(Number.isInteger(syncGen) && syncGen >= 0 ? { createdBySyncGen: syncGen, ownerPrivacyGen: syncGen } : {}),
     };
   let walAborted = false;
   const walSave = mutateState(
     config.dataDir,
     hostSessionId,
     (cur) => {
-      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || (cur.connKey && cur.connKey !== connKey)) {
+      if (!syncStateActive(cur)) {
         walAborted = true;
         return null;
       }
@@ -227,6 +255,7 @@ export async function syncHistory(client, hostSessionId, input, {
   const onBatchCommitted = createBatchCommitter({
     dataDir: config.dataDir, sessionId: hostSessionId, privacyGen: syncGen, connKey,
     scan, transcriptPath, tagged, sync: true, freshEngine: engineLastSeq === 0, onPersistenceFailure,
+    allowDeferredUpload,
   });
 
   const messages = tagged.map((t) => t.message);
@@ -237,9 +266,12 @@ export async function syncHistory(client, hostSessionId, input, {
     signal,
     debug,
     replayingHistory: true,
+    allowDeferredUpload,
     expectedSessionId,
     expectedPrivacyGen: syncGen,
     expectedConnKey: connKey,
+    onRemoteCommit,
+    onRemoteUncertain,
     onBatchCommitted,
     onPersistenceFailure,
   });
@@ -259,11 +291,11 @@ export async function syncHistory(client, hostSessionId, input, {
       config.dataDir,
       hostSessionId,
       (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || (cur.connKey && cur.connKey !== connKey)) {
+        if (!syncStateActive(cur)) {
           abortedBySwitch = true;
           return null;
         }
-        const next = { ...cur };
+        const next = { ...cur, ...(allowDeferredUpload ? { upload: true } : {}) };
         if (!selected) {
           if (!next.protectHistory) delete next.hadOffGap;
           delete next.pendingCompactions;
@@ -308,7 +340,7 @@ export async function syncHistory(client, hostSessionId, input, {
     }
   } else {
     const latest = readStateDetail(config.dataDir, hostSessionId);
-    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
+    if (latest.ok && !syncStateActive(latest.state)) {
       return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
     }
   }
@@ -317,6 +349,9 @@ export async function syncHistory(client, hostSessionId, input, {
   const after = readStateDetail(config.dataDir, hostSessionId).state;
   const project = after.boundProject ?? after.project;
   const where = project ? `project ${project.name}` : "your personal memory";
+  const uploadNote = after.upload
+    ? "Upload is on for subsequent messages."
+    : "Upload remains off for subsequent messages.";
   const retry = committed < messages.length ? ` Run ${SYNC_COMMAND} again to retry the remaining messages.` : "";
-  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
+  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. ${uploadNote}${retry}`;
 }

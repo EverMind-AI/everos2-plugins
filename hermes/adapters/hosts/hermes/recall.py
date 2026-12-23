@@ -88,6 +88,8 @@ def _project_notices(
 def prefetch(provider: NativeProvider, query: str, *, session_id: str = "") -> str:
     with provider._lock:
         provider._last_recall = None
+        if not provider._primary:
+            return ""
         if session_id:
             provider._session_id = session_id
         sid = session_id or provider._session_id

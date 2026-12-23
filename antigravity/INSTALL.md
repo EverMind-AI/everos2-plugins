@@ -6,7 +6,8 @@ Inspect `agy plugin list --json` for the current profile. Check the
 source, loaded revision, enabled state and counts of hooks and MCP
 servers. Compare files against the official `antigravity/` directory if
 the displayed version has not changed. Preserve identities, settings,
-pins and disabled plugins. Check that the host can launch Node.js 20+.
+pins and disabled plugins. Check that the host can launch Node.js 22+
+(or Node.js 20 with `sqlite3` CLI or `python3` available on `PATH`).
 
 ## 2. Install or update
 

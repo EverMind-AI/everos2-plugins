@@ -106,6 +106,23 @@ explicit lookups. Its prompt hook cannot inject search results.
   Some hosts namespace the ID. A session end or compaction can queue extraction.
   A later turn can reopen the session. Pending raw messages require an explicit
   search with `types=["message"]`. Automatic recall omits them.
+- **Subagent and ephemeral sessions are skipped.** Automatic notices, recall,
+  capture, sealing, and live activity apply only to persisted primary user
+  sessions. Subagent runs, non-persisted Pi `--no-session` runs, and ephemeral
+  or internal Codex background threads (including Codex App threads with no
+  rollout transcript or structured internal sources) are ignored so intermediate
+  or internal traffic never opens empty engine sessions or uploads turns;
+  summaries returned to the parent session are still captured there. In
+  subagent sessions, EverOS restricts tools to a read-only whitelist
+  (`memory_search`, `read`, `board`, `current`) and denies write, delete,
+  governance, collaboration-write, navigation, history-import, status, and
+  account/project setup tools; mutating `/everos` controls (such as `sync`,
+  `on`, `personal`, `profile`) are likewise restricted to primary sessions,
+  while `/everos:status` stays strictly local and read-only.
+  When a host exposes the parent session ID, subagent read tools also inherit
+  the parent session's `/everos:off` and `/everos:personal` privacy controls.
+  For MCP-bridge hosts, subagent tool restrictions are enforced by the host's
+  `PreToolUse` hook rather than by the standalone MCP bridge process.
 - **What project activity shares.** Members can see the assistant, branch,
   changed paths (including untracked files) and relevant task information.
   The activity report excludes prompt text. Recording the conversation is a

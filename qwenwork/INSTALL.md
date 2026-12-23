@@ -2,7 +2,8 @@
 
 ## 1. Check
 
-Use Node.js 20 or later. Work in the trusted EverOS plugin bundle directory
+Use Node.js 22 or later (or Node.js 20 with `sqlite3` CLI or `python3` available
+on `PATH` for local session database inspection). Work in the trusted EverOS plugin bundle directory
 containing `scripts/install.mjs` and `qwenwork/`. In an EverOS source checkout
 this is `clients/plugins/`. Run these commands for the current QwenWork user.
 

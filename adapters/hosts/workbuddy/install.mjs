@@ -143,7 +143,7 @@ function configureDesktop(action, source, dir) {
 
   for (const [event, file] of Object.entries(events)) {
     const command = quote(process.execPath) + " " + quote(path.join(root, "hooks/scripts", file)) + marker;
-    const group = { ...(event === "PreToolUse" ? { matcher: "mcp__everos__.*" } : {}), hooks: [{ type: "command", command, timeout: 30 }] };
+    const group = { ...(event === "PreToolUse" ? { matcher: "^(?:mcp__everos__.*|DeferExecuteTool)$" } : {}), hooks: [{ type: "command", command, timeout: 30 }] };
     const groups = hooks[event] ?? [];
     installed &&= groups.some(g => isDeepStrictEqual(g, group));
     if (check) continue;

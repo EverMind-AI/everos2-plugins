@@ -30,8 +30,9 @@ function hookIndex(root) {
       if (!line.trim()) continue;
       const row = JSON.parse(line);
       if (!["user", "assistant"].includes(row.type)) continue;
+      if (row.isSidechain === true) continue;
       if (!validPathId(row.sessionId) || (alias.id && row.sessionId !== alias.id) ||
-          row.isSidechain || !validPathId(row.uuid)) throw new Error("Invalid QwenWork hook identity.");
+          !validPathId(row.uuid)) throw new Error("Invalid QwenWork hook identity.");
       alias.id = row.sessionId;
       const key = row.type === "user" ? row.promptId : row.message?.id;
       if (!Number.isFinite(Date.parse(row.timestamp))) throw new Error("Invalid QwenWork hook timestamp.");

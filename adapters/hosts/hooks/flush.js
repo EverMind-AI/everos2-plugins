@@ -1,5 +1,8 @@
 #!/usr/bin/env node
+import { loadConfig } from "#everos/configuration";
+import { sessionEvent } from "#everos/host-input";
 import { runHook } from "./hook-io.js";
+import * as transcript from "../../../ports/transcript.js";
 import { finishRecording } from "../../../core/memory/recording.js";
 import { pruneState } from "#everos/session-store";
 
@@ -11,12 +14,28 @@ import { pruneState } from "#everos/session-store";
 // has gone quiet on its own. With upload off nothing is sent: switching it off
 // ended the session already (commands.js).
 runHook("SessionEnd", async (input, ctx) => {
-  const { config, debug } = ctx;
+  const { debug } = ctx;
   const event = input.hook_event_name ?? "SessionEnd";
-  if (!input.session_id) {
+  const ev = sessionEvent(input);
+  if (!ev.primary) {
+    debug(`${event}: skipping subagent session`);
+    return undefined;
+  }
+  if (typeof transcript.inspectSubagentTranscript === "function") {
+    const info = await transcript.inspectSubagentTranscript(input.transcript_path, input, ev.parentSessionId);
+    if (info?.isSubagent || info?.unresolved) {
+      debug(`${event}: skipping subagent or unresolved session`);
+      return undefined;
+    }
+  } else if (await transcript.isSubagentTranscript?.(input.transcript_path, input)) {
+    debug(`${event}: skipping subagent session`);
+    return undefined;
+  }
+  if (!input.session_id || input.session_id === "unknown") {
     debug(`${event}: no session_id`);
     return undefined;
   }
+  const config = loadConfig();
   await finishRecording({ config, hostSessionId: input.session_id, ending: event === "SessionEnd", debug });
   // The session is over, so this is the one moment nobody is waiting on us.
   if (event === "SessionEnd") {

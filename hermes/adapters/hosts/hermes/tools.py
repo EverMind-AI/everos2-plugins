@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from ....application.controls import subagent_read_client
 from ....application.workspace import Workspace
 from ....assembly import local, service
 from ....core.connection.identity import matches_client
+from ....core.connection.session_binding import connection_key
 from ....core.project.workspace import WorkspaceError
 from ....core.tools.access import (
     decide_tool_access,
+    effective_state,
     project_activity_allowed,
     same_tool_context,
 )
@@ -39,12 +42,30 @@ if TYPE_CHECKING:
     from .provider import NativeProvider
 
 
+def _state_fingerprint(snap: dict[str, Any] | None) -> tuple[Any, ...]:
+    if snap is None:
+        return (False,)
+    return (
+        True,
+        snap.get("privacy_gen"),
+        snap.get("upload"),
+        snap.get("destination"),
+        bool(snap.get("target_paused")),
+        "project_id" in snap,
+        snap.get("project_id"),
+        "initial_project" in snap,
+        snap.get("initial_project"),
+    )
+
+
 def handle_tool_call(
     provider: NativeProvider, tool_name: str, args: dict[str, Any], **kwargs: Any
 ) -> str:
     args = args if isinstance(args, dict) else {}
     with provider._lock:
         host_session = provider._session_id
+        is_primary = provider._primary
+        parent_session_id = provider._parent_session_id
     sid = host_session or "hermes-session"
     if tool_name == "everos_status" and (
         args.keys() - {"purpose", "project_id"}
@@ -58,10 +79,33 @@ def handle_tool_call(
         )
     ):
         return json.dumps({"ok": False, "message": "Invalid status request."})
+    inspect_cfg = local.profiles.inspect_client_config()
+    initial_conn = connection_key(inspect_cfg)
+    initial_binding = inspect_cfg.binding
     try:
-        state = provider._controls(sid).read()
+        if is_primary:
+            state = provider._controls(sid).read()
+            parent_state = None
+        else:
+            # TODO: inherit parent session privacy automatically once Hermes host always
+            # passes parent_session_id to subagent initialize().
+            # Use pure read-only _inspect_controls() so subagent checks never lock,
+            # restore_session, reconcile-save, or mutate child/parent state files.
+            own_snap = provider._inspect_controls(sid, inspect_cfg)
+            state = (
+                own_snap
+                if own_snap is not None
+                else local.sessions(inspect_cfg, sid).default()
+            )
+            parent_state = (
+                provider._inspect_controls(parent_session_id, inspect_cfg)
+                if parent_session_id and parent_session_id != sid
+                else None
+            )
     except (ControlBlockedError, OSError) as error:
         return json.dumps({"ok": False, "message": str(error)})
+    initial_own_fp = _state_fingerprint(state if is_primary else own_snap)
+    initial_parent_fp = _state_fingerprint(parent_state)
     own_sid = state.get("engine_id") or provider._engine_sid(sid)
     with provider._lock:
         call = decide_tool_access(
@@ -70,25 +114,32 @@ def handle_tool_call(
             state,
             own_session=own_sid,
             has_session=bool(host_session),
-            opened=sid in provider._opened_sessions or sid in provider._wrote_sessions,
-            known=sid in provider._project_by_session,
-            project=provider._project_by_session.get(sid),
-            primary=provider._primary,
+            opened=(
+                is_primary
+                and (
+                    sid in provider._opened_sessions or sid in provider._wrote_sessions
+                )
+            ),
+            known=is_primary and sid in provider._project_by_session,
+            project=provider._project_by_session.get(sid) if is_primary else None,
+            primary=is_primary,
+            parent_state=parent_state,
         )
     if call.reason == "local_status":
+        shown = effective_state(state, parent_state, primary=is_primary)
         return json.dumps(
             {
                 "ok": True,
-                "upload": state["upload"],
+                "upload": shown["upload"],
                 "connection": "target_paused"
-                if state.get("target_paused")
+                if shown.get("target_paused")
                 else "local",
-                **({"target_paused": True} if state.get("target_paused") else {}),
+                **({"target_paused": True} if shown.get("target_paused") else {}),
                 "capture": "paused",
                 "recall": "paused",
-                "destination": state["destination"],
+                "destination": shown["destination"],
                 "message": _SWITCH_HINT
-                if state.get("target_paused")
+                if shown.get("target_paused")
                 else "Memory is off for this conversation. No remote status was checked.",
             }
         )
@@ -149,6 +200,76 @@ def handle_tool_call(
                         "applications": checked_applications,
                     }
                 )
+
+    def _recheck_subagent_privacy(target_cfg: Any) -> str | None:
+        if (
+            connection_key(target_cfg) != initial_conn
+            or target_cfg.binding != initial_binding
+            or target_cfg.profile_error
+            or target_cfg.needs_approval
+        ):
+            return "Connection changed. Retry this request."
+        try:
+            latest_own_snap = provider._inspect_controls(sid, target_cfg)
+            latest_own = (
+                latest_own_snap
+                if latest_own_snap is not None
+                else local.sessions(target_cfg, sid).default()
+            )
+            latest_parent = (
+                provider._inspect_controls(parent_session_id, target_cfg)
+                if parent_session_id and parent_session_id != sid
+                else None
+            )
+        except (ControlBlockedError, OSError) as error:
+            return str(error)
+        check = decide_tool_access(
+            _NATIVE_TO_MCP.get(tool_name, tool_name),
+            call.arguments,
+            latest_own,
+            own_session=own_sid,
+            has_session=bool(host_session),
+            opened=False,
+            known=False,
+            project=None,
+            primary=False,
+            parent_state=latest_parent,
+        )
+        if not check.allowed:
+            return check.denial
+        if (
+            _state_fingerprint(latest_own_snap) != initial_own_fp
+            or _state_fingerprint(latest_parent) != initial_parent_fp
+        ):
+            return "Parent session privacy settings changed. Retry this request."
+        return None
+
+    if not is_primary:
+        cfg = local.profiles.inspect_client_config()
+        pre_denial = _recheck_subagent_privacy(cfg)
+        if pre_denial:
+            return json.dumps({"ok": False, "message": pre_denial})
+        if not cfg.connected:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "message": f"EverOS is not connected yet. Call everos_join with your invite code ({service.invite_example}) first.",
+                },
+                ensure_ascii=False,
+            )
+        with provider._lock:
+            gen = provider._cfg_gen
+        try:
+            raw_client = subagent_read_client(service, cfg, state)
+        except (ControlBlockedError, OSError) as error:
+            return json.dumps({"ok": False, "message": str(error)})
+        raw_out = call_mcp(
+            provider, tool_name, args, state, sid, cwd, cfg, raw_client, gen, call
+        )
+        post_denial = _recheck_subagent_privacy(local.profiles.inspect_client_config())
+        if post_denial:
+            return json.dumps({"ok": False, "message": post_denial})
+        return raw_out
 
     cfg, client, gen = provider._client_with_gen()
     # Checking an application may have yielded to a user privacy command.

@@ -11,7 +11,7 @@ import {
   stripInjectedEverosContext,
   toEverosTurnMessages,
 } from "./generic-turn.js";
-import { hasMemoryCleanupCall } from "#everos/credentials";
+import { hasMemoryCleanupCall, isSetupMessage } from "#everos/credentials";
 import { AGENT_NAME } from "../../../ports/constants.js";
 
 
@@ -198,9 +198,21 @@ export function compactionMessage(compaction, { empty = false } = {}) {
   };
 }
 
+function extractEntryCallIds(entry) {
+  const ids = [];
+  for (const list of [entry?.content, entry?.tool_calls, entry?.toolCalls]) {
+    if (!Array.isArray(list)) continue;
+    for (const call of list) {
+      const cid = call?.id ?? call?.call_id ?? call?.callID;
+      if (cid !== undefined && cid !== null && cid !== "") ids.push(String(cid));
+    }
+  }
+  return ids;
+}
+
 function collectSegmentRows(
   event,
-  { userId, agentId, turnKey, knownToolCalls, scan, turnFirstIndex, cleanupTurns, anon },
+  { userId, agentId, turnKey, knownToolCalls, skippedToolCalls, scan, turnFirstIndex, cleanupTurns, anon },
 ) {
   const out = [];
   if (event.turnId && !turnFirstIndex.has(event.turnId)) {
@@ -225,7 +237,12 @@ function collectSegmentRows(
     if (prevFirst === undefined || entryIndex < prevFirst) {
       turnFirstIndex.set(logicalTurnId, entryIndex);
     }
-    if (hasMemoryCleanupCall(entry)) cleanupTurns.add(logicalTurnId);
+    if (hasMemoryCleanupCall(entry) || isSetupMessage(entry)) {
+      cleanupTurns.add(logicalTurnId);
+      if (isSetupMessage(entry)) {
+        for (const cid of extractEntryCallIds(entry)) skippedToolCalls.add(cid);
+      }
+    }
 
     const msgs = toEverosTurnMessages([entry], {
       userId,
@@ -241,10 +258,16 @@ function collectSegmentRows(
       lastTs = msg.timestamp;
       if (msg.role === "assistant") {
         for (const tc of msg.tool_calls ?? []) knownToolCalls.add(tc.id);
-      } else if (msg.role === "tool" && knownToolCalls.size > 0 && !knownToolCalls.has(msg.tool_call_id)) {
+      } else if (
+        msg.role === "tool"
+        && (
+          skippedToolCalls.has(String(msg.tool_call_id ?? ""))
+          || (knownToolCalls.size > 0 && !knownToolCalls.has(msg.tool_call_id))
+        )
+      ) {
         continue;
       }
-      if (hasMemoryCleanupCall(msg)) cleanupTurns.add(logicalTurnId);
+      if (hasMemoryCleanupCall(msg) || isSetupMessage(msg)) cleanupTurns.add(logicalTurnId);
       out.push({
         row: { message: msg, entryIndex, turnId: event.turnId, compactionId: null },
         logicalTurnId,
@@ -254,12 +277,13 @@ function collectSegmentRows(
   return out;
 }
 
-/** Lowest physical entryIndex of any turn in `scan` that invoked a memory cleanup/audit/edit tool, or `Infinity`. */
+/** Lowest physical entryIndex of any turn in `scan` that invoked a memory cleanup/audit/edit or setup tool, or `Infinity`. */
 export function firstCleanupStartIndex(scan) {
   if (!scan?.events?.length) return Infinity;
   const turnFirstIndex = new Map();
   const cleanupTurns = new Set();
   const knownByTurn = new Map();
+  const skippedByTurn = new Map();
   const turnKey = scan.turnKey ?? "history";
   const anon = { id: null, seq: 0 };
 
@@ -268,11 +292,13 @@ export function firstCleanupStartIndex(scan) {
     if (event.turnId) anon.id = null;
     const tid = event.turnId ?? "__none__";
     if (!knownByTurn.has(tid)) knownByTurn.set(tid, new Set());
+    if (!skippedByTurn.has(tid)) skippedByTurn.set(tid, new Set());
     collectSegmentRows(event, {
       userId: "user",
       agentId: AGENT_NAME,
       turnKey,
       knownToolCalls: knownByTurn.get(tid),
+      skippedToolCalls: skippedByTurn.get(tid),
       scan,
       turnFirstIndex,
       cleanupTurns,
@@ -287,15 +313,15 @@ export function firstCleanupStartIndex(scan) {
   return firstCleanupStart;
 }
 
-/** Whether any entry in `turnId` invokes a memory cleanup/audit/edit tool. */
+/** Whether any entry in `turnId` invokes a memory cleanup/audit/edit or setup tool. */
 export function isCleanupTurn(scan, turnId) {
   if (!scan || !turnId) return false;
   for (const event of scan.events ?? []) {
     if (event.kind === "compaction" || event.turnId !== turnId) continue;
     for (const entry of event.entries ?? []) {
-      if (hasMemoryCleanupCall(entry)) return true;
+      if (hasMemoryCleanupCall(entry) || isSetupMessage(entry)) return true;
       const msgs = toEverosTurnMessages([entry], { filterCleanup: false });
-      if (msgs.some(hasMemoryCleanupCall)) return true;
+      if (msgs.some((m) => hasMemoryCleanupCall(m) || isSetupMessage(m))) return true;
     }
   }
   return false;
@@ -311,6 +337,7 @@ export function scanToTaggedMessages(
 ) {
   const staged = [];
   const knownByTurn = new Map();
+  const skippedByTurn = new Map();
   const turnFirstIndex = new Map();
   const cleanupTurns = new Set();
   const turnKey = scan?.turnKey ?? "history";
@@ -324,11 +351,13 @@ export function scanToTaggedMessages(
     if (event.turnId) anon.id = null;
     const tid = event.turnId ?? "__none__";
     if (!knownByTurn.has(tid)) knownByTurn.set(tid, new Set());
+    if (!skippedByTurn.has(tid)) skippedByTurn.set(tid, new Set());
     const collected = collectSegmentRows(event, {
       userId,
       agentId,
       turnKey,
       knownToolCalls: knownByTurn.get(tid),
+      skippedToolCalls: skippedByTurn.get(tid),
       scan,
       turnFirstIndex,
       cleanupTurns,
@@ -387,7 +416,9 @@ export function turnToTaggedMessages(
   const turnEnd = scan?.turnEnd?.get(turnId);
   const upper = turnEnd === undefined ? Infinity : turnEnd;
   const knownToolCalls = new Set();
+  const skippedToolCalls = new Set();
   const priorKnownByTurn = new Map();
+  const priorSkippedByTurn = new Map();
   const turnKey = scan?.turnKey ?? "history";
   const checkCleanupBefore = Boolean(allowedCompactions?.size && !emptyCompactionSummary);
   const turnFirstIndex = new Map();
@@ -406,11 +437,13 @@ export function turnToTaggedMessages(
       if (checkCleanupBefore && event.startIndex <= upper) {
         const tid = event.turnId ?? "__none__";
         if (!priorKnownByTurn.has(tid)) priorKnownByTurn.set(tid, new Set());
+        if (!priorSkippedByTurn.has(tid)) priorSkippedByTurn.set(tid, new Set());
         collectSegmentRows(event, {
           userId,
           agentId,
           turnKey,
           knownToolCalls: priorKnownByTurn.get(tid),
+          skippedToolCalls: priorSkippedByTurn.get(tid),
           scan,
           turnFirstIndex,
           cleanupTurns,
@@ -424,6 +457,7 @@ export function turnToTaggedMessages(
       agentId,
       turnKey,
       knownToolCalls,
+      skippedToolCalls,
       scan,
       turnFirstIndex,
       cleanupTurns,

@@ -32,6 +32,7 @@ export function parseTranscript(text, { inspect, filterSetup } = {}) {
       if (inspect) throw new Error("Malformed WorkBuddy transcript.");
       continue;
     }
+    if (row?.isSidechain === true) continue;
     inspect?.(row);
     if (row?.type === "function_call" || row?.type === "function_call_result") {
       if (skip || (sessionId && row.sessionId && sessionId !== row.sessionId)) continue;

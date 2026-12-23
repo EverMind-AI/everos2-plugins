@@ -83,14 +83,18 @@ export function advanceCommittedBatch(current, batch, {
   return next;
 }
 
-function stillAuthorized(cur, privacyGen, connKey) {
-  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
+function stillAuthorized(cur, privacyGen, connKey, allowDeferredUpload = false) {
+  return (cur.upload || allowDeferredUpload)
+    && !cur.targetPaused
+    && (cur.privacyGen ?? 0) === privacyGen
+    && (!cur.connKey || cur.connKey === connKey);
 }
 
 /** Hold the lock only for the state transition, never during HTTP. */
 export function createBatchCommitter({
   dataDir, sessionId, privacyGen, connKey, scan, transcriptPath, tagged,
   sync = false, freshEngine = false, onPersistenceFailure, capturedTurn, initialFileId,
+  allowDeferredUpload = false,
 }) {
   const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
   const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS } : {};
@@ -101,7 +105,7 @@ export function createBatchCommitter({
       ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId
       : end === tagged.length && capturedTurn;
     const saved = mutateState(dataDir, sessionId, (cur) => {
-      if (!stillAuthorized(cur, privacyGen, connKey)) return null;
+      if (!stillAuthorized(cur, privacyGen, connKey, allowDeferredUpload)) return null;
       // Ignore callbacks from a previous file generation after another capture rotated it.
       if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId
           && cur.committedFileId !== initialFileId) return null;

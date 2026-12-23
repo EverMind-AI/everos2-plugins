@@ -103,7 +103,12 @@ async function metadata(host, file, recent = false) {
     if (host === "codex") {
       if (row.type !== "session_meta") return null;
       const p = row.payload;
-      if (p.source?.subagent || p.source === "subagent" || p.thread_source === "subagent") return null;
+      if (
+        p.source?.subagent || p.source === "subagent" || p.thread_source === "subagent"
+        || p.source?.internal || p.source === "internal"
+        || p.source === "guardian_review" || p.source === "memory_consolidation"
+        || p.thread_source === "guardian_review" || p.thread_source === "memory_consolidation"
+      ) return null;
       found = { id: p.id ?? p.session_id, cwd: p.cwd, time: p.timestamp ?? row.timestamp };
       if (!recent) return found;
       continue;

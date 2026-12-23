@@ -46,7 +46,11 @@ export async function forwardMcp(config, line, anchors, timeoutMs, externalSigna
     if (timer !== null) clearTimeout(timer);
     if (onExternalAbort) externalSignal.removeEventListener("abort", onExternalAbort);
   }
-  if (!config.isCurrent()) throw new Error("EverOS connection changed. Discarding the previous response.");
+  if (!config.isCurrent()) {
+    throw Object.assign(new Error("EverOS connection changed. Discarding the previous response."), {
+      code: "EVEROS_CONNECTION_CHANGED",
+    });
+  }
   if (res.status === 202) return null;
   if (text.trim() === "") {
     if (res.ok) return null;

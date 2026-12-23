@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { loadConfig } from "./config.js";
 import { runHook } from "./hook-io.js";
 import { sessionEvent } from "./host-input.js";
 import { captureTurn } from "./capture-turn.js";
@@ -15,7 +16,24 @@ async function readFileOrEmpty(filePath) {
 // permits reading this transcript. The fallback never grants permission.
 export function onStop({ idField, lastId, transcript, prompt }) {
   runHook("Stop", async (input, ctx) => {
-    const written = await captureTurn(sessionEvent(input), ctx, {
+    const ev = sessionEvent(input);
+    if (!ev.primary || !ev.id || ev.id === "unknown") {
+      ctx.debug("Stop: skipping subagent or unidentified session");
+      return undefined;
+    }
+    const checkSubagent = async (file) => {
+      if (typeof transcript.inspectSubagentTranscript === "function") {
+        const info = await transcript.inspectSubagentTranscript(file, input, ev.parentSessionId);
+        return Boolean(info?.isSubagent || info?.unresolved);
+      }
+      return Boolean(await transcript.isSubagentTranscript?.(file, input));
+    };
+    if (await checkSubagent(input.transcript_path)) {
+      ctx.debug("Stop: skipping subagent or unresolved session");
+      return undefined;
+    }
+    const config = loadConfig();
+    const written = await captureTurn(ev, { ...ctx, config }, {
       resolveWorkspace: ctx.resolveWorkspace,
       async resolveTurn(file) {
         if (input[idField]) return input[idField];
@@ -23,11 +41,12 @@ export function onStop({ idField, lastId, transcript, prompt }) {
         ctx.debug("no " + idField + " on stdin; falling back to the last turn (" + turnId + ")");
         return turnId;
       },
+      isSubagent: async () => false,
       readTurn: transcript.readTurn,
       scanCompactions: transcript.scanCompactions,
       turnToTaggedMessages: transcript.turnToTaggedMessages,
       prompt,
     });
-    return ctx.config.verbose && written ? { systemMessage: "EverOS: saved " + written + " messages" } : undefined;
+    return config.verbose && written ? { systemMessage: "EverOS: saved " + written + " messages" } : undefined;
   });
 }

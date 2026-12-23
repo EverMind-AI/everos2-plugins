@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterable
-from typing import Literal
+from typing import Any, Literal
 
 from ..core.memory.controls import private_resume, switch_notice, transition
 from ..core.memory.guard import permits_request
@@ -22,6 +22,15 @@ def guarded_client(
     return GuardedClient(
         service.client(cfg.url, cfg.key), controls, state["privacy_gen"]
     )
+
+
+def subagent_read_client(
+    service: ServiceAdapter, cfg: ClientConfig, state: Record
+) -> Any:
+    """Lockless read-only client for subagent queries without mutating disk state."""
+    if not cfg.connected or not permits_request(state, state["privacy_gen"]):
+        raise ControlBlockedError("Session is not available.")
+    return service.client(cfg.url, cfg.key)
 
 
 def active_state(controls: SessionStore) -> Record | None:

@@ -307,24 +307,34 @@ export async function recall(input, { config, debug, injectContext = true, prepa
   const startedAt = Date.now();
   const event = sessionEvent(input);
   const prompt = event.prompt;
-  const sessionId = event.id ?? "unknown";
+  const rawId = typeof event.id === "string" ? event.id.trim() : "";
+  const hasRealSessionId = Boolean(rawId && rawId !== "unknown" && rawId !== "default" && event.id.length <= 512);
+  const sessionId = hasRealSessionId ? event.id : "unknown";
   const turnId = event.turn;
+  const command = parseCommand(prompt);
+  const isSetupCmd = ["profile", "confirm", "web"].includes(command?.name);
+  if (!event.primary) {
+    if (isSetupCmd || (privateInput(prompt) && !invitationForAssistant(prompt))) {
+      return { stop: "EverOS: use a persisted primary user session to connect or change settings. No credentials were sent." };
+    }
+    debug?.("subagent session; skipping recall");
+    return undefined;
+  }
 
   const initialDetail = readStateDetail(config.dataDir, sessionId);
-  const command = parseCommand(prompt);
   if (HOST_REVIEW) {
     const reply = await consumeProjectReply(input, config, initialDetail);
     if (reply) {
-      recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
+      if (hasRealSessionId) recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
       return { stop: reply };
     }
   }
   if (privateInput(prompt)) {
-    recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
-    if (invitationForAssistant(prompt)) return undefined;
+    if (hasRealSessionId) recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
+    if (!isSetupCmd && invitationForAssistant(prompt)) return undefined;
     // Typed profile additions, confirmations and web logins are local
     // controls. Do not let a command failure fall through to inference.
-    if (["profile", "confirm", "web"].includes(command?.name)) {
+    if (isSetupCmd) {
       try {
         return await runCommand(command, input, { config, debug });
       } catch {
@@ -333,12 +343,21 @@ export async function recall(input, { config, debug, injectContext = true, prepa
     }
     return { stop: await consumePrivateInput(input, config) };
   }
-  if (event.transcript && !["personal", "sync"].includes(command?.name) && initialDetail.ok && initialDetail.state.transcriptPath !== event.transcript) {
+  if (isSetupCmd) {
+    // Non-secret setup commands (e.g. /everos:profile list, /everos:web) stay
+    // local without marking the conversation with a privacy gap (hadOffGap).
+    try {
+      return await runCommand(command, input, { config, debug });
+    } catch {
+      return { stop: "EverOS: check the connection status before trying again." };
+    }
+  }
+  if (hasRealSessionId && event.transcript && !["personal", "sync"].includes(command?.name) && initialDetail.ok && initialDetail.state.transcriptPath !== event.transcript) {
     updateState(config.dataDir, sessionId, { transcriptPath: event.transcript });
   }
   if (command) return runCommand(command, input, { config, debug });
   if (setupRequest(prompt)) {
-    recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
+    if (hasRealSessionId) recordTurnAuth(config.dataDir, sessionId, turnId, { denied: true, protect: true });
     return undefined;
   }
 

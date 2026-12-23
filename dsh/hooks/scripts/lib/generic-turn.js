@@ -1,4 +1,4 @@
-import { isSetupMessage, omitMemoryCleanupTurns, redactInviteCodes } from "./credentials.js";
+import { hasMemoryCleanupCall, isSetupMessage, omitMemoryCleanupTurns, redactInviteCodes } from "./credentials.js";
 import crypto from "node:crypto";
 import { parseCommand } from "./command-input.js";
 import { MESSAGE_ID_MAX_LEN, TOOL_RESULT_MAX_CHARS } from "./constants.js";
@@ -94,26 +94,52 @@ export function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "
   if (anchorTs === undefined) anchorTs = Date.now();
 
   let seq = 0;
+  let lastTs = null;
   const skipped = new Set();
+  let bucket = [];
+  let bucketDirty = false;
+  const flushBucket = () => {
+    if (bucket.length && !bucketDirty) out.push(...bucket);
+    bucket = [];
+    bucketDirty = false;
+  };
+  const pushMsg = (msg) => {
+    lastTs = msg.timestamp;
+    if (filterCleanup) bucket.push(msg);
+    else out.push(msg);
+  };
   for (const m of items) {
     if (!m || typeof m !== "object") continue;
+    const role = String(m.role ?? "").toLowerCase();
+    if (role === "user" && filterCleanup) {
+      const userText = stripInjectedEverosContext(extractText(m.content));
+      if (userText && !parseCommand(userText)) flushBucket();
+    }
+    if (hasMemoryCleanupCall(m)) {
+      bucketDirty = true;
+    }
     if (isSetupMessage(m)) {
+      bucketDirty = true;
       for (const list of [m.content, m.tool_calls, m.toolCalls]) {
-        if (Array.isArray(list)) for (const call of list) if (call?.id) skipped.add(call.id);
+        if (!Array.isArray(list)) continue;
+        for (const call of list) {
+          const cid = call?.id ?? call?.call_id ?? call?.callID;
+          if (cid !== undefined && cid !== null && cid !== "") skipped.add(String(cid));
+        }
       }
       continue;
     }
-    if (skipped.has(m.toolCallId ?? m.tool_call_id)) continue;
-    const role = String(m.role ?? "").toLowerCase();
+    const replyCallId = m.toolCallId ?? m.tool_call_id;
+    if (replyCallId !== undefined && replyCallId !== null && skipped.has(String(replyCallId))) continue;
     const parsedTs = parseTimestampMs(m.ts);
     const rawTs = parsedTs !== undefined ? parsedTs : anchorTs + seq;
-    const timestamp = out.length && rawTs <= out[out.length - 1].timestamp ? out[out.length - 1].timestamp + 1 : rawTs;
+    const timestamp = lastTs !== null && rawTs <= lastTs ? lastTs + 1 : rawTs;
 
     if (role === "user") {
       const text = stripInjectedEverosContext(extractText(m.content));
       if (!text || parseCommand(text)) continue;
       const redacted = redactInviteCodes(text);
-      out.push({
+      pushMsg({
         message_id: stableMessageId("u", m.id ?? `${turnKey}:u:${seq}:${redacted.slice(0, 120)}`),
         role: "user",
         sender_id: userId,
@@ -180,18 +206,22 @@ export function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "
         });
       if (!text && !calls.length) continue;
       const redacted = redactInviteCodes(text);
-      out.push({
+      const assistantMsg = {
         message_id: stableMessageId("a", m.id ?? `${turnKey}:a:${seq}:${redacted.slice(0, 120)}`),
         role: "assistant",
         sender_id: agentId,
         content: redacted,
         timestamp,
         ...(calls.length ? { tool_calls: calls } : {}),
-      });
+      };
+      if (hasMemoryCleanupCall(assistantMsg) || isSetupMessage(assistantMsg)) {
+        bucketDirty = true;
+      }
+      pushMsg(assistantMsg);
       seq++;
       for (const st of syntheticTools) {
-        const stTs = out[out.length - 1].timestamp + 1;
-        out.push({
+        const stTs = lastTs + 1;
+        pushMsg({
           message_id: stableMessageId("t", `${turnKey}:t:${seq}:${st.callId}`),
           role: "tool",
           sender_id: agentId,
@@ -208,7 +238,7 @@ export function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "
       const text = redactInviteCodes(truncateMiddle(extractText(m.content)));
       if (!text) continue;
       const toolCallId = String(m.toolCallId ?? m.tool_call_id ?? `call_${seq}`);
-      out.push({
+      pushMsg({
         message_id: stableMessageId("tr", m.id ?? `${turnKey}:tr:${toolCallId}:${seq}`),
         role: "tool",
         sender_id: agentId,
@@ -219,5 +249,6 @@ export function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "
       seq++;
     }
   }
+  if (filterCleanup) flushBucket();
   return filterCleanup ? omitMemoryCleanupTurns(out) : out;
 }

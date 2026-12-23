@@ -7,7 +7,7 @@ import { AGENT_NAME } from "../../../ports/constants.js";
 // SessionEnd may carry the last persisted turn without a preceding Stop.
 export async function captureLatest(input, config, debug, { ending = false, diskOnly = false } = {}) {
   const sessionId = input.session_id;
-  if (!sessionId) return undefined;
+  if (!sessionId || sessionId === "unknown") return undefined;
   const initial = readStateDetail(config.dataDir, sessionId);
   if (input.transcript_path && initial.ok) {
     updateState(config.dataDir, sessionId, { transcriptPath: input.transcript_path });

@@ -11,7 +11,7 @@ import { parseTimestampMs, toEverosTurnMessages } from "./hooks/scripts/lib/gene
 import { sessionNotice } from "./hooks/scripts/lib/notice.js";
 import { recall } from "./hooks/scripts/lib/recall.js";
 import { finishRecording, recordLive } from "./hooks/scripts/lib/recording.js";
-import { pruneState, readStateDetail } from "./hooks/scripts/lib/state.js";
+import { pruneState, readStateDetail, recordTurnAuth } from "./hooks/scripts/lib/state.js";
 import { checkToolAllowed, isEverosToolName } from "./hooks/scripts/lib/tool-guard-core.js";
 import { executeNativeTool, NATIVE_TOOLS } from "./hooks/scripts/lib/native-tools.js";
 import { clearSessionHistory, recordCompaction, rememberTurn, replaceHostBranch, scanCompactions, scanToTaggedMessages } from "./hooks/scripts/lib/transcript.js";
@@ -56,8 +56,13 @@ export default function everosPiExtension(pi) {
   const sessionIdOf = (ctx) =>
     ctx?.sessionManager?.getSessionId?.() ?? ctx?.sessionId ?? "pi-session";
   const cwdOf = (ctx) => ctx?.cwd ?? process.cwd();
+  const isSubagentContext = (ctx, event) => {
+    if (event?.primary === false || event?.isSubagent === true || ctx?.isSubagent === true) return true;
+    const sm = ctx?.sessionManager;
+    return Boolean(sm && typeof sm.isPersisted === "function" && sm.isPersisted() === false);
+  };
   const debug = (msg) => {
-    if (loadConfig().debug) process.stderr.write(`[everos:pi] ${msg}\n`);
+    if (loadConfig(process.env, { readOnly: true }).debug) process.stderr.write(`[everos:pi] ${msg}\n`);
   };
 
   const loadHostHistory = (ctx) => {
@@ -75,10 +80,13 @@ export default function everosPiExtension(pi) {
       promptSnippet: def.description,
       parameters: def.parameters,
       async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+        // TODO: inherit parent session privacy once Pi exposes a parent session ID
+        // for subagent / non-persisted sessions.
         const res = await executeNativeTool(def.name, params, {
           cwd: cwdOf(ctx),
           hostSessionId: sessionIdOf(ctx),
           signal,
+          primary: !isSubagentContext(ctx),
           switchPrompt: async ({ question, label, choices }) => {
             if (!ctx?.hasUI || !ctx.ui) return "browser";
             if (choices) {
@@ -105,10 +113,16 @@ export default function everosPiExtension(pi) {
     pi.registerCommand("everos", {
       description: "EverOS memory controls: /everos status | profile list | confirm <code> | off | on | personal | sync | web [code]",
       async handler(args, ctx) {
-        const config = loadConfig();
         const sessionId = sessionIdOf(ctx);
         const text = `/everos ${String(args ?? "").trim()}`.trim();
         const cmd = parseCommand(text) ?? { name: "status", arg: "" };
+        const subagent = isSubagentContext(ctx);
+        if (subagent && cmd.name !== "off" && cmd.name !== "status") {
+          const message = "EverOS: only primary persisted sessions can change connection, destination, or sync settings.";
+          ctx?.ui?.notify?.(message, "info");
+          return message;
+        }
+        const config = loadConfig(process.env, { readOnly: subagent || cmd.name === "status" || cmd.name === "off" });
         const before = readStateDetail(config.dataDir, sessionId);
         if (requiresTranscriptFloor(cmd.name, before)) {
           try {
@@ -127,7 +141,7 @@ export default function everosPiExtension(pi) {
         const res = await runCommand(
           cmd,
           { session_id: sessionId, cwd: cwdOf(ctx), prompt: text, transcript_path: sessionId },
-          { config, debug },
+          { config, debug, primary: !subagent },
         );
         const msg = res?.stop ?? res?.systemMessage ?? "Done.";
         ctx?.ui?.notify?.(msg, "info");
@@ -141,16 +155,21 @@ export default function everosPiExtension(pi) {
   pi.on("input", async (event = {}, ctx = {}) => {
     const text = String(event.text ?? "").trim();
     const cmd = parseCommand(text);
-    if (!["profile", "confirm", "web"].includes(cmd?.name) && !privateInput(text)) return;
-    if (invitationForAssistant(text)) return;
+    const isSetupCmd = ["profile", "confirm", "web"].includes(cmd?.name);
+    if (!isSetupCmd && !privateInput(text)) return;
+    if (!isSetupCmd && invitationForAssistant(text)) return;
     const notify = message => ctx.ui?.notify?.(message, "info");
+    if (isSubagentContext(ctx, event)) {
+      notify("EverOS: use a persisted primary Pi session to connect or change settings.");
+      return { action: "handled" };
+    }
     try {
       if (event.source !== "interactive" || event.images?.length) {
         notify("EverOS: use the original invitation or command directly in the interactive assistant.");
       } else {
         const input = { session_id: sessionIdOf(ctx), cwd: cwdOf(ctx), prompt: text };
         const config = loadConfig();
-        if (["profile", "confirm", "web"].includes(cmd?.name)) {
+        if (isSetupCmd) {
           notify((await runCommand(cmd, input, { config, debug })).stop);
         } else {
           notify(await consumePrivateInput(input, config, async ({ question, label, project }) => {
@@ -168,15 +187,29 @@ export default function everosPiExtension(pi) {
 
   pi.on("before_agent_start", async (event = {}, ctx = {}) => {
     try {
-      const config = loadConfig();
+      if (isSubagentContext(ctx, event)) {
+        debug("before_agent_start skipped (non-persisted or subagent session)");
+        return undefined;
+      }
       const sessionId = sessionIdOf(ctx);
       const cwd = cwdOf(ctx);
       const prompt = String(event.prompt ?? "").trim();
+      const cmd = prompt ? parseCommand(prompt) : null;
       // Never approve a command synthesized after input expansion.
-      if (privateInput(prompt) || ["profile", "confirm", "web"].includes(parseCommand(prompt)?.name)) return;
+      if (privateInput(prompt)) {
+        activeTurnBySession.delete(sessionId);
+        if (sessionId && sessionId !== "unknown" && sessionId !== "default") {
+          const roCfg = loadConfig(process.env, { readOnly: true });
+          recordTurnAuth(roCfg.dataDir, sessionId, null, { denied: true, protect: true });
+        }
+        return;
+      }
+      if (["profile", "confirm", "web"].includes(cmd?.name)) return;
+      const isReadOnlyCmd = cmd?.name === "status" || cmd?.name === "off";
+      const config = isReadOnlyCmd ? loadConfig(process.env, { readOnly: true }) : loadConfig();
       const parts = [];
 
-      if (noticedSession !== sessionId) {
+      if (!isReadOnlyCmd && noticedSession !== sessionId) {
         noticedSession = sessionId;
         const notice = await sessionNotice({ session_id: sessionId, cwd }, { config, debug, nativeOnly: true });
         if (notice?.message) parts.push(notice.message);
@@ -213,13 +246,17 @@ export default function everosPiExtension(pi) {
   pi.on("tool_call", async (event = {}, ctx = {}) => {
     const name = String(event.toolName ?? event.name ?? "");
     if (!isEverosToolName(name)) return undefined;
-    const config = loadConfig();
-    const deny = checkToolAllowed(name, event.input ?? event.args ?? {}, sessionIdOf(ctx), config);
+    const config = loadConfig(process.env, { readOnly: true });
+    const deny = checkToolAllowed(name, event.input ?? event.args ?? {}, sessionIdOf(ctx), config, { primary: !isSubagentContext(ctx, event) });
     if (deny) return { block: true, reason: deny };
     return undefined;
   });
 
   pi.on("agent_end", (event = {}, ctx = {}) => {
+    if (isSubagentContext(ctx, event)) {
+      debug("agent_end skipped (non-persisted or subagent session)");
+      return undefined;
+    }
     const sessionId = sessionIdOf(ctx);
     return trackWrite(
       sessionId,
@@ -273,8 +310,16 @@ export default function everosPiExtension(pi) {
 
   const handleSeal = (ending) => async (event = {}, ctx = {}) => {
     try {
-      const config = loadConfig();
       const sessionId = sessionIdOf(ctx);
+      if (isSubagentContext(ctx, event)) {
+        if (ending) {
+          clearSessionHistory(sessionId);
+          pendingWrites.delete(sessionId);
+        }
+        debug(`${ending ? "session_shutdown" : "session_compact"} skipped (non-persisted or subagent session)`);
+        return;
+      }
+      const config = loadConfig();
       const cwd = cwdOf(ctx);
       const pending = pendingWrites.get(sessionId);
       if (pending?.size) {

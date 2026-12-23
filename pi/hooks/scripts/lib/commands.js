@@ -1,6 +1,7 @@
 import { sessionEvent } from "./host-input.js";
 import { serviceFailure } from "./service-errors.js";
 import { localStatusReason, sessionBinding, switchHint } from "./session-policy.js";
+import { effectiveToolState } from "./tool-access.js";
 import { webLogin } from "./browser-login.js";
 import { isConnected, loadConfig } from "./config.js";
 import { confirmShared, onboarding } from "./connect.js";
@@ -74,7 +75,17 @@ async function off(hostSessionId, { config, debug }, pauseOnly = false) {
     (cur, meta) => {
       alreadyOff = meta.loadedOk && !cur.upload;
       // A pause request cannot weaken a previous full off or unreadable state.
-      if (pauseOnly && (!meta.loadedOk || (alreadyOff && !cur.paused))) return null;
+      if (pauseOnly && !meta.loadedOk) return null;
+      if (pauseOnly && alreadyOff && !cur.paused) {
+        // Preserve full-off (do not downgrade to paused) and preserve any
+        // pending `syncIntent` for a later explicit `/sync` retry, while still
+        // advancing `privacyGen` so an in-flight deferred-upload `/sync` loses
+        // its CAS and stays off.
+        const next = { ...cur, privacyGen: (cur.privacyGen ?? 0) + 1 };
+        delete next.allowedTurns;
+        delete next.allowedTurnsPath;
+        return next;
+      }
       wasWrote = !alreadyOff && cur.wrote === true;
       const next = {
         ...cur,
@@ -180,14 +191,21 @@ async function on(hostSessionId, input, { config }, resumeOnly = false) {
   return "EverOS: upload is on again for this session, from your next message, in the same session. What was said while it was off is not sent.";
 }
 
-async function status(hostSessionId, { config, debug, env }, cwd) {
-  const detail = readStateDetail(config.dataDir, hostSessionId);
+async function status(hostSessionId, { config, debug, env, primary = true, parentSession = null }, cwd) {
+  const connKey = connectionKey(config);
+  const detail = effectiveToolState(config.dataDir, hostSessionId, { primary, parentSession, connection: connKey });
   if (!detail.ok) {
     return `EverOS: session state is unreadable; uploading and memory tools are paused for safety. Run ${typed("off")} or ${typed("on")} to reset this session's state.`;
   }
-  const reason = localStatusReason(detail, connectionKey(config));
+  const reason = localStatusReason(detail, connKey);
   if (reason === "target_paused") return switchHint;
-  if (reason) return statusLine(applyConnectionScope(detail.state, connectionKey(config)).state, config);
+  const scopedState = applyConnectionScope(detail.state, connKey).state;
+  if (reason) return statusLine(scopedState, config);
+  if (primary === false) {
+    // Subagent / non-persisted status stays strictly local and read-only:
+    // never resume applications, mutate connection scope, or persist state.
+    return `${statusLine(scopedState, config)} (subagent/ephemeral session: automatic memory is skipped).`;
+  }
   const changes = await resumeApplications({config, env, trigger: "status", signal:deadline(4500)}).catch(() => []);
   if (changes.some(row => row.changed)) config = loadConfig(env);
   const application = applicationNotice(changes, useChinese(config, env));
@@ -315,15 +333,90 @@ async function sync(hostSessionId, command, input, { config, debug }) {
   // selection proving which part of an old transcript may be restored.
   const retained = preDetail.state.engineSessionId;
   if (!command.personal && retained && retained !== sessionIdFor(hostSessionId)) return deleted;
-  let entryPrivacyGen = preDetail.state.privacyGen ?? 0;
+  const preState = preDetail.state;
+  const preWriteRevision = preState.writeRevision ?? 0;
+  const allowDeferredUpload = !preState.upload;
+  let entryPrivacyGen = preState.privacyGen ?? 0;
   const connKey = connectionKey(config);
   const client = createClient(config);
   const signal = deadline(SYNC_DEADLINE_MS);
+  let syncGen = null;
+  const rollbackSync = (expectedGen) => {
+    if (expectedGen === null) return { ok: true, written: false };
+    const runRollback = () => mutateState(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        // Never overwrite a concurrent privacy command or a sync that already committed messages.
+        if ((cur.privacyGen ?? 0) !== expectedGen) {
+          // If a concurrent /pause superseded this 0-commit sync AFTER walSave
+          // created a brand-new syncIntent, clean up ONLY that orphaned
+          // syncIntent (leaving the newer privacy state intact) so future /on
+          // automatic capture is not permanently blocked.
+          if (
+            (cur.writeRevision ?? 0) === preWriteRevision
+            && cur.syncIntent?.createdBySyncGen === expectedGen
+            && cur.syncIntent?.ownerPrivacyGen === expectedGen
+          ) {
+            const next = { ...cur };
+            delete next.syncIntent;
+            return next;
+          }
+          return null;
+        }
+        if ((cur.writeRevision ?? 0) !== preWriteRevision) {
+          return null;
+        }
+        const next = {
+          ...cur,
+          upload: preState.upload,
+          privacyGen: expectedGen + 1,
+        };
+        if (preState.paused !== undefined) next.paused = preState.paused;
+        else delete next.paused;
+        if (preState.privacyFloor !== undefined) {
+          const floorWasLive = preState.privacyFloor?.privacyGen === (preState.privacyGen ?? 0);
+          next.privacyFloor = floorWasLive
+            ? { ...preState.privacyFloor, privacyGen: expectedGen + 1 }
+            : preState.privacyFloor;
+        } else {
+          delete next.privacyFloor;
+        }
+        if (preState.syncIntent !== undefined) next.syncIntent = preState.syncIntent;
+        else delete next.syncIntent;
+        if (command.personal && preState.destination !== "personal") {
+          next.destination = preState.destination;
+          for (const key of ["project", "boundProject", "personalConfirmed", "live", "liveShown"]) {
+            if (preState[key] !== undefined) next[key] = preState[key];
+            else delete next[key];
+          }
+        }
+        if (preState.targetPaused && !cur.targetPaused) {
+          next.targetPaused = preState.targetPaused;
+          if (preState.connKey !== undefined) next.connKey = preState.connKey;
+        }
+        return next;
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS },
+    );
+    let rb = runRollback();
+    if (!rb.ok) rb = runRollback();
+    return rb;
+  };
+  const rollbackWarning = (rb) => {
+    if (rb.ok || !command.personal || preState.destination === "personal") return "";
+    return preState.upload
+      ? ` Warning: could not revert destination change (state lock busy); upload may still be on — run ${typed("off")} to stop recording.`
+      : " Warning: could not revert destination change (state lock busy); upload remains off.";
+  };
+  let committedCount = 0;
+  let remoteUncertain = false;
   try {
     if (command.personal) {
       const refused = await lockPersonal(client, hostSessionId, config, signal, entryPrivacyGen, null, null, { replayingHistory: true });
       if (refused) return refused;
       entryPrivacyGen += 1;
+      syncGen = entryPrivacyGen;
     }
     let abortedBySwitch = false;
     const saved = mutateState(
@@ -334,8 +427,19 @@ async function sync(hostSessionId, command, input, { config, debug }) {
           abortedBySwitch = true;
           return null;
         }
-        const scoped = applyConnectionScope(cur, connKey).state;
-        return { ...scoped, ...(sessionEvent(input).transcript ? { transcriptPath: sessionEvent(input).transcript } : {}), upload: true, privacyGen: entryPrivacyGen + 1 };
+        const scoped = sessionBinding(cur, connKey) === "rotate"
+          ? { ...cur, targetPaused: undefined, connKey }
+          : applyConnectionScope(cur, connKey).state;
+        // Keep `upload: false` on disk during sync preparation so even a
+        // persistent state-lock timeout before commit cannot leave automatic
+        // upload stuck enabled. `syncHistory` flips `upload: true` atomically
+        // once messages commit (or empty history finishes).
+        return {
+          ...scoped,
+          ...(sessionEvent(input).transcript ? { transcriptPath: sessionEvent(input).transcript } : {}),
+          upload: preState.upload,
+          privacyGen: entryPrivacyGen + 1,
+        };
       },
       { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS },
     );
@@ -343,23 +447,58 @@ async function sync(hostSessionId, command, input, { config, debug }) {
       return "EverOS: sync cancelled because upload state changed while starting.";
     }
     if (!saved.ok) {
-      return "EverOS: could not save session state during sync (state is busy or unwritable). Please retry.";
+      const rb = rollbackSync(syncGen);
+      return `EverOS: could not save session state during sync (state is busy or unwritable). Please retry.${rollbackWarning(rb)}`;
     }
-    const syncGen = saved.state.privacyGen ?? 0;
-    const result = await syncHistory(client, hostSessionId, input, { config, debug }, signal, syncGen, null);
-    return command.personal ? result + " " + PERSONAL_GUIDANCE : result;
+    syncGen = saved.state.privacyGen ?? 0;
+    let syncedOk = false;
+    const result = await syncHistory(
+      client,
+      hostSessionId,
+      input,
+      {
+        config,
+        debug,
+        allowDeferredUpload,
+        onRemoteCommit: (n) => { committedCount += n; },
+        onRemoteUncertain: () => { remoteUncertain = true; },
+        onSynced: () => { syncedOk = true; },
+      },
+      signal,
+      syncGen,
+      null,
+    );
+    let rbWarn = "";
+    // Only roll back when ZERO messages committed remotely AND no in-flight
+    // batch failed with an uncertain transport/timeout outcome: if batch 1
+    // already landed on the engine (confirmed or response-lost), we MUST keep
+    // `syncIntent` intact so retrying /sync recovers batch-2 compactions.
+    if (!syncedOk && committedCount === 0 && !remoteUncertain) {
+      const rb = rollbackSync(syncGen);
+      rbWarn = rollbackWarning(rb);
+    }
+    const personalApplied = command.personal && (syncedOk || committedCount > 0);
+    return (personalApplied ? result + " " + PERSONAL_GUIDANCE : result) + rbWarn;
   } catch (error) {
-    if (serviceFailure(error) === "gone" || serviceFailure(error) === "replaced") return deleted;
+    const rb = committedCount === 0 && !remoteUncertain ? rollbackSync(syncGen) : { ok: true, written: false };
+    const rbWarn = rollbackWarning(rb);
+    if (serviceFailure(error) === "gone" || serviceFailure(error) === "replaced") return deleted + rbWarn;
     debug(`sync failed: ${error.message}`);
-    return `EverOS: sync failed: ${describeError(error)}.`;
+    return `EverOS: sync failed: ${describeError(error)}.${rbWarn}`;
   }
 }
 
 export async function runCommand(command, input, ctx) {
   const event = sessionEvent(input);
-  const hostSessionId = event.id ?? "unknown";
-  if (["pause", "resume"].includes(command.name) &&
-      (typeof event.id !== "string" || !event.id.trim() || event.id.length > 512)) {
+  const rawId = typeof event.id === "string" ? event.id.trim() : "";
+  const hasRealSessionId = Boolean(rawId && rawId !== "unknown" && rawId !== "default" && event.id.length <= 512);
+  const hostSessionId = hasRealSessionId ? event.id : "unknown";
+  const primary = ctx.primary !== false && event.primary !== false;
+  const parentSession = ctx.parentSession ?? event.parentSessionId ?? null;
+  if (!primary && !["off", "status"].includes(command.name)) {
+    return { stop: "EverOS: only primary user sessions can change connection, destination, or sync settings." };
+  }
+  if (["off", "on", "pause", "resume", "status", "personal", "sync"].includes(command.name) && !hasRealSessionId) {
     return { stop: "EverOS: could not identify this conversation. No setting was changed." };
   }
   if (["sync", "on", "resume", "personal"].includes(command.name) &&
@@ -373,7 +512,7 @@ export async function runCommand(command, input, ctx) {
     },
     confirm: async () => {
       const { config } = ctx;
-      if (config.needsApproval && command.code === config.needsApproval.slice(0, 8)) {
+      if (hasRealSessionId && config.needsApproval && command.code === config.needsApproval.slice(0, 8)) {
         // A delayed Stop must never auto-save an earlier unconfirmed message.
         // Preserve /off. Only new turns (or explicit sync) cross this boundary.
         const pre = readStateDetail(config.dataDir, hostSessionId);
@@ -397,7 +536,7 @@ export async function runCommand(command, input, ctx) {
     on: () => on(hostSessionId, input, ctx),
     pause: () => off(hostSessionId, ctx, true),
     resume: () => on(hostSessionId, input, ctx, true),
-    status: () => status(hostSessionId, ctx, event.cwd),
+    status: () => status(hostSessionId, { ...ctx, primary, parentSession }, event.cwd),
     personal: () => personal(hostSessionId, input, ctx),
     sync: () => sync(hostSessionId, command, input, ctx),
   };

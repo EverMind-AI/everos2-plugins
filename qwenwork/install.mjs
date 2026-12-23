@@ -27,7 +27,7 @@ function assemble(source, stage, root) {
 
 function registration(root, event, script) {
   const command = quote(process.execPath) + " " + quote(path.join(root, "hooks/scripts", script)) + marker;
-  const matcher = event === "PreToolUse" ? { matcher: "^mcp__everos__.*" } : {};
+  const matcher = event === "PreToolUse" ? { matcher: "^(?:mcp__everos__.*|qw-builtin_qwenwork_mcp_tool_call)$" } : {};
   return { ...matcher, hooks: [{ type: "command", command, timeout: 30 }] };
 }
 

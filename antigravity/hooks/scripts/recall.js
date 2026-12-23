@@ -1,11 +1,19 @@
 #!/usr/bin/env node
+import { loadConfig } from "./lib/config.js";
 import { recordingEnabled, captureEnabled } from "./lib/session-policy.js";
+import { sessionEvent } from "./lib/host-input.js";
 import crypto from "node:crypto";
 import { runHook } from "./lib/hook-io.js";
 import { parseCommand } from "./lib/commands.js";
-import { privateInput } from "./lib/private-input.js";
+import { invitationForAssistant, privateInput } from "./lib/private-input.js";
 import { recall } from "./lib/recall.js";
 import { readStateDetail, mutateState } from "./lib/state.js";
+
+function unresolvedMessage(errorReason) {
+  return errorReason === "sqlite_unavailable"
+    ? "EverOS: could not verify session identity because SQLite is unavailable on Node < 22 (install sqlite3/python3 or upgrade to Node 22+)."
+    : "EverOS: could not verify session identity from the host database; memory commands are paused.";
+}
 
 /**
  * Antigravity fires PreInvocation before every model call inside a turn (not
@@ -16,27 +24,51 @@ import { readStateDetail, mutateState } from "./lib/state.js";
  * retries at the same step never double-search.
  */
 runHook("PreInvocation", async (input, ctx) => {
-  const sessionId = input.session_id ?? "unknown";
   const prompt = String(input.prompt ?? "").trim();
-  if (!prompt) return undefined;
-
   const invNum = input.invocationNum;
   if (typeof invNum === "number" && Number.isFinite(invNum) && invNum > 0) {
     ctx.debug(`PreInvocation: skipping follow-up model call inside turn (invocationNum=${invNum})`);
     return undefined;
   }
+  const cmd = prompt ? parseCommand(prompt) : null;
+  const isSetupCmd = ["profile", "confirm", "web"].includes(cmd?.name);
+  const isPrivate = Boolean(prompt && (isSetupCmd || (privateInput(prompt) && !invitationForAssistant(prompt))));
+  if (!sessionEvent(input).primary) {
+    if (isPrivate) {
+      return { stop: "EverOS: use a persisted primary user session to connect or change settings. No credentials were sent." };
+    }
+    ctx.debug("PreInvocation: skipping subagent session");
+    return undefined;
+  }
+  if (input._identityUnresolved) {
+    if (cmd?.name === "off") return recall(input, ctx);
+    if (isPrivate || cmd) return { stop: unresolvedMessage(input._identityErrorReason) };
+    ctx.debug("PreInvocation: skipping recall because session identity could not be verified");
+    return undefined;
+  }
+  const sessionId = input.session_id ?? "unknown";
+  if (!prompt) return undefined;
+  const unidentified = !input.session_id || sessionId === "unknown" || sessionId === "default";
+  if (unidentified && !isPrivate && !cmd) {
+    ctx.debug("PreInvocation: skipping unidentified session");
+    return undefined;
+  }
 
-  const isCommand = Boolean(parseCommand(prompt));
-  if (isCommand || privateInput(prompt)) return recall(input, ctx);
+  const config = cmd?.name === "status" || cmd?.name === "off" || (unidentified && !isPrivate)
+    ? ctx.config
+    : loadConfig();
+  const nextCtx = { ...ctx, config };
+  const isCommand = Boolean(cmd);
+  if (isCommand || privateInput(prompt)) return recall(input, nextCtx);
 
-  const detail = readStateDetail(ctx.config.dataDir, sessionId);
-  if (!captureEnabled(detail)) return recall(input, ctx);
+  const detail = readStateDetail(config.dataDir, sessionId);
+  if (!captureEnabled(detail)) return recall(input, nextCtx);
 
   const stepMarker = input.initialNumSteps ?? input.stepIdx ?? "";
   const turnSig = crypto.createHash("sha256").update(`${stepMarker}:${prompt}`).digest("hex").slice(0, 16);
 
   let duplicate = false;
-  const saved = mutateState(ctx.config.dataDir, sessionId, (cur) => {
+  const saved = mutateState(config.dataDir, sessionId, (cur) => {
     if (!recordingEnabled(cur)) return null;
     if (cur.prompts?._lastRecalledSig === turnSig) {
       duplicate = true;
@@ -54,5 +86,5 @@ runHook("PreInvocation", async (input, ctx) => {
   if (!saved.ok) {
     ctx.debug("PreInvocation: state lock/write unavailable; continuing without caching turn signature");
   }
-  return recall({ ...input, turn_id: input.turn_id ?? turnSig }, ctx);
+  return recall({ ...input, turn_id: input.turn_id ?? turnSig }, nextCtx);
 });

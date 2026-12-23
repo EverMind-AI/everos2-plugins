@@ -97,7 +97,7 @@ def call_mcp(
     if retry_field and provider._is_missing_calling_session(out):
         try:
             latest = provider._controls(sid, cfg).read()
-            if may_repair(latest, state["privacy_gen"]):
+            if may_repair(latest, state["privacy_gen"], primary=provider._primary):
                 with provider._lock:
                     provider._opened_sessions.discard(sid)
                 mode = "work" if cfg.memory == "agent_memory" else None

@@ -1,14 +1,21 @@
 #!/usr/bin/env node
+import { loadConfig } from "#everos/configuration";
+import { sessionEvent } from "#everos/host-input";
 import { runHook } from "./hook-io.js";
 import { captureLatest } from "./latest.js";
 import { stableMessageId } from "../generic/generic-turn.js";
 import { finishRecording, recordLive } from "../../../core/memory/recording.js";
 import { pruneState } from "#everos/session-store";
 
-runHook("sessionEnd", async (input, { config, debug }) => {
+runHook("sessionEnd", async (input, { debug }) => {
   const event = input.hook_event_name ?? "sessionEnd";
+  if (!sessionEvent(input).primary) {
+    debug(`${event}: skipping subagent session`);
+    return undefined;
+  }
   const sessionId = input.session_id;
-  if (!sessionId) return;
+  if (!sessionId || sessionId === "unknown") return undefined;
+  const config = loadConfig();
   const ending = event === "sessionEnd";
   try {
     await captureLatest(input, config, debug, { ending, diskOnly: true });

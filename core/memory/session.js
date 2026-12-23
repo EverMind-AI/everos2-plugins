@@ -5,6 +5,7 @@ import { maybeConsolidate, scheduleIdleConsolidation } from "./consolidate.js";
 import { ADD_MAX_MESSAGES, AGENT_NAME, COMMAND_PREFIX } from "../../ports/constants.js";
 import { assistantScope } from "#everos/memory-client";
 import { memoryPolicy, verifiedProjects } from "../connection/connection-policy.js";
+import { sessionBinding } from "./session-policy.js";
 import { applyConnectionScope, connectionKey, engineSessionIdFor, mutateState, nextEngineSessionId, readState, readStateDetail, recordTurnAuth, replaceEngineIdentity, requestToolRefresh, sessionIdFor } from "#everos/session-store";
 
 /** Desired engine session write mode for a plugin memory setting (`undefined` lets the engine default to `auto`). */
@@ -166,8 +167,8 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
  * Auto mode keeps an existing session's destination on 409. Explicit locks
  * refuse conflicts; personal mode verifies the engine binding in openSession.
  */
-export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false, sourceHost = AGENT_NAME }) {
-  const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal, replayingHistory });
+export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false, sourceHost = AGENT_NAME, allowDeferredUpload = false, expectedPrivacyGen }) {
+  const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal, replayingHistory, allowDeferredUpload, expectedPrivacyGen });
   if (!allowed) {
     // Stop may be the only live hook. A failed replay did not observe a new
     // private turn, so it must neither create nor clear a privacy gap.
@@ -321,14 +322,23 @@ export async function automaticDestination(client, options) {
   return (await automaticDecision(client, options)).destination;
 }
 
+function uploadAllowed(state, { allowDeferredUpload = false, expectedPrivacyGen } = {}) {
+  if (state.upload) return true;
+  return Boolean(
+    allowDeferredUpload
+    && expectedPrivacyGen !== undefined
+    && (state.privacyGen ?? 0) === expectedPrivacyGen
+  );
+}
+
 // Hooks and the session-start notice must use the same decision. A blocked
 // capture destination is always null (including readonly projects, which set
 // canRecall=true, canCapture=false and recallProject without opening a session).
 export async function automaticDecision(client, options) {
   const paused = (reason, extra = {}) => ({ destination: null, canRecall: false, canCapture: false, mode: null, reason, ...extra });
-  const { hostSessionId, dataDir, signal } = options;
+  const { hostSessionId, dataDir, signal, allowDeferredUpload = false, expectedPrivacyGen } = options;
   const start = readStateDetail(dataDir, hostSessionId);
-  if (!start.ok || !start.state.upload || start.state.targetPaused) return paused("local");
+  if (!start.ok || !uploadAllowed(start.state, { allowDeferredUpload, expectedPrivacyGen }) || start.state.targetPaused) return paused("local");
   const scope = await assistantScope(client, signal);
   if (!scope) return paused("scope");
   const me = options.me ?? await client.me(signal);
@@ -347,7 +357,7 @@ export async function automaticDecision(client, options) {
   // A blocked session has no server record. Pin it locally too so moving
   // to a different checkout cannot enable capture of its earlier turns.
   const saved = mutateState(dataDir, hostSessionId, (state) => {
-    if (state.connKey !== start.state.connKey || !state.upload || state.privacyGen !== start.state.privacyGen) return null;
+    if (state.connKey !== start.state.connKey || !uploadAllowed(state, { allowDeferredUpload, expectedPrivacyGen }) || state.privacyGen !== start.state.privacyGen) return null;
     if (where.retryAnchors && state.destination === "auto" && state.initialProject === null &&
         state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" &&
         !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
@@ -357,7 +367,7 @@ export async function automaticDecision(client, options) {
     if (state.destination !== "auto" || state.initialProject !== undefined) return null;
     return { ...state, initialProject: id, personalCheck: where.personalCheck, recordingAnchors: where.personalCheck };
   });
-  if (!saved.ok || saved.state.connKey !== start.state.connKey || !saved.state.upload ||
+  if (!saved.ok || saved.state.connKey !== start.state.connKey || !uploadAllowed(saved.state, { allowDeferredUpload, expectedPrivacyGen }) ||
       saved.state.privacyGen !== start.state.privacyGen ||
       saved.state.destination !== start.state.destination ||
       (saved.state.destination === "auto" && saved.state.initialProject !== id)) return paused("changed");
@@ -381,7 +391,7 @@ export async function automaticDecision(client, options) {
     // must not silently fall through to personal recording after rejection.
     if (saved.state.awaitingProject) return paused(result.pending_approval ? "pending_approval" : "unresolved");
     const verified = mutateState(dataDir, hostSessionId, (state) => {
-      if (!state.upload || state.connKey !== saved.state.connKey ||
+      if (!uploadAllowed(state, { allowDeferredUpload, expectedPrivacyGen }) || state.connKey !== saved.state.connKey ||
           state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" ||
           state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" ||
           (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
@@ -405,13 +415,14 @@ export async function automaticDecision(client, options) {
   };
 }
 
-function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
+function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey, allowDeferredUpload = false }) {
   const detail = readStateDetail(dataDir, hostSessionId);
-  return detail.ok && authorized(detail.state, expectedPrivacyGen, expectedConnKey);
+  return detail.ok && authorized(detail.state, expectedPrivacyGen, expectedConnKey, { allowDeferredUpload });
 }
 
-function authorized(state, expectedPrivacyGen, expectedConnKey) {
-  if (!state.upload || state.targetPaused) return false;
+function authorized(state, expectedPrivacyGen, expectedConnKey, { allowDeferredUpload = false } = {}) {
+  if (state.targetPaused) return false;
+  if (!uploadAllowed(state, { allowDeferredUpload, expectedPrivacyGen })) return false;
   if (expectedPrivacyGen !== undefined && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
   if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
   return true;
@@ -499,6 +510,7 @@ export async function addMessages(
     automatic = false,
     stillCurrent,
     replayingHistory = false,
+    allowDeferredUpload = false,
     expectedSessionId,
     hostSessionId,
     dataDir,
@@ -507,6 +519,8 @@ export async function addMessages(
     debug,
     expectedPrivacyGen,
     expectedConnKey,
+    onRemoteCommit,
+    onRemoteUncertain,
     onBatchCommitted,
     onPersistenceFailure,
   },
@@ -515,7 +529,7 @@ export async function addMessages(
   if (expectedSessionId && expectedSessionId !== id) throw sessionConflict("destination_changed", "The session changed. Review its history again.");
   let committed = 0;
   for (let start = 0; start < messages.length; start += ADD_MAX_MESSAGES) {
-    if (stillCurrent?.() === false || !authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+    if (stillCurrent?.() === false || !authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey, allowDeferredUpload })) {
       debug?.(`add aborted before batch offset=${start}: upload/privacy generation changed`);
       break;
     }
@@ -532,15 +546,37 @@ export async function addMessages(
       observed = automatic && saved?.session_id === id && Number.isSafeInteger(saved.last_seq) && saved.last_seq > 0;
     } catch (error) {
       if (replayingHistory && serviceFailure(error) === "gone") throw error;
+      const status = error?.status;
+      // Only treat structured engine 4xx/500/503 JSON rejections (with a real
+      // error code) or pre-send CONNECTION_CHANGED as confirmed non-commits.
+      // Network drops, timeouts, 502/504, non-JSON proxy 503s, and post-send
+      // CONNECTION_CHANGED have uncertain remote commit outcomes.
+      const confirmedRejection = Number.isInteger(status)
+        && status >= 400
+        && status !== 502
+        && status !== 504
+        && Boolean(error?.code);
+      const preSendSwitch = error?.code === "CONNECTION_CHANGED" && !error?.afterSend;
+      if (!confirmedRejection && !preSendSwitch) {
+        onRemoteUncertain?.();
+      }
       debug?.(`add failed at offset ${start}: ${error.message}`);
       break;
     }
     committed += batch.length;
+    onRemoteCommit?.(batch.length);
     if (stillCurrent?.() === false) break;
     const wroteSave = mutateState(dataDir, hostSessionId, (cur) => {
-      if (!authorized(cur, expectedPrivacyGen, expectedConnKey)) return null;
+      if (!authorized(cur, expectedPrivacyGen, expectedConnKey, { allowDeferredUpload })) return null;
       if ((cur.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) return null;
-      return { ...cur, wrote: true, writeRevision: (cur.writeRevision ?? 0) + 1, hasEngineTurns: true, ...(observed ? { captured: true } : {}) };
+      return {
+        ...cur,
+        ...(allowDeferredUpload ? { upload: true } : {}),
+        wrote: true,
+        writeRevision: (cur.writeRevision ?? 0) + 1,
+        hasEngineTurns: true,
+        ...(observed ? { captured: true } : {}),
+      };
     });
     if (!wroteSave.ok) {
       debug?.(`add stopped after batch offset=${start}: failed to persist wrote flag`);
@@ -588,7 +624,10 @@ export async function sealDetail(client, { hostSessionId, dataDir, signal, debug
 /** Only an explicit 404 or a confirmed personal session permits a personal lock. */
 export async function lockPersonal(client, hostSessionId, config, signal, expectedGen, floor = null, retainedId = null, { replayingHistory = false } = {}) {
   const key = connectionKey(config);
-  const binding = () => applyConnectionScope(readState(config.dataDir, hostSessionId), key).state;
+  const binding = () => {
+    const cur = readState(config.dataDir, hostSessionId);
+    return sessionBinding(cur, key) === "rotate" ? cur : applyConnectionScope(cur, key).state;
+  };
   const engineId = (state) => retainedId ?? state.engineSessionId ?? sessionIdFor(hostSessionId);
   const probe = async (id) => {
     try {
@@ -622,7 +661,9 @@ export async function lockPersonal(client, hostSessionId, config, signal, expect
   }
   const saved = mutateState(config.dataDir, hostSessionId, (state) => {
     if (expectedGen !== undefined && (state.privacyGen ?? 0) !== expectedGen) return null;
-    const scoped = applyConnectionScope(state, key).state;
+    const scoped = sessionBinding(state, key) === "rotate"
+      ? { ...state, targetPaused: undefined, connKey: key }
+      : applyConnectionScope(state, key).state;
     if (retainedId && (!state.upload || (scoped.engineSessionId && scoped.engineSessionId !== retainedId))) return null;
     const nextGen = (state.privacyGen ?? 0) + 1;
     const next = {

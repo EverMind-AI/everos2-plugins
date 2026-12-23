@@ -103,9 +103,8 @@ def personal_tool_denial(
     )
     scope_kind = args.get("scope_kind")
     scope_id = args.get("scope_id")
-    bad_rule_scope = (
-        (_concrete(scope_kind) and scope_kind != "subject")
-        or _concrete(scope_id)
+    bad_rule_scope = (_concrete(scope_kind) and scope_kind != "subject") or _concrete(
+        scope_id
     )
     unsafe_rule = tool == "memory_rule" and (
         args.get("action") != "set"

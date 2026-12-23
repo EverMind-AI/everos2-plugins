@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { loadConfig } from "#everos/configuration";
+import { sessionEvent } from "#everos/host-input";
 import { runHook } from "./hook-io.js";
 import { diskPrompts } from "../generic/generic-transcript.js";
 import { recordLive } from "../../../core/memory/recording.js";
@@ -11,9 +13,14 @@ import { AGENT_NAME } from "../../../ports/constants.js";
  * after every completed execution loop so the engine always receives the turn
  * (plus any native CHECKPOINT compaction boundaries) and extracts automatically.
  */
-runHook("Stop", async (input, { config, debug }) => {
+runHook("Stop", async (input, { debug }) => {
+  if (!sessionEvent(input).primary || input._identityUnresolved) {
+    debug("Stop skipped (subagent or unresolved session)");
+    return undefined;
+  }
   const sessionId = input.session_id;
-  if (!sessionId) return undefined;
+  if (!sessionId || sessionId === "unknown") return undefined;
+  const config = loadConfig();
   const initial = readStateDetail(config.dataDir, sessionId);
   if (input.transcript_path && initial.ok) {
     updateState(config.dataDir, sessionId, { transcriptPath: input.transcript_path });

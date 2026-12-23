@@ -270,16 +270,31 @@ COLLABORATION_TOOLS: list[dict[str, Any]] = [
                 },
                 "kind": {
                     "type": "string",
-                    "enum": [
-                        "fact",
-                        "event",
-                        "decision",
-                        "opinion",
-                        "rule",
-                        "experience",
-                        "task",
-                    ],
+                    "enum": ["fact", "decision", "rule", "experience"],
                     "description": "Item kind (default 'fact').",
+                },
+                "decision_stage": {
+                    "type": "string",
+                    "enum": [
+                        "proposed",
+                        "accepted",
+                        "rejected",
+                        "deferred",
+                        "superseded",
+                    ],
+                    "description": "Stage of a decision. Use proposed for a suggestion.",
+                },
+                "stance": {
+                    "type": "string",
+                    "enum": [
+                        "propose",
+                        "object",
+                        "state",
+                        "relay",
+                        "decide",
+                        "retract",
+                    ],
+                    "description": "Speaker's stance on the decision.",
                 },
                 "topics": {
                     "type": "array",

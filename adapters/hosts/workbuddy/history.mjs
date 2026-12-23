@@ -18,7 +18,8 @@ function inspectSession(file, workspace) {
   function inspect(row) {
     if (!row || typeof row !== "object" || Array.isArray(row)) throw new Error("Malformed WorkBuddy transcript.");
     if (!["message", "function_call", "function_call_result"].includes(row.type)) return;
-    if (row.isSidechain || row.sessionId !== id) throw new Error("WorkBuddy session identity changed.");
+    if (row.isSidechain === true) return;
+    if (row.sessionId !== id) throw new Error("WorkBuddy session identity changed.");
     const user = row.type === "message" && row.role === "user";
     if (user || row.cwd != null) {
       if (!dirs.has(row.cwd) && (!within(workspace, row.cwd) || resolveDir(row.cwd) === "/")) {
@@ -48,6 +49,7 @@ function inspectSession(file, workspace) {
 export async function workBuddyMetadata(file, workspace, entries) {
   const session = inspectSession(file, workspace);
   for await (const row of entries) {
+    if (row?.isSidechain === true) continue;
     if (row?.type === "message" && row.role === "user" && !within(workspace, row.cwd)) return null;
     session.inspect(row);
   }
