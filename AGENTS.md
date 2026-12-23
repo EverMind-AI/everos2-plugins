@@ -1,7 +1,7 @@
 # EverOS plugin repository
 
-Keep AGENTS.md and CLAUDE.md at the repository root on every sync.
-When these rules change, regenerate both files from the source repository.
+Keep AGENTS.md at the repository root on every sync. Regenerate it from
+the source repository when the documentation rules change.
 
 ## Documentation
 
