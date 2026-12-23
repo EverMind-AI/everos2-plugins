@@ -21,6 +21,6 @@ def change_scope(
 
 
 def request_offer(client: Everos2Client | MemoryOperations) -> bool:
-    return (
-        workspace_request(client, "POST", _SCOPE + "/prompt", {}).get("offer") is True
-    )
+    deadline = {"timeout": 1.5} if isinstance(client, MemoryOperations) else {}
+    reply = workspace_request(client, "POST", _SCOPE + "/prompt", {}, **deadline)
+    return isinstance(reply, dict) and reply.get("offer") is True

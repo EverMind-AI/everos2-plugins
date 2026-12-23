@@ -12,6 +12,7 @@ from ..ports.interaction import Interaction
 from ..ports.onboarding import (
     Onboarding,
 )
+from .interaction import incomplete_choice
 
 
 def run_choose_recording(
@@ -66,12 +67,14 @@ def run_choose_recording(
             reason = recording_choice(
                 args["setting"],
                 scope,
-                choice=choice if choice is not None else "unavailable",
+                choice=choice if choice is not None else "unanswered",
             ).reason
             if reason == "cancelled":
                 return {"ok": True, "status": reason, "message": "Nothing changed."}
             if reason == "changed":
                 return {**unavailable, "status": reason}
+            if pending := incomplete_choice(reason):
+                return pending
             return {
                 "ok": False,
                 "status": "unsupported",

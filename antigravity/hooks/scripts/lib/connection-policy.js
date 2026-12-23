@@ -56,7 +56,7 @@ export function recordingChoice(setting, scope, choice, current = false) {
   const value = outside ? !scope.outside_projects : true;
   if (choice == null) return plan("ASK_USER", "shared_credential", field, value);
   if (choice === "cancel") return plan("BLOCK", "cancelled", field, value);
-  if (choice === "changed") return plan("BLOCK", "changed", field, value);
+  if (["changed", "unanswered", "busy", "timed_out"].includes(choice)) return plan("BLOCK", choice, field, value);
   if (choice !== "accept") return plan("BLOCK", "unsupported", field, value);
   return current ? plan("COMMIT", "confirmed", field, value) : plan("BLOCK", "changed", field, value);
 }

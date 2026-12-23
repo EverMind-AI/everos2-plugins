@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.connection.addresses import normalize_url
-from ..core.project.access import project_access
+from ..core.project.access import valid_memberships
 from ..ports.client import AGENT_NAME, ClientConfig
 from ..ports.service import Record
 from .profile_store import _atomic, exclusive, previous_snapshots
@@ -78,7 +78,18 @@ def _valid_row(row: Any) -> bool:
         )
         and all(
             isinstance(row.get(flag, False), bool)
-            for flag in ("independent", "project", "rejected", "paired")
+            for flag in (
+                "independent",
+                "project",
+                "rejected",
+                "paired",
+                "membership_only",
+            )
+        )
+        and (
+            "invitation_session" not in row
+            or isinstance(row["invitation_session"], str)
+            and re.fullmatch("[a-f0-9]{64}", row["invitation_session"])
         )
         and all(
             row.get(k) is None or (isinstance(row[k], str) and row[k].strip())
@@ -132,45 +143,94 @@ def _completion(data: Record) -> str:
     ).hexdigest()
 
 
-def awaiting_introduction(cfg: ClientConfig, data: Record) -> bool:
+def _marker(digest: str, purpose: str) -> str:
+    """Reuse the legacy completed-row shape without storing session or project IDs."""
+    return hashlib.sha256(f"{digest}:{purpose}".encode()).hexdigest()
+
+
+def awaiting_introduction(
+    cfg: ClientConfig, data: Record, *, invitation_session: str | None = None
+) -> bool:
     """A receipt can select a hint but never establish project access."""
     digest = _completion(data)
-    return any(
-        row.get("completed") == digest and not row["introduced"]
+    completed = {
+        row["completed"]: row["introduced"]
         for row in _records(cfg)
+        if "completed" in row
+    }
+    return completed.get(digest) is False and (
+        invitation_session is None
+        or completed.get(_marker(digest, "conversation:" + invitation_session)) is True
     )
 
 
-def introductions(cfg: ClientConfig, data: Record, identity: Record) -> list[str]:
-    """Look up unconsumed hints only for projects returned by the current /me."""
-    waiting = {
-        row["completed"]
+def introductions(
+    cfg: ClientConfig,
+    data: Record,
+    identity: Record,
+    *,
+    invitation_session: str | None = None,
+) -> list[str]:
+    """Look up unconsumed hints only within the current identity's verified projects."""
+    completed = {
+        row["completed"]: row["introduced"]
         for row in _records(cfg)
-        if "completed" in row and not row["introduced"]
+        if "completed" in row
     }
+    waiting = {
+        digest
+        for digest, shown in completed.items()
+        if not shown
+        and (
+            invitation_session is None
+            or completed.get(_marker(digest, "conversation:" + invitation_session))
+            is True
+        )
+    }
+    if not waiting or not valid_memberships(identity):
+        return []
     return [
         project["id"]
-        for project in identity.get("projects", [])
-        if isinstance(project, dict)
-        and isinstance(project.get("id"), str)
-        and project["id"]
-        and project_access({"projects": [project]}, project["id"])
+        for project in identity["projects"]
+        if not project.get("archived_at")
         and _completion({**data, "project_id": project["id"]}) in waiting
     ]
 
 
-def claim_introduction(cfg: ClientConfig, data: Record) -> bool:
-    """Only a verified caller in a relevant conversation may consume this hint."""
+def claim_welcome(
+    cfg: ClientConfig, data: Record, *, present: bool, history: bool, personal: bool
+) -> Record | None:
+    """Claim only the materials and suggestions provided to the host, in one write."""
     digest = _completion(data)
     file = file_for(cfg)
     with exclusive(file):
         rows = _records(cfg)
-        for row in rows:
-            if row.get("completed") == digest and not row["introduced"]:
-                row["introduced"] = True
-                save(file, rows)
-                return True
-    return False
+        completed = {row["completed"]: row for row in rows if "completed" in row}
+        if digest not in completed or completed[digest]["introduced"]:
+            return None
+        offers = {
+            "history": history and _marker(digest, "history") not in completed,
+            "personal": personal and _marker(digest, "personal") not in completed,
+        }
+        if present:
+            completed[digest]["introduced"] = True
+        else:
+            rows.extend(
+                {"completed": _marker(digest, name), "introduced": True}
+                for name, offered in offers.items()
+                if offered
+            )
+        if present or any(offers.values()):
+            save(file, rows)
+        return offers
+
+
+def claim_introduction(cfg: ClientConfig, data: Record) -> bool:
+    """Compatibility for callers consuming a completed introduction."""
+    return (
+        claim_welcome(cfg, data, present=True, history=False, personal=False)
+        is not None
+    )
 
 
 def find(cfg: ClientConfig, target: str, context: str) -> Record | None:
@@ -222,6 +282,8 @@ def save_check(cfg: ClientConfig, entry: Record, *, release: bool = False) -> bo
                 continue
             if release:
                 row.pop("check_until", None)
+                if entry.get("last_status") in ("needs_confirmation", "unverified"):
+                    row["last_status"] = entry["last_status"]
             else:
                 row["received"] = entry["received"]
                 if not _valid_row(row):
@@ -266,6 +328,14 @@ def keep(
             digest = _completion(completed)
             if not any(row.get("completed") == digest for row in rows):
                 rows.append({"completed": digest, "introduced": False})
+                origin = entry.get("invitation_session")
+                if isinstance(origin, str) and re.fullmatch("[a-f0-9]{64}", origin):
+                    rows.append(
+                        {
+                            "completed": _marker(digest, "conversation:" + origin),
+                            "introduced": True,
+                        }
+                    )
         if not remove:
             updated = {
                 **entry,

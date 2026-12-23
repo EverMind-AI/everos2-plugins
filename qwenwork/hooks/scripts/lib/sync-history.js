@@ -1,3 +1,4 @@
+import { originalSessionPage } from "./memory-api.js";
 import { sessionEvent } from "./host-input.js";
 import { createHash } from "node:crypto";
 import { parseCommand } from "./command-input.js";
@@ -134,6 +135,19 @@ export async function syncHistory(client, hostSessionId, input, {
         hostSessionId, dataDir: config.dataDir, cwd: event.cwd ?? process.cwd(), memory: config.memory, signal, debug,
       });
       engineLastSeq = info.lastSeq;
+    }
+  }
+
+  if (scan.verifyFirstId && engineLastSeq > 0) {
+    // A different first ID means that this source was previously recorded
+    // under live IDs that cannot be matched to the offline transcript.
+    const first = await originalSessionPage(config, expectedSessionId, 1, signal, () => {
+      const current = readStateDetail(config.dataDir, hostSessionId);
+      if (!current.ok || !current.state.upload || (current.state.privacyGen ?? 0) !== syncGen ||
+          current.state.connKey !== connKey) throw new Error("Session changed during import.");
+    });
+    if (first?.sessionId !== expectedSessionId || first.turns?.[0]?.message_id !== allTagged[0].message.message_id) {
+      throw new Error("Session already has a different live or imported history.");
     }
   }
 

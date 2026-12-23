@@ -14,7 +14,7 @@ export function prepareClaim(request, code, config, env, expected, auth, state) 
   if (!state.verifier || !(state.until > Date.now()) || state.baseline !== baseline(config) || state.context !== context ||
       restoreBinding(config, state, env)?.server !== request.target || state.labels !== labels) {
     state = { verifier: randomBytes(32).toString("hex"), context, ...binding, labels,
-      project: request.project, rejected: auth === "rejected",
+      project: request.project, rejected: auth === "rejected", origin: expected.origin,
       baseline: baseline(config), until: Date.now() + 600000,
       independent: Boolean(config.independent) };
   }

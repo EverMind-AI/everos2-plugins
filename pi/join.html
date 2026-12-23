@@ -64,7 +64,7 @@ small{display:block;color:#5e6e68;line-height:1.5;margin-top:3px;font-size:13px}
 const byId = id => document.getElementById(id);
 const form = document.querySelector("form");
 const link = /^#pair=([a-z][a-z0-9-]{0,63})\.([a-f0-9]{64})$/.exec(location.hash);
-const names = {"codex":"Codex","claude-code":"Claude Code","cursor":"Cursor","antigravity":"Antigravity","opencode":"OpenCode","pi":"Pi","dsh":"DSH","workbuddy":"WorkBuddy","qwenwork":"QwenWork","hermes":"Hermes"};
+const names = {"codex":"Codex","claude-code":"Claude Code","cursor":"Cursor","antigravity":"Antigravity","opencode":"OpenCode","pi":"Pi","dsh":"DSH","workbuddy":"WorkBuddy","doubaowork":"Doubao Work","qwenwork":"QwenWork","hermes":"Hermes"};
 const result = byId("result"), match = byId("match"), personal = byId("personal"), nameField = byId("name");
 const error = "We couldn't verify this request. Check your connection in the assistant before trying again.";
 const checkConnection = "Ask your assistant to check your connection. If you aren't connected, ask the inviter to check for an existing request before sending another invitation.";

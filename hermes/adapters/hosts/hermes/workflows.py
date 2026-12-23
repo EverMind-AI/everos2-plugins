@@ -27,6 +27,7 @@ from .assembly import native
 _claim_application = partial(approvals.run_claim_application, native)
 _check_application = partial(approvals.run_check_application, native)
 resume_applications = partial(approvals.run_resume_applications, native)
+project_progress = partial(approvals.run_project_progress, native)
 assign_project = partial(assignment.run_assign_project, native)
 deliver_credential = partial(delivery.run_deliver_credential, native)
 _offer_switch = partial(interaction.run_offer_switch, native)

@@ -11,6 +11,16 @@ from .join_transaction import service_revision
 from .pairing import run_pair_state
 
 
+def incomplete_choice(reason: str) -> dict[str, Any] | None:
+    """Do not start another prompt after an inconclusive interaction."""
+    message = {
+        "busy": "A choice is already open. Nothing changed.",
+        "timed_out": "The time to choose expired. Nothing changed.",
+        "unanswered": "No choice was confirmed. Nothing changed.",
+    }.get(reason)
+    return {"ok": False, "status": reason, "message": message} if message else None
+
+
 def run_offer_switch(
     ports: Onboarding,
     /,

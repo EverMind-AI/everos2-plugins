@@ -3,10 +3,9 @@
 import fs from "node:fs";
 import { readJsonObject } from "./config.js";
 import { useChinese } from "./connection-summary.js";
-import { pluginVersion } from "./installation.js";
+import { loadedVersion, pluginVersion } from "./installation.js";
 
 const root = new URL("../../../", import.meta.url);
-const loadedVersion = pluginVersion();
 const spec = readJsonObject(new URL("hooks/automation.json", root));
 
 function installed(file) {
@@ -17,9 +16,9 @@ function installed(file) {
   } catch { return false; }
 }
 
-function installation() {
-  if (!loadedVersion || !pluginVersion()) return "incomplete";
-  if (loadedVersion !== pluginVersion()) return "reload_required";
+function installation(diskVersion) {
+  if (!loadedVersion || !diskVersion) return "incomplete";
+  if (loadedVersion !== diskVersion) return "reload_required";
   // Managed desktop hooks are registered in the user's settings at install time.
   // File presence alone never certifies that a live event ran.
   if (spec.commands) {
@@ -45,17 +44,22 @@ export function inspectAutomation(config, check, observed = {}) {
   const zh = useChinese(config);
   const hooks = check?.hooks ?? "not_verified";
   const unverified = ["capture", "recall"].filter(key => !observed[key] || observed[key] === "not_verified");
-  const automation = { installation: installation(), loaded_version: loadedVersion, unverified };
+  const diskVersion = pluginVersion();
+  const automation = { installation: installation(diskVersion), loaded_version: loadedVersion, disk_version: diskVersion, unverified };
   const result = { hooks, hookSurface: check?.hookSurface, automation, hookGuide: "" };
-  if (!unverified.length || hooks === "disabled") return result;
-
-  const missing = automation.installation !== "present";
-  const where = check?.hookGuide || spec[zh ? "zh" : "en"];
-  const help = missing ? (zh ? "请按 INSTALL.md 检查插件文件及已加载的版本。" :
-    "Check the plugin files and loaded version using INSTALL.md.") : where;
-  const names = unverified.map(key => !zh ? key : key === "capture" ? "自动记录" : "自动召回");
-  result.hookGuide = zh
-    ? names.join("和") + "尚待验证。在允许记录的项目对话中使用后，请用 everos_status 复查。若仍未生效，" + help
-    : "Not yet verified: " + names.join(" and ") + ". Recheck with everos_status after working in an eligible project conversation. If still missing: " + help;
+  // A first turn can be inspected before the host has delivered a single
+  // completion event. No observation is not a reason to send someone to setup.
+  if (hooks === "disabled") {
+    result.hookGuide = zh ? "当前助手已关闭部分或全部自动记忆功能，原设置不变。" :
+      "Some or all automatic memory features are turned off in this assistant. Your settings are unchanged.";
+  } else if (hooks === "untrusted") {
+    result.hookGuide = check.hookGuide || (zh ? "要使用自动记忆，还需你本人审核 EverOS。" :
+      "Automatic memory needs your review of EverOS.");
+  } else if (automation.installation === "reload_required") {
+    result.hookGuide = zh ? "当前对话和已安装的 EverOS 版本不同。" : "This chat and the installed EverOS plugin are on different versions.";
+  } else if (automation.installation === "incomplete") {
+    result.hookGuide = zh ? "当前助手缺少自动记忆所需的插件文件。" :
+      "The plugin is missing files needed for automatic memory.";
+  }
   return result;
 }

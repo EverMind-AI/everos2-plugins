@@ -52,6 +52,7 @@ class Service:
     login_web: str | None = None
     claims_path: str = "/console/everos2/assistant-claims"
     bootstrap_subject: str | None = None
+    own_requests_path: str | None = None
 
     def bootstrap(self, subject: object) -> bool:
         return self.bootstrap_subject is not None and subject == self.bootstrap_subject
@@ -73,6 +74,7 @@ DIRECT = Service(
     browser_login=False,
     require_space=False,
     bootstrap_subject="default",
+    own_requests_path="/me/join-requests",
 )
 GATEWAY = Service(
     exchange=Exchange(

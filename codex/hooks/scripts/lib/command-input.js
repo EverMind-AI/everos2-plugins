@@ -22,7 +22,13 @@ function recordingCommand(raw, enabled) {
 export function setupRequest(prompt, filter = FILTER_SETUP) {
   return filter && typeof prompt === "string" && (
     /\b(?:install|connect|join|set up|configure|sign in to)\b.{0,64}\beveros\b/i.test(prompt)
-    || /(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u8fde\u4e0a|\u52a0\u5165|\u914d\u7f6e|\u767b\u5f55).{0,30}everos|everos.{0,30}(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5|\u9080\u8bf7|\u767b\u5f55)/i.test(prompt)
+    // "Connector" names a tool. Only the verb "connect" signals setup.
+    || /(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5(?!\u5668)|\u8fde\u4e0a|\u52a0\u5165|\u914d\u7f6e|\u767b\u5f55).{0,30}everos/i.test(prompt)
+    || /everos.{0,30}(?:\u5b89\u88c5|\u63a5\u5165|\u8fde\u63a5(?!\u5668)|\u9080\u8bf7|\u767b\u5f55)/i.test(prompt)
+    // Match connector administration in the same clause, so a separate
+    // "do not change configuration" instruction cannot suppress a lookup.
+    || /everos(?:2(?:\.0)?)?\s*(?:\u7684\s*)?\u8fde\u63a5\u5668[^\r\n,.;!?\u3002\uff0c\uff1b\uff01\uff1f]{0,16}(?:\u914d\u7f6e|\u6388\u6743|\u8bbe\u7f6e|\u51ed\u636e|\u5bc6\u94a5)/i.test(prompt)
+    || /(?:\u6388\u6743|\u8bbe\u7f6e).{0,30}everos(?:2(?:\.0)?)?\s*(?:\u7684\s*)?\u8fde\u63a5\u5668/i.test(prompt)
   );
 }
 

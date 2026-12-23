@@ -1,0 +1,7 @@
+{
+  "en": "Enable the EverOS personal plugin ZIP in Doubao Work and start a new chat.",
+  "commands": {
+    "UserPromptSubmit": "hook.mjs",
+    "Stop": "hook.mjs"
+  }
+}

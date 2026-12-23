@@ -26,7 +26,7 @@ def run_rejected_invitation(
     if preview:
         return {
             "ok": False,
-            "message": "Could not confirm this invitation. Check its status before retrying.",
+            "message": "Could not verify the original request. Check its status without resubmitting.",
         }
     if reply.reason == "other_identity":
         return {

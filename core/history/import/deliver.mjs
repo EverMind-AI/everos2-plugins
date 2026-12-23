@@ -180,7 +180,7 @@ export async function uploadTask(context, file, task, lifetime) {
             onPrepared(messages) {
               if (messages.some(m => hash(m) !== item.message_hashes[m.message_id])) throw new Error("Confirmed message content changed; preview this session again.");
             }, onSynced: n => { sent = n; },
-          }, lifetime, generation, item.engineLastSeq);
+          }, lifetime, generation, scan.verifyFirstId ? opened.last_seq : item.engineLastSeq);
         if (sent !== item.messages_total) throw new Error(result);
         if (stamp(item) !== snapshotItem.stamp) throw new Error("Session became active; resume after it becomes quiet.");
         check();

@@ -76,6 +76,12 @@ export async function forwardMcp(config, line, anchors, timeoutMs, externalSigna
 
 let rpcSeq = 1;
 
+function failure(text, status, code) {
+  const denied = status === 401 || status === 403 ||
+    ["unauthenticated", "unauthorized", "forbidden", "permission_denied"].includes(code);
+  return denied ? { ok: false, text, denied: true } : { ok: false, text };
+}
+
 export async function invokeTool(config, toolName, args, signal, anchors) {
   const body = JSON.stringify({
     jsonrpc: "2.0",
@@ -95,10 +101,10 @@ export async function invokeTool(config, toolName, args, signal, anchors) {
   if (config.isCurrent && !config.isCurrent()) return { ok: false, text: "Connection changed. Retry the request." };
   if (!res.ok) {
     const msg = payload?.error?.message ?? `HTTP ${res.status}`;
-    return { ok: false, text: `EverOS: ${msg}` };
+    return failure(`EverOS: ${msg}`, res.status, payload?.error?.code);
   }
   if (payload?.error) {
-    return { ok: false, text: `EverOS: ${payload.error.message ?? JSON.stringify(payload.error)}` };
+    return failure(`EverOS: ${payload.error.message ?? JSON.stringify(payload.error)}`, res.status, payload.error.code);
   }
   const result = payload?.result;
   if (!result || typeof result !== "object" || Array.isArray(result)) {

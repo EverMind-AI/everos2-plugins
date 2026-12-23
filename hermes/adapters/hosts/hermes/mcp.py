@@ -125,13 +125,19 @@ def call_mcp(
         and used
         and cfg.subject
     ):
+        pinned = (
+            state.get("project_id")
+            or state.get("initial_project")
+            or call.bound_project
+        )
         details = welcome(
             cfg,
             joined_context(cfg, used),
-            state.get("project_id")
-            or state.get("initial_project")
-            or call.bound_project,
-            active=lambda: active_conversation(provider, sid, state["privacy_gen"]),
+            pinned,
+            prior=(mcp_tool, mcp_args, out),
+            active=lambda: active_conversation(
+                provider, sid, state["privacy_gen"], expected_project=pinned
+            ),
         )
         if details:
             out = {**out, "welcome": details}

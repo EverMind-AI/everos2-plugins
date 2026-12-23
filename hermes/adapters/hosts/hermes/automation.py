@@ -52,32 +52,12 @@ def automation_review(lang: str, evidence: dict[str, str]) -> dict[str, Any]:
             "unverified": pending,
         }
     }
-    if not pending:
-        return result
-    if use_chinese(lang):
-        names = "和".join(
-            "自动记录" if name == "capture" else "自动召回" for name in pending
-        )
-        help_text = (
-            "请按 INSTALL.md 核对插件文件及已加载版本。"
-            if installation != "present"
-            else "若仍未生效，请检查当前 Hermes 配置的 memory.provider，保留本人已禁用的设置。"
-        )
+    # A first turn can finish saving after this tool returns. Missing evidence
+    # alone cannot justify a repair, a test message or a new conversation.
+    if installation == "reload_required":
         result["hook_guide"] = (
-            names
-            + "尚待验证。在允许记录的项目对话中使用后，请用 everos_status 复查。"
-            + help_text
-        )
-    else:
-        help_text = (
-            "Check the plugin files and loaded version using INSTALL.md."
-            if installation != "present"
-            else "If still missing, check memory.provider in the active Hermes profile. Respect disabled settings."
-        )
-        result["hook_guide"] = (
-            "Not yet verified: "
-            + " and ".join(pending)
-            + ". Recheck with everos_status after working in an eligible project conversation. "
-            + help_text
+            "Hermes 仍在使用另一版本。请重启当前 Hermes 会话以加载已安装的版本。"
+            if use_chinese(lang)
+            else "Hermes is running a different version. Restart this Hermes session to load the installed version."
         )
     return result

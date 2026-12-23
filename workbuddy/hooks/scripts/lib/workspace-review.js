@@ -31,7 +31,8 @@ export async function askWorkspace(ask, details) {
   const choice = await ask(question(details));
   if (choice === "browser") return "unavailable";
   if (choice === 0) return "accept";
-  return choice === 1 || choice === "cancel" ? "cancel" : "blocked";
+  if (choice === 1 || choice === "cancel") return "cancel";
+  return ["busy", "timed_out"].includes(choice) ? choice : "unanswered";
 }
 
 const activePages = new Map();

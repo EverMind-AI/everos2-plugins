@@ -44,6 +44,7 @@ def run_preview_application(
     action: str,
     expected: dict[str, str],
     name: str | None,
+    invitation_session: str | None = None,
     confirm_requested: bool = False,
     confirmed: ProjectConfirmation | None = None,
     transaction: JoinTransaction | None = None,
@@ -90,6 +91,7 @@ def run_preview_application(
             code,
             cfg if cfg.url == target else replace(cfg, key=None, url=None),
             env,
+            invitation_session=invitation_session,
             action=action,
             expected=expected,
         )
@@ -146,6 +148,8 @@ def run_preview_application(
         )
     entry = {
         "server": target,
+        **({"membership_only": True} if action == "join_only" else {}),
+        **({"invitation_session": invitation_session} if invitation_session else {}),
         **access.receipt_fields(),
         "context": ports.local.digest(code),
         **fields(data),
@@ -181,7 +185,9 @@ def run_preview_application(
             prior = held_request(ports, cfg, target, code)
             if prior:
                 return prior
-            ports.local.applications.keep(cfg, entry)
+            ports.local.applications.keep(
+                cfg, {**entry, "last_status": "pending_approval"}
+            )
         return {
             "ok": True,
             "pending": True,

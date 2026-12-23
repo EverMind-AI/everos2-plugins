@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export function guideIndex(root, assistants) {
+export function guideIndex(root, assistants, version) {
   const registered = new Set(assistants.map(agent => agent.id));
   // Catch a package or an adapter added without a corresponding registration.
   for (const [location, markers] of [
@@ -26,10 +26,12 @@ export function guideIndex(root, assistants) {
       throw Error("Missing or invalid " + id + "/INSTALL.md");
     }
     const label = name.replace(/[\\[\]<>]/g, "\\$&");
-    return "[" + label + "](" + id + "/INSTALL.md)";
+    return "[" + label + "](https://github.com/EverMind-AI/everos2-plugins/blob/main/" + id + "/INSTALL.md)";
   });
   return [
     "<!-- BEGIN generated assistant guides -->",
+    "**EverOS `" + version + "`**",
+    "",
     links.join(" · "),
     "<!-- END generated assistant guides -->",
   ].join("\n");

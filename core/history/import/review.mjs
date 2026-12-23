@@ -96,7 +96,7 @@ export function previewDetails(context, previewId, numbers) {
       } catch { title_status = "changed"; }
     }
     const reason = item.blocked ? blockReason(item) : screen.reason;
-    return [{ number, title, title_status, reason,
+    return [{ number, title, title_status, reason, ...(item.partial ? { partial: item.partial } : {}),
       ...(reason === "privacy_hold" ? { privacy_signal: item.title && sensitive(item.title) ? "title" : "user_message" } : {}),
       short: item.messages_total > 0 && item.messages_total <= 2 }];
   });

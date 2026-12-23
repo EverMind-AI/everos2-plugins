@@ -303,7 +303,7 @@ function takeLiveWork({ config, sessionId, connKey }) {
  * AgentMemory version keys inside the state lock after verifying upload,
  * privacy, compaction, and connection generations did not change.
  */
-export async function recall(input, { config, debug }) {
+export async function recall(input, { config, debug, injectContext = true }) {
   const startedAt = Date.now();
   const event = sessionEvent(input);
   const prompt = event.prompt;
@@ -420,6 +420,8 @@ export async function recall(input, { config, debug }) {
     }
   }
 
+  // Capture-only adapters still need the same per-turn authorization.
+  if (!injectContext) return undefined;
   const agentOnly = config.memory === "agent_memory";
   const cachedStatus = validCachedStatus(scopedState, config);
   const useEnvelope = config.track !== "chat" && (agentOnly || supportsWorkQuery(cachedStatus, config.tier));

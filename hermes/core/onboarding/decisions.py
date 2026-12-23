@@ -44,8 +44,8 @@ def recording_choice(
         return RecordingDecision("ASK_USER", "shared_credential", field, value)
     if choice is False or choice == "cancel":
         return RecordingDecision("BLOCK", "cancelled", field, value)
-    if choice == "changed":
-        return RecordingDecision("BLOCK", "changed", field, value)
+    if choice in ("changed", "timed_out", "busy", "unanswered"):
+        return RecordingDecision("BLOCK", str(choice), field, value)
     if choice is not True and choice != "accept":
         return RecordingDecision("BLOCK", "unsupported", field, value)
     if not current:

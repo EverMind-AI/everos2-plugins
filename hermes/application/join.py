@@ -47,6 +47,7 @@ def run_redeem_invite(
     review: bool = False,
     confirm_project: Callable[[str, str, str, bool], bool] | None = None,
     offer_switch: bool = False,
+    invitation_session: str | None = None,
     action: str = "join",
     expected_target: str | None = None,
     expected_project: str | None = None,
@@ -86,6 +87,7 @@ def run_redeem_invite(
         if v
     }
     application = {
+        "invitation_session": invitation_session,
         "name": name,
         "expected_target": expected_target,
         "expected_project": expected_project,
@@ -162,6 +164,7 @@ def run_redeem_invite(
                     request.code,
                     local,
                     e,
+                    invitation_session=invitation_session,
                     action=action,
                     expected=expected,
                 )
@@ -170,6 +173,7 @@ def run_redeem_invite(
                 cfg,
                 request,
                 env=e,
+                invitation_session=invitation_session,
                 timeout=timeout,
                 action=action,
                 expected=expected,
@@ -278,6 +282,7 @@ def run_redeem_invite(
                 request.code,
                 cfg,
                 e,
+                invitation_session=invitation_session,
                 action=action,
                 expected=expected,
             )
@@ -296,6 +301,7 @@ def run_redeem_invite(
                 cfg,
                 request,
                 env=e,
+                invitation_session=invitation_session,
                 timeout=timeout,
                 action=action,
                 expected=expected,

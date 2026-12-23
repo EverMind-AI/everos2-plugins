@@ -61,7 +61,7 @@ export async function invokeSessionTool(toolName, args, { config, cwd, hostSessi
   async function callProjectTool(name, sent) {
     const res = await callEngineMcp(config, effectiveCwd, name, sent, signal);
     if (!res.ok || !sent?.project_id) return res;
-    const note = await afterProjectRead(config, sent.project_id, hostSessionId, name).catch(() => null);
+    const note = await afterProjectRead(config, sent.project_id, hostSessionId, name, res.text, sent).catch(() => null);
     if (!note?.introduction || includesCredential(note)) return res;
     return { ...res, text: res.text + "\n" + JSON.stringify(note) };
   }

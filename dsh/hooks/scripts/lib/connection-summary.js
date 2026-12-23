@@ -8,6 +8,22 @@ export function useChinese(config, env = process.env) {
   return config.lang === "zh" || (config.lang !== "en" && /^zh(?:[-_.]|$)/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || ""));
 }
 
+// Only the host can report an explicit refusal. A timeout or an interrupted
+// interaction must not be described as a decision by the person.
+export function incompleteChoice(answer, zh) {
+  const status = answer === "cancel" ? "cancelled" :
+    ["busy", "timed_out", "unsupported"].includes(answer) ? answer : "unanswered";
+  const words = {
+    cancelled: ["Cancelled.", "已取消。"],
+    busy: ["Another choice is still open.", "还有一项选择未完成。"],
+    timed_out: ["The time to choose expired.", "选择已超时。"],
+    unsupported: ["A private choice is unavailable here.", "这里暂时无法提供本人选择。"],
+    unanswered: ["No choice was confirmed.", "还没有确认选择。"],
+  };
+  return { ok: false, data: { status, submitted: false },
+    message: zh ? words[status][1] + "未提交，原设置不变。" : words[status][0] + " Nothing was submitted or changed." };
+}
+
 // Never use an ID as a display name, including an ID returned as its own name.
 export function displayName(row, key) {
   const value = typeof row?.name === "string" ? row.name.trim() : "";
@@ -17,7 +33,7 @@ export function displayName(row, key) {
 }
 
 export function connectionSummary(me, scope, {
-  key, zh = false, reused = false, joinedProject, sessionProject, hookGuide,
+  key, zh = false, reused = false, joinedProject, sessionProject, hookGuide, paused = false,
 } = {}) {
   const say = (en, cn) => zh ? cn : en;
   if (!sameIdentity({}, me)) return say("EverOS: identity unverified. Check your connection.", "暂时无法核实身份，请检查 EverOS 连接。");
@@ -41,18 +57,21 @@ export function connectionSummary(me, scope, {
   } else {
     const permitted = scope.project_ids === null ? null : new Set(scope.project_ids);
     const allowed = projects.filter(p => writable(p) && (!permitted || permitted.has(p.id)));
-    if (sessionProject === null) {
+    if (paused) {
+      parts.push(say("This conversation is not being recorded automatically.", "这段对话不会自动记录。"));
+    } else if (sessionProject === null) {
       parts.push(say("This conversation is outside projects.", "本次对话不属于任何项目。"));
     } else if (sessionProject !== undefined) {
       const matching = allowed.find(p => p.id === sessionProject);
       parts.push(matching
         ? say(`This conversation can use memory in ${projectName(matching) || "its project"}.`, `本次对话允许使用${projectName(matching) || "当前项目"}的记忆。`)
         : say("Automatic memory is paused for this project.", "当前项目未获自动记忆权限，已暂停记录。"));
-    } else if (scope.project_ids === null) {
-      parts.push(say("Conversations started in a linked repository or folder can be recorded in the matching project if you can edit it. This includes projects you join later.", "在绑定的仓库或目录里开始的对话，可自动记录到你能编辑的对应项目，包括以后加入的项目。"));
+    }
+    if (scope.project_ids === null) {
+      parts.push(say("New chats in a linked repository or folder can be recorded in the matching project when you can edit it, including projects you join later.", "在项目关联的仓库或目录里新开的对话，可自动记录到你能编辑的对应项目，包括以后加入的项目。"));
     } else if (!allowed.length) {
       parts.push(say("No project is currently eligible for automatic memory.", "当前没有已获自动记忆权限的项目。"));
-    } else {
+    } else if (sessionProject === undefined || paused) {
       const labels = allowed.map(projectName);
       const names = labels.length <= 3 && labels.every(Boolean) && new Set(labels).size === labels.length
         ? labels.join(say(", ", "、")) : say(`${allowed.length} approved projects`, `${allowed.length} 个已授权项目`);

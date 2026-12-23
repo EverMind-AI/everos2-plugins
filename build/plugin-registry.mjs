@@ -28,6 +28,11 @@ export const hosts = {
     name: "WorkBuddy", prefix: "everos ", filterSetup: true, foregroundHistory: true, managed: true,
     hooks: ["recall"], stop: true, prompt: true, wrapIO: true, genericReader: true, local: ["shared"],
   },
+  doubaowork: {
+    name: "Doubao Work", prefix: "everos ", filterSetup: true, foregroundHistory: true, managed: true,
+    personalZip: true, root: ["bridge.mjs", "probe.mjs"], hooks: ["hook.mjs"], stop: true,
+    local: ["trajectory.mjs"], transcript: "hooks/prompt-transcript",
+  },
   qwenwork: {
     name: "QwenWork", prefix: "everos ", filterSetup: true, foregroundHistory: true, managed: true,
     hooks: ["recall"], stop: true, prompt: true, bilingualSkills: true, local: ["flash.mjs"], baseTranscript: "hooks/prompt-transcript",
@@ -50,7 +55,7 @@ export const modules = {
   "compat": ["application-api", "approval-binding", "pairing", "pairing-store", "profile-choice", "connection", "join", "member-review"],
   "core/connection": ["profile-policy.cjs", "switch-connection", "connection-policy", "connect", "connection-summary", "profile-menu", "profiles"],
   "core/onboarding": ["browser-login", "browser-claim", "submit-review", "start-pairing", "redeem-invite", "join-transaction", "complete-invitation", "review-invitation", "handle-invitation", "claim-credential", "onboarding-outcome", "onboarding-tools", "private-input", "pending-join"],
-  "core/project": ["anchors", "project-init", "project-tools", "activity", "connectors"],
+  "core/project": ["anchors", "project-init", "project-tools", "activity", "connectors", "introduction"],
   "core/memory": ["capture-policy", "agent-memory", "agent-query", "compaction", "consolidate", "progress", "query", "recall", "session", "session-policy"],
   "core/history": ["history-owner", "sync-history"],
   "core/tools": ["invoke", "tool-access", "command-input", "commands", "session-project", "notice", "search", "workspace"],

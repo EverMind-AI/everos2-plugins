@@ -1,6 +1,6 @@
 # EverOS 2.0 for QwenWork Desktop (macOS)
 
-## Check
+## 1. Check
 
 Use Node.js 20 or later. Work in the trusted EverOS plugin bundle directory
 containing `scripts/install.mjs` and `qwenwork/`. In an EverOS source checkout
@@ -14,7 +14,7 @@ Check the active EverOS connector separately. Preserve user settings,
 disabled hooks and version pins. A successful check verifies the local
 runtime and hook registration. QwenWork controls which tools are enabled.
 
-## Install or update
+## 2. Install or update
 
 Run just the applicable command, then repeat the check above.
 
@@ -30,17 +30,23 @@ to load the file reported in `hosts.qwenwork.connector` (normally
 `~/.qwenworkcn/everos-runtime/mcp.json`). Use the existing connector when
 it points to the current runtime. If the user must perform the import,
 show them the file path and ask them to select it. Never request a key
-or the file contents in chat. Restart QwenWork after a change.
+or the file contents in chat.
 
-## Load and verify
+## 3. Verify this chat
 
-Verify that `everos_join` is available and call `everos_status` with `{}`.
-A `not_configured` result means the tools are ready for first use. Resume
-the original request in [CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md).
-Verify automatic recall and capture separately after a normal project turn.
-Report unobserved events as unverified. Do not create a test memory.
+Check for `everos_join` and call `everos_status` with `{}` in this chat.
+Compare `automation.loaded_version` with the intended release in
+[CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#prepare).
+An install result alone cannot establish the loaded revision.
+If current, resume the original request. `not_configured` confirms that
+the tool responds. Check automatic memory separately using results from
+the registered command hooks. Avoid test writes.
 
-## Recover
+## 4. Recover only if needed
+
+After a change, preserve progress and restart QwenWork only if needed.
+Check the active connector before asking for another import.
+Recheck step 3. Never improvise a bridge or save an invitation to disk.
 
 If hooks run but tools are missing, check the custom connector before
 reinstalling. If tools work but hooks do not run, review QwenWork’s hook

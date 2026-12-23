@@ -12,10 +12,11 @@ user-invocable: true
 
 ## After joining a project
 
-Only offer this once, in the relevant conversation, after confirming the
-person joined the named project and can write to it. Skip pending requests,
-read-only access, repeated invitations and unrelated chats. An explicit
-later request is fine. Do not change this conversation's project or memory settings.
+Offer this once, only when the plugin offers history for the verified
+writable project in this conversation. Skip progress checks, membership-only
+joins, pending requests, read-only access, repeated invitations and unrelated
+chats. Honor a later explicit request separately. Keep this conversation’s
+project and memory settings unchanged.
 
 Use `everos_project_history` in the current assistant with the verified
 `project_id` throughout. Do not ask the person to run a command.
@@ -43,9 +44,9 @@ Use `everos_project_history` in the current assistant with the verified
    fallback. On cancellation stop. Registration, upload and extraction are
    separate. Report actual progress as described below.
 
-If the tool is absent or reports a missing conversation ID, use this
-assistant's own bundled script below with
-the same two private choices. Never fall back after a decline or use
+If the tool is absent or cannot identify this conversation, defer the
+automatic offer. On an explicit request use this assistant’s own bundled
+script below with the same two private choices. Never fall back after a decline or use
 `--approved` for an invitation. Keep identifiers out of the chat.
 
 - Offer: `node "<skill-dir>/scripts/history.mjs" project-info --host qwenwork --project "<id>" --days 5`.
@@ -64,14 +65,14 @@ claiming an import started. Node.js 24+ supports compressed Codex/DSH logs
 and SQLite indexes (Antigravity, OpenCode, Hermes).
 
 The initiating host is qwenwork. The supported history sources are Claude
-Code, Codex, Antigravity, Pi, OpenCode, DSH, Hermes, WorkBuddy, QwenWork and Cursor CLI (Cursor IDE
+Code, Codex, Antigravity, Pi, OpenCode, DSH, Hermes, WorkBuddy, QwenWork, Doubao Work and Cursor CLI (Cursor IDE
 desktop `state.vscdb` and Cursor CLI tool results are not included; do not claim
 full Cursor IDE coverage). The program reads local logs; do not paste whole transcripts into the
 conversation or infer project ownership from their text.
 
 If the person names a single source for preview, pass its ID using
-`--source workbuddy` or `--source qwenwork`, for example. This does not
-change the initiating assistant. QwenWork Flash requires Node.js with SQLite.
+`--source workbuddy`, `--source doubaowork` or `--source qwenwork`, for example. This does not
+change the initiating assistant. Disclose each Doubao Work partial entry before confirmation. Only entries marked partial lack a final reply. QwenWork Flash requires Node.js with SQLite.
 
 ### Start
 

@@ -8,6 +8,14 @@ const TEAM = new Set(["read", "board", "current", "decide", "push", "wiki_create
 const WRITES = new Set(["decide", "push", "wiki_create", "task", "task_create", "task_update", "task_handoff", "task_deliver", "resolve", "retract"]);
 const isPersonalReadRef = (ref) => typeof ref === "string" && /^\s*(?:memory|session)\s*:/i.test(ref);
 
+export function projectRead(tool, args) {
+  if (tool === "read") {
+    return !isPersonalReadRef(args?.ref) && (!args?.refs ||
+      (Array.isArray(args.refs) && !args.refs.some(isPersonalReadRef)));
+  }
+  return ["board","current","navigation","wiki_index","wiki_read","wiki_search","tasks","search","memory_search"].includes(tool);
+}
+
 export function projectToolInput(tool, args, sid, config, { requireExplicitWrite = false } = {}) {
   const search = tool === "memory_search";
   const audit = tool === "memory_audit";

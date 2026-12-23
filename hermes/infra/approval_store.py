@@ -47,6 +47,7 @@ class ApprovalStore:
     introductions = staticmethod(applications.introductions)
     awaiting_introduction = staticmethod(applications.awaiting_introduction)
     claim_introduction = staticmethod(applications.claim_introduction)
+    claim_welcome = staticmethod(applications.claim_welcome)
 
     @staticmethod
     def read(cfg: ClientConfig) -> list[Record]:

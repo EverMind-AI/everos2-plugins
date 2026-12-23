@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-from ....assembly import service
+from ....assembly import local, service
 from ....core.tools.access import decide_tool_access
 from .automation import automation_review
 from .interaction import active_conversation
@@ -63,6 +63,9 @@ def join_tool(
     res = redeem_invite(
         review=True,
         offer_switch=True,
+        invitation_session=local.digest(sid)
+        if active_conversation(provider, sid, state["privacy_gen"])
+        else None,
         action=args.get("action", "join"),
         expected_project=args.get("expectedProject"),
         expected_target=args.get("expectedTarget"),
@@ -89,14 +92,23 @@ def join_tool(
         current, active, _ = provider._client_with_gen()
         if active:
             res.update(automation_review(current.lang, {}))
-            res.update(
-                welcome(
-                    current,
-                    data,
-                    pinned,
-                    active=lambda: active_conversation(
-                        provider, sid, state["privacy_gen"]
-                    ),
-                )
+            details = welcome(
+                current,
+                data,
+                pinned,
+                invitation_session=local.digest(sid),
+                active=lambda: active_conversation(
+                    provider, sid, state["privacy_gen"], expected_project=pinned
+                ),
             )
+            if details:
+                # Older native clients consume these top-level fields.
+                res.update(
+                    {
+                        k: v
+                        for k, v in details.items()
+                        if k not in ("source_status", "sources")
+                    }
+                )
+                res["welcome"] = details
     return json.dumps(res, ensure_ascii=False)

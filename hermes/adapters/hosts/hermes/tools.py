@@ -50,7 +50,10 @@ def handle_tool_call(
         args.keys() - {"purpose", "project_id"}
         or args.get("purpose", "status") not in ("status", "continue")
         or any(
-            not isinstance(v, str) or not v.strip() or service.includes_credential(v)
+            not isinstance(v, str)
+            or not v.strip()
+            or len(v) > 1024
+            or service.includes_credential(v)
             for v in args.values()
         )
     ):

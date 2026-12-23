@@ -1,6 +1,6 @@
 # EverOS 2.0 for OpenCode
 
-## Check
+## 1. Check
 
 Inspect the active [OpenCode plugin configuration](https://opencode.ai/docs/plugins/)
 for the EverOS entry, any disabled filters, and duplicate project or
@@ -9,7 +9,7 @@ and the tools loaded by the running server. Compare the active files
 with the official `opencode/` package when versions match. Keep user
 settings, identities, pins and deliberate disablement. Check Node.js 20+.
 
-## Install or update
+## 2. Install or update
 
 If missing, clone the official public plugin repository to an unused
 directory.
@@ -38,18 +38,21 @@ an independent copy for OpenCode unless a shared update was requested.
 git -C ~/.everos2/plugins-repo pull --ff-only
 ```
 
-## Load and verify
+## 3. Verify this chat
 
-Reload the affected server if its active revision is stale. Check the
-native `EverosPlugin` tool list for `everos_join` and call
-`everos_status` with `{}`. Even `not_configured` confirms a response.
-Return to [CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md).
-Verify identity independently of automatic recall and capture. Check
-`chat.message`, `experimental.chat.system.transform` and
-`session.idle` results. Leave missing evidence unverified. Verify saves
-through service results without test writes.
+Check for `everos_join` and call `everos_status` with `{}` in this chat.
+Compare `automation.loaded_version` with the intended release in
+[CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#prepare).
+An install result alone cannot establish the loaded revision.
+If current, resume the original request. `not_configured` confirms that
+the tool responds. Check automatic memory separately using results from
+`chat.message`, `experimental.chat.system.transform` and `session.idle`. Avoid test writes.
 
-## Recover
+## 4. Recover only if needed
+
+[Watched configuration changes](https://opencode.ai/docs/plugins/) reload
+automatically. Check first. Restart only a stale server and protect other work.
+Recheck step 3. Never improvise a bridge or save an invitation to disk.
 
 Resolve the file URL inside the running host. Check package exports,
 plugin load errors and permission settings. Avoid adding a second MCP

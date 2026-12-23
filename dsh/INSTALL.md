@@ -1,6 +1,6 @@
 # EverOS 2.0 for DeepSeek Harness
 
-## Check
+## 1. Check
 
 Identify the running DSH profile first. The examples use `tui`. For
 the web profile replace `tui` with `web` throughout. Inspect the active
@@ -9,7 +9,7 @@ installed revision, enabled state and active tools. Compare the installed
 files with the official `dsh/` package if versions match. Preserve
 identities, settings, disabled integrations and pins. Check Node.js 20+.
 
-## Install or update
+## 2. Install or update
 
 Skip a current copy. For a missing package, add the public repository
 to this profile.
@@ -30,18 +30,20 @@ dsh plugin --profile tui update everos2-plugins
 For a standalone directory, refresh the existing official `dsh/`
 package in place without adding a second copy.
 
-## Load and verify
+## 3. Verify this chat
 
-Reload the selected profile if its active revision is stale. Confirm
-the native tool registry includes `everos_join` and call
-`everos_status` with `{}`. A `not_configured` result confirms the tool
-is running. Return to [CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md).
-Verify identity, automatic recall and capture independently. Check
-`agent/pre-step`, `session/event` and `session/flush` results. Mark
-absent evidence unverified. Confirm saves using service results without
-test writes.
+Check for `everos_join` and call `everos_status` with `{}` in this chat.
+Compare `automation.loaded_version` with the intended release in
+[CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#prepare).
+An install result alone cannot establish the loaded revision.
+If current, resume the original request. `not_configured` confirms that
+the tool responds. Check automatic memory separately using results from
+`agent/pre-step`, `session/event` and `session/flush`. Avoid test writes.
 
-## Recover
+## 4. Recover only if needed
+
+Refresh only the stale profile with a supported control. Keep other profiles running.
+Recheck step 3. Never improvise a bridge or save an invitation to disk.
 
 Check the selected profile's startup diagnostics. The public repository
 declares `dsh/cordis.root.patch.yml` in its package manifest. The

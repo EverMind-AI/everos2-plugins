@@ -27,6 +27,8 @@ import {
   within,
 } from "./sources.mjs";
 
+import { discoverDoubao, doubaoStamp, doubaoMtime } from "../doubaowork/history.mjs";
+
 export { within };
 
 export function printable(value) {
@@ -153,6 +155,7 @@ export function stamp(target) {
   if (target && typeof target === "object") {
     const reader = historyReaderFor(target.host);
     if (reader === "opencode") return opencodeStamp(target);
+    if (reader === "doubaowork") return doubaoStamp(target);
     if (reader === "qwenwork") return qwenStamp(target);
     if (reader === "hermes") return hermesStamp(target);
     if (reader === "cursor") return cursorStamp(target);
@@ -167,6 +170,7 @@ export function stamp(target) {
 export function activityMtime(item) {
   const reader = historyReaderFor(item.host);
   if (reader === "opencode") return opencodeMtime(item);
+  if (reader === "doubaowork") return doubaoMtime(item);
   if (reader === "qwenwork") return qwenMtime(item);
   if (reader === "hermes") return hermesMtime(item);
   if (reader === "cursor") return cursorMtime(item);
@@ -222,6 +226,10 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
         try { agyCatalog(root, workspace, add, missing, recent, agentReview); }
         catch { warnings.push("Cannot read an Antigravity index. Check permissions and Node.js SQLite support."); }
       }
+      continue;
+    }
+    if (host === "doubaowork") {
+      for (const root of asArray(ownRoot)) discoverDoubao(root, workspace, add, warnings);
       continue;
     }
     if (host === "qwenwork") {

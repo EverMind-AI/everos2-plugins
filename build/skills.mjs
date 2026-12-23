@@ -1,8 +1,14 @@
+import fs from "node:fs";
 import { assistants } from "./plugin-registry.mjs";
 
 // Format instructions at build time. Installation never reads another host.
 export function renderSkill(host, name, text) {
   const options = assistants[host];
+  if (name === "everos-manage") {
+    if (text.match(/^\{\{onboarding\}\}$/gm)?.length !== 1) throw Error("Missing or duplicate onboarding instructions");
+    const guide = new URL("../adapters/hosts/common/onboarding.md", import.meta.url);
+    text = text.replace("{{onboarding}}", () => fs.readFileSync(guide, "utf8").trimEnd());
+  }
   if (options.managed && name === "everos-manage") {
     text = text.replace(/^  - Host entry syntax: .*$/m, "  - Host entry syntax: `everos <cmd>` (for example, `everos status`).");
   }
@@ -12,6 +18,20 @@ export function renderSkill(host, name, text) {
         "If the command times out, check status. Resume only when asked, using the same batch ID."
       : "Report the selected session count. Upload continues in a local background worker; " +
         "check status on request. Do not claim that extraction is complete.");
+  }
+  if (options.personalZip) {
+    const title = {
+      "everos-manage": "Manage EverOS", "project-memory": "EverOS project memory",
+      handoff: "EverOS handoff", "import-history": "Import supported history",
+    }[name];
+    text = text.replace(/^description: (.+)$/m, (_, description) => [
+      "description: " + JSON.stringify(description), "metadata:", "  display_name: " + title,
+      "  display_description: " + JSON.stringify(description.slice(0, 900)),
+    ].join("\n"));
+    if (name === "project-memory") text += "\nUse a verified EverOS project ID, never a Doubao project number. For original wording, use memory_search with the confirmed project_id, track=work, types=[\"message\"] and a short distinctive identifier. Verify the original via read.\n";
+    if (name === "everos-manage") text = text.replace(/^  - `sync .*$/m, "")
+      .replace("pause or resume recall, capture, and memory tools", "pause or resume automatic capture")
+      .replace("disable project/team tools", "avoid project/team tools");
   }
   if (options.bilingualSkills) {
     const [title, hint] = {

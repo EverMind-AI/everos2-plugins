@@ -4,6 +4,7 @@ import { pairingStatus, reviewMarker } from "#everos/authorization";
 import { selectTarget, targetUnchanged } from "#everos/target";
 import { startReview } from "#everos/review";
 import { switchOptions } from "#everos/interaction";
+import { incompleteChoice } from "./connection-summary.js";
 
 const changed = { ok: false, message: "The connection changed. Your invitation was not used. Check the current connection and try again." };
 const busy = { ok: false, message: "A connection request is already open. Finish it or cancel it before trying again." };
@@ -32,10 +33,9 @@ export async function chooseConnection({ config, target, rawCode, env, switchPro
   const selected = selectTarget(config, target, env);
   const prompt = switchOptions(config, target, env);
   const answer = await switchPrompt(prompt);
-  if (answer === "busy") return busy;
   if (!config.isCurrent() || !independent.isCurrent() || !sameService(config, env, selected, target)) return changed;
   if (answer === "here") return connectHere(independent, rawCode, env, target, selected, application);
-  if (answer !== "browser") return { ok: false, message: prompt.zh ? "已取消，原连接不变。" : "Cancelled. Your previous connection is unchanged." };
+  if (answer !== "browser") return incompleteChoice(answer, prompt.zh);
   return startReview({ code: rawCode, target, switching: { current: config.url, selected, application }, independent: true,
     baseline: reviewMarker(independent).baseline }, env);
 }

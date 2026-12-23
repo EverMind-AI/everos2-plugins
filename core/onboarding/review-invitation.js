@@ -74,7 +74,7 @@ export async function reviewInvitation({ config, access, expected, name, env, fe
   }
   if (legacy) return requestReview(config, target, code, reviewSecret, env, verified.subject);
   const row = { server: target, ...preview.binding, context: digest(code), join_only: only, ...receiptFields(data),
-    ...preview.labels, subject_id: verified.subject?.id };
+    ...preview.labels, subject_id: verified.subject?.id, origin: expected.origin };
   if (data.status === "rejected") return receipt("rejected");
   if (data.status === "pending_approval") {
     if (!config.key) return signIn;

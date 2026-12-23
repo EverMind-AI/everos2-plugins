@@ -1,6 +1,6 @@
 {
   "name": "@everos/dsh-plugin",
-  "version": "2.0.0-dev.0",
+  "version": "2.0.0-dev.1",
   "description": "EverOS 2.0 team and personal memory plugin for DeepSeek Harness (DSH / Cordis): native lifecycle recall, turn capture, session seal, and tools.",
   "license": "Apache-2.0",
   "type": "module",

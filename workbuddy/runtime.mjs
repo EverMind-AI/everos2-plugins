@@ -59,6 +59,7 @@ const files = [
   "hooks/scripts/lib/project-tools.js",
   "hooks/scripts/lib/activity.js",
   "hooks/scripts/lib/connectors.js",
+  "hooks/scripts/lib/introduction.js",
   "hooks/scripts/lib/capture-policy.js",
   "hooks/scripts/lib/agent-memory.js",
   "hooks/scripts/lib/agent-query.js",

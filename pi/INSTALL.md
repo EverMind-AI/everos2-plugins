@@ -1,6 +1,6 @@
 # EverOS 2.0 for Pi
 
-## Check
+## 1. Check
 
 Use `pi list` to inspect the configured package source and scope. Check
 the enabled extensions in the current session, the loaded revision and
@@ -8,7 +8,7 @@ any resource filters. Compare with the official `pi/` package when
 versions match. Keep identities, settings and pinned revisions. Respect
 deliberate exclusions. Check Node.js 20+.
 
-## Install or update
+## 2. Install or update
 
 For a missing [Pi package](https://docs.pi.dev/latest/packages), use
 the public repository root. It declares the EverOS extension and skills.
@@ -27,18 +27,21 @@ pi update https://github.com/EverMind-AI/everos2-plugins
 For a standalone local package, refresh the existing directory from
 the official `pi/` package. Avoid loading a second extension.
 
-## Load and verify
+## 3. Verify this chat
 
-Use `/reload` in Pi if the current session is stale. Check the active
-revision and registered tools. Find `everos_join` and call
-`everos_status` with `{}`. A `not_configured` response is enough to
-confirm that the tool runs. Continue with
-[CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md).
-Verify identity, automatic recall and capture separately. Check
-`before_agent_start` and `agent_end` results. Mark absent evidence
-unverified. Confirm saves with service results without test writes.
+Check for `everos_join` and call `everos_status` with `{}` in this chat.
+Compare `automation.loaded_version` with the intended release in
+[CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#prepare).
+An install result alone cannot establish the loaded revision.
+If current, resume the original request. `not_configured` confirms that
+the tool responds. Check automatic memory separately using results from
+`before_agent_start` and `agent_end`. Avoid test writes.
 
-## Recover
+## 4. Recover only if needed
+
+If this instance is stale, use [Pi’s reload control](https://docs.earendil.com/pi/latest/extensions)
+where available. Ask for `/reload` only if the host needs the user to run it.
+Recheck step 3. Never improvise a bridge or save an invitation to disk.
 
 Check the Pi extension loader for errors, a disabled resource, or
 filters excluding the extension or its tools. The repository root

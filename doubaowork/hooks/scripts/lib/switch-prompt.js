@@ -1,0 +1,72 @@
+// Only the MCP client can answer an elicitation. Tool arguments never authorize
+// a local choice. Keep consent responses and late replies out of the /mcp pipe.
+import { randomUUID } from "node:crypto";
+
+const prefix = "everos-switch-";
+
+// A dismissed form is not a refusal. Only a valid reply to this request can
+// authorize the operation or trigger the unsupported-method fallback.
+function answerFor({ jsonrpc, result, error }, choices) {
+  if (jsonrpc !== "2.0") return "unanswered";
+  if (error !== undefined) return result === undefined && error?.code === -32601 ? "browser" : "unanswered";
+  if (result?.action === "decline") return "cancel";
+  const content = result?.content;
+  if (result?.action !== "accept" || !content || typeof content !== "object" ||
+      Array.isArray(content) || Object.keys(content).length !== 1) return "unanswered";
+  if (choices) {
+    const index = choices.indexOf(content.selection);
+    return index < 0 ? "unanswered" : index;
+  }
+  return content.onlyHere === true ? "here" : content.onlyHere === false ? "cancel" : "unanswered";
+}
+
+export function switchPrompts(send) {
+  let enabled = false;
+  let active;
+
+  function finish(answer) {
+    if (!active) return;
+    const { timer, resolve } = active;
+    active = undefined;
+    clearTimeout(timer);
+    resolve(answer);
+  }
+
+  return {
+    close() { finish("unanswered"); enabled = false; },
+    receive(message) {
+      if (!message) return false;
+      if (message.method === "initialize") {
+        finish("unanswered");
+        const cap = message.params?.capabilities?.elicitation;
+        enabled = !!cap && typeof cap === "object" && !Array.isArray(cap) &&
+          (Object.keys(cap).length === 0 || !!cap.form && typeof cap.form === "object" && !Array.isArray(cap.form));
+      }
+      if (message.method === "notifications/cancelled" && active &&
+          message.params?.requestId === active.parent) {
+        finish("unanswered");
+        return true;
+      }
+      if (message.method !== undefined || typeof message.id !== "string" || !message.id.startsWith(prefix)) return false;
+      if (active?.id === message.id) finish(answerFor(message, active.choices));
+      return true;
+    },
+    ask(parent, { question, label, choices }) {
+      if (!enabled) return "browser";
+      if (active) return "busy";
+      return new Promise(resolve => {
+        const id = prefix + randomUUID();
+        active = { id, parent, choices, resolve, timer: setTimeout(() => finish("timed_out"), 90000) };
+        send({ jsonrpc: "2.0", id, method: "elicitation/create", params: {
+          message: question, requestedSchema: choices ? {
+            type: "object", properties: { selection: { type: "string", title: label, enum: choices } },
+            required: ["selection"],
+          } : {
+            type: "object", properties: { onlyHere: { type: "boolean", title: label } },
+            required: ["onlyHere"],
+          },
+        } });
+      });
+    },
+  };
+}

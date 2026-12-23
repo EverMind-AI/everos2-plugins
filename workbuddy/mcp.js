@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { loadedVersion } from "./hooks/scripts/lib/installation.js";
 import { inspectAutomation } from "./hooks/scripts/lib/automation.js";
 /**
  * The engine's MCP tools over stdio, for hosts that start MCP servers as
@@ -281,7 +282,7 @@ function answerLocally(message, reason = null, baseline = configSignature()) {
       result: {
         protocolVersion: message.params?.protocolVersion ?? "2024-11-05",
         capabilities: { tools: { listChanged: true } },
-        serverInfo: { name: "everos", version: "2.0.0" },
+        serverInfo: { name: "everos", version: loadedVersion },
       },
     };
   }
@@ -383,7 +384,7 @@ input.on("line", async (line) => {
           const publicData = publicJoinResult(result.data);
           if (publicData) {
             if (mcpClient.presentStatus) mcpClient.presentStatus(answer.result, publicData);
-            else answer.result.structuredContent = publicData;
+            else answer.result.structuredContent = result.welcome ? {...publicData, welcome:result.welcome} : publicData;
           }
         }
         process.stdout.write(`${JSON.stringify(answer)}\n`);
@@ -524,8 +525,14 @@ input.on("line", async (line) => {
       if (message?.method === "tools/call" && !answer.result?.isError && Array.isArray(answer.result?.content) &&
           message.params?.arguments?.project_id) {
         const id = message.params.arguments?.project_id;
-        const note = await afterProjectRead(cfg, id, callerSession(message.params._meta), message.params.name).catch(() => null);
-        if (note?.introduction && !includesCredential(note)) answer.result.content.push({ type:"text", text:JSON.stringify(note) });
+        const value = answer.result.structuredContent ?? answer.result.content[0]?.text;
+        const note = await afterProjectRead(cfg, id, callerSession(message.params._meta), message.params.name,
+          value, message.params.arguments).catch(() => null);
+        if (note?.introduction && !includesCredential(note)) {
+          answer.result.content.push({type:"text", text:JSON.stringify(note)});
+          if (answer.result.structuredContent && typeof answer.result.structuredContent === "object" &&
+              !Array.isArray(answer.result.structuredContent)) answer.result.structuredContent.welcome = note;
+        }
       }
       process.stdout.write(`${JSON.stringify(answer)}\n`);
     })

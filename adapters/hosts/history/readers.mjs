@@ -18,7 +18,10 @@ import {
   readPiSnapshot,
 } from "./sources.mjs";
 
+import { readDoubaoSnapshot } from "../doubaowork/history.mjs";
+
 const snapshots = {
+  doubaowork: readDoubaoSnapshot,
   pi: readPiSnapshot, opencode: readOpenCodeSnapshot, dsh: readDshSnapshot,
   hermes: readHermesSnapshot, cursor: readCursorSnapshot,
   workbuddy: readWorkBuddySnapshot, qwenwork: readQwenSnapshot,
@@ -30,7 +33,8 @@ export function sourceState(item, config, allowProject, sourceRoots = hosts) {
   const { host } = item;
   const control = host === "hermes" ? readHermesControlState(item, config, allowProject) : {};
   if (control.blocked) return control;
-  if (reader === "workbuddy" || reader === "qwenwork") {
+  if (reader === "doubaowork") control.noLiveReplay = true;
+  if (["workbuddy", "qwenwork", "doubaowork"].includes(reader)) {
     if (item.off) return { blocked: "transcript contains an off command" };
     control.personal = item.personal;
     control.checkRestrictedTurns = true;

@@ -27,6 +27,7 @@ AssistantId = Literal[
     "claude-code",
     "codex",
     "cursor",
+    "doubaowork",
     "dsh",
     "hermes",
     "opencode",

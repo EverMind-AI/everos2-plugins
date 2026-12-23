@@ -149,9 +149,14 @@ class Everos2Client:
         return self.me()
 
     def workspace(
-        self, method: str, route: str, body: dict[str, Any] | None = None
+        self,
+        method: str,
+        route: str,
+        body: dict[str, Any] | None = None,
+        *,
+        timeout: float = DEFAULT_TIMEOUT_S,
     ) -> dict[str, Any]:
-        return self._api(method, route, body=body, identity_headers={})
+        return self._api(method, route, body=body, identity_headers={}, timeout=timeout)
 
     def me(self, *, timeout: float = SHORT_TIMEOUT_S) -> dict[str, Any]:
         headers: dict[str, str] = {}
@@ -573,7 +578,9 @@ class MemoryOperations:
         return results.scope(self._client.assistant_scope(timeout=timeout))
 
 
-def workspace_request(client: MemoryOperations | Everos2Client, *args: Any) -> Any:
+def workspace_request(
+    client: MemoryOperations | Everos2Client, *args: Any, **kwargs: Any
+) -> Any:
     """Older and guarded clients provide the original workspace operation."""
     send = getattr(client, "_workspace_request", None) or client.workspace
-    return send(*args)
+    return send(*args, **kwargs)

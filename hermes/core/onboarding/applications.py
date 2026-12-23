@@ -46,7 +46,18 @@ def may_recheck(trigger: str, project_id: str | None) -> bool:
 
 
 def keep_for_resume(status: str) -> bool:
-    return status in ("pending_approval", "unverified", "needs_confirmation")
+    return status in (
+        "pending_approval",
+        "unverified",
+        "needs_confirmation",
+        "awaiting_confirmation",
+    )
+
+
+def saved_progress(row: Record) -> str:
+    """A retained receipt alone does not prove submission for administrator approval."""
+    state = row.get("last_status")
+    return state if isinstance(state, str) and keep_for_resume(state) else "unverified"
 
 
 def changed_application(
@@ -70,6 +81,8 @@ def changed_application(
 
 
 def progress_status(state: object) -> str:
+    if state in ("awaiting_confirmation", "needs_confirmation"):
+        return str(state)
     if state in ("pending_approval", "confirming"):
         return "pending_approval"
     if state in ("rejected", "denied"):

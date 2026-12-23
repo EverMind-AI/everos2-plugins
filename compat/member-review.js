@@ -3,7 +3,7 @@
 import { resolveInvitation } from "#everos/invitation";
 import { credentialStatus } from "#everos/identity";
 import { requestReview } from "#everos/review";
-import { displayName, useChinese } from "../core/connection/connection-summary.js";
+import { displayName, incompleteChoice, useChinese } from "../core/connection/connection-summary.js";
 import { receipt } from "../core/onboarding/review-invitation.js";
 import { redeemInvite } from "../core/onboarding/redeem-invite.js";
 
@@ -39,9 +39,10 @@ export async function reviewMembership({ config, target, code, member, switchPro
     const label = project.approval ? (zh ? "提交申请" : "Request access") : (zh ? "确认加入" : "Confirm join");
     const expires = Date.now() + 90000;
     const answer = await switchPrompt({ question, label, project: true });
-    if (!config.isCurrent() || Date.now() >= expires) return unavailable;
+    if (!config.isCurrent()) return unavailable;
+    if (Date.now() >= expires) return incompleteChoice("timed_out", zh);
     if (answer === "browser") return page(project);
-    if (answer !== "here") return { ok: false, message: zh ? "已取消，未提交。" : "Cancelled. Nothing was submitted." };
+    if (answer !== "here") return incompleteChoice(answer, zh);
     return await redeemInvite({ config, rawCode: access.code, url: target, env, fetchImpl, review: true, expectedMembership: project });
   } catch { return unavailable; }
 }

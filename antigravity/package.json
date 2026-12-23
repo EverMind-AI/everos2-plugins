@@ -1,6 +1,6 @@
 {
   "name": "everos-antigravity-plugin",
-  "version": "2.0.0-dev.0",
+  "version": "2.0.0-dev.1",
   "private": true,
   "description": "EverOS 2.0 memory plugin for Antigravity.",
   "type": "module",

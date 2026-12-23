@@ -85,7 +85,7 @@ export async function checkPairing(cfg, row, env, active, signal) {
   return withJoinLock(cfg.globalFile ?? cfg.clientConfig, undefined, () => {
     if (!active()) return { done: true };
     if (answer.status === "joined" && apply) answer = apply() ?? answer;
-    if (answer.status === "joined") rememberCompletion(cfg, answer);
+    if (answer.status === "joined" && !row.join_only) rememberCompletion(cfg, {...answer, origin:row.origin});
     if (!active() || answer.status === "joined") return { done: true };
     if (answer.status === "awaiting_confirmation") return { done: false };
     if (answer.status === "unverified" && !row.received) return { done: false, backoff: true };

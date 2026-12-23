@@ -37,7 +37,7 @@ function historySource(sourceHost, transcript, currentSession) {
 // Transcript format and the active session are separate capabilities. Reusing
 // a format must not read the original assistant's current-session identifier.
 const formats = {
-  workbuddy: { scanToTaggedMessages }, qwenwork: claudeTranscript,
+  doubaowork: { scanToTaggedMessages }, workbuddy: { scanToTaggedMessages }, qwenwork: claudeTranscript,
   "claude-code": claudeTranscript, codex: codexTranscript, antigravity: agyTranscript,
   pi: piTranscript, opencode: opencodeTranscript, dsh: dshTranscript, cursor: cursorTranscript,
 };

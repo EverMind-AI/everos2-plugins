@@ -10,7 +10,7 @@ import { deviceName, gitUserName, gitUserEmail, readProfiles, writeClientConfig 
 import { exchangeInvitation, savedIdentity } from "./onboarding-api.js";
 import { afterJoin, useChinese } from "./connection-summary.js";
 import { markOlderImports } from "./history-owner.js";
-import { applicationResult, digest, findApplication, holdForVerification, keepApplication, rememberCompletion, matchesReceipt, receiptFields } from "./pending-join.js";
+import { applicationNotice, applicationResult, digest, findApplication, holdForVerification, keepApplication, rememberCompletion, matchesReceipt, receiptFields } from "./pending-join.js";
 
 // A local receipt can identify the same one-time code, never authorize a key.
 function deviceReceipt(key, code) {
@@ -24,8 +24,12 @@ export const pendingApproval = "EverOS: waiting for admin approval. Your existin
 export function existingRequest(previous) {
   const status = previous.lastStatus ?? "pending_approval";
   return { ok: true, pending: true, data: applicationResult(previous, status),
-    message: status === "unverified" ? "EverOS: request result not verified. Check the original application with everos_status. Do not submit again." : pendingApproval };
+    message: status === "pending_approval" ? pendingApproval : applicationNotice([{ status }], false) };
 }
+
+// Only an explicit refusal proves a write failed. For an interrupted response,
+// preserve the recovery proof and tell the assistant to read, never replay.
+const uncertain = "EverOS: the submission result is unknown. Check the original request with everos_status. Do not resubmit.";
 
 async function checkSavedIdentity(config, target, fetchImpl, signal, service) {
   let subject = config.subject;
@@ -112,12 +116,14 @@ export async function redeemCode({ transaction, recovering = false, preview, sup
       });
     } catch (error) {
       const reason = error?.cause?.code ?? error?.name ?? "network error";
-      return { problem: "transport", reason: proof
-        ? "EverOS: the submission result is unknown. Check the existing application with everos_status. Do not resubmit."
+      return { problem: "transport", reason: preview
+        ? uncertain
         : `EverOS: cannot reach ${targetUrl} (${reason}). Check the network or VPN. A loopback address must be reachable on this computer.` };
     }
     if (proof && result.problem && result.definitive) keepApplication(config, preview, true);
-    if (proof && !result.problem) {
+    if (preview && result.problem && result.definitive === false) return { problem:"transport", reason:uncertain };
+    if (proof && !result.problem && result.data?.key && !result.data.key_reused &&
+        result.data.subject_id && matchesReceipt(preview, result.data) && service.validateReply(result.data, false)) {
       // Keep background status checks from claiming the same proof while /me runs.
       holdForVerification(config, { ...preview, proof, lastStatus: "unverified" });
     }
@@ -179,7 +185,8 @@ export async function redeemCode({ transaction, recovering = false, preview, sup
   }
   const { data } = reply;
   if (!data || (data.key_reused ? !sentAuth : !data.key) || !service.validateReply(data, sentAuth)) {
-    return { ok: false, message: `EverOS: unexpected redeem response from ${targetUrl}; credentials were not saved. Generate a fresh code and retry.` };
+    return { ok: false, message: preview ? uncertain :
+      `EverOS: unexpected redeem response from ${targetUrl}. Credentials were not saved. Check the original request before retrying.` };
   }
   if (preview && (!matchesReceipt(preview, data) || !data.subject_id || Boolean(data.key_reused) !== sentAuth ||
       (data.key_reused && data.key))) {
@@ -200,7 +207,7 @@ async function applyReceipt({ transaction, data, targetUrl, device, code, previe
   const status = service.status(data, device);
   const pending = status === "pending_approval";
   const row = { server: targetUrl, context: digest(code), ...service.binding, join_only: preview?.join_only, ...receiptFields(data),
-    project_name: preview?.project_name ?? label(data.project_name), proof };
+    project_name: preview?.project_name ?? label(data.project_name), proof, origin: preview?.origin };
   if (status !== "joined" && !pending) {
     return { ok: false, message: "EverOS: unrecognized invitation status. Check access before retrying." };
   }
@@ -270,14 +277,14 @@ async function applyReceipt({ transaction, data, targetUrl, device, code, previe
         return { ok: false, message: "EverOS: your identity changed. Check your saved application." };
       }
       keepApplication(current, { ...row, candidate: hold ? data.key : undefined });
-      const note = data.key_reused
+      const note = data.key_reused || hold
         ? (zh ? "原有连接和记忆范围保持不变。" : "Your existing access is unchanged.")
         : (zh ? "批准前不会自动记录。" : "Automatic memory stays off until approval.");
       return {
         ok: true, pending: true,
         data: { ...applicationResult(row, "pending_approval"), key_reused: Boolean(data.key_reused), kind: data.kind ?? "team_link" },
-        message: (zh ? `已提交${hasProject ? "项目" : ""}申请，正在等待管理员审批，无需重复提交。` :
-          `EverOS: request sent${hasProject ? " for the project" : ""}. Waiting for admin approval. No need to resubmit. `) + note + envOverrideNote,
+        message: (zh ? `已提交${hasProject ? "项目" : ""}申请，正在等待管理员审批。无需回报审批结果或重复提交。` :
+          `EverOS: request sent${hasProject ? " for the project" : ""}. Waiting for admin approval. No need to report approval or resubmit. `) + note + envOverrideNote,
       };
     }
     if (proof) keepApplication(config, row, true);

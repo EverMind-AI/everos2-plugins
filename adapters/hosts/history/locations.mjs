@@ -13,6 +13,7 @@ export function historyRoots(home, env = process.env) {
     dsh: env.DSH_HOME || path.join(home, ".dsh"),
     hermes: env.HERMES_HOME || path.join(home, ".hermes"),
     cursor: path.join(home, ".cursor"),
+    doubaowork: path.join(home, "Library/Application Support/DoubaoWork"),
     qwenwork: path.join(home, ".qwenworkcn"),
     workbuddy: env.WORKBUDDY_CONFIG_DIR || path.join(home, ".workbuddy-ai"),
   };
@@ -29,5 +30,6 @@ export const hostDirs = {
   hermes: "hermes",
   cursor: "cursor",
   workbuddy: "workbuddy",
+  doubaowork: "doubaowork",
   qwenwork: "qwenwork",
 };

@@ -174,6 +174,7 @@ def run_begin_login(
     env: dict[str, str],
     *,
     action: str = "join",
+    invitation_session: str | None = None,
     expected: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """A settings change during preview cannot move an invitation to a different server."""
@@ -289,6 +290,11 @@ def run_begin_login(
         ):
             state = {
                 "verifier": secrets.token_hex(32),
+                **(
+                    {"invitation_session": invitation_session}
+                    if invitation_session
+                    else {}
+                ),
                 "context": ports.service.request_context(code),
                 "labels": labels,
                 "project": ports.service.project_invitation(code),

@@ -92,10 +92,12 @@ export default function everosPiExtension(pi) {
             if (choices) {
               if (typeof ctx.ui.select !== "function") return "browser";
               const answer = await ctx.ui.select(question, choices);
-              return choices.includes(answer) && !signal?.aborted ? choices.indexOf(answer) : "cancel";
+              return choices.includes(answer) && !signal?.aborted ? choices.indexOf(answer) : "unanswered";
             }
             if (typeof ctx.ui.confirm !== "function") return "browser";
-            return await ctx.ui.confirm(label, question) === true && !signal?.aborted ? "here" : "cancel";
+            const answer = await ctx.ui.confirm(label, question);
+            if (signal?.aborted || typeof answer !== "boolean") return "unanswered";
+            return answer ? "here" : "cancel";
           },
         });
         if (!res.ok) throw new Error(res.text);
@@ -161,7 +163,8 @@ export default function everosPiExtension(pi) {
         } else {
           notify(await consumePrivateInput(input, config, async ({ question, label, project }) => {
             if (!project || !ctx.hasUI || !ctx.ui?.confirm) return "browser";
-            return await ctx.ui.confirm(label, question) === true ? "here" : "cancel";
+            const answer = await ctx.ui.confirm(label, question);
+            return answer === true ? "here" : answer === false ? "cancel" : "unanswered";
           }));
         }
       }

@@ -36,6 +36,7 @@ export async function redeemInvite({
   expectedProject,
   expectedTarget,
   expectedMembership,
+  origin,
   decision,
   config,
   cwd = process.cwd(),
@@ -46,7 +47,7 @@ export async function redeemInvite({
 }) {
   if (!["join", "join_only", "inspect"].includes(intent) || (expectedProject != null && !label(expectedProject)) ||
       (expectedTarget != null && !label(expectedTarget))) return { ok: false, message: "EverOS: check the action and target." };
-  const expected = { action: intent, expectedProject, expectedTarget, membership: expectedMembership };
+  const expected = { action: intent, expectedProject, expectedTarget, membership: expectedMembership, origin };
   const inspect = intent === "inspect";
   if (config.profileError || (config.needsApproval && !switchPrompt)) return { ok: false, message: onboarding(config, env) };
   if (review && intent === "join" && rawCode === "connections") {

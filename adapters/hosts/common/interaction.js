@@ -13,7 +13,10 @@ export async function askRecording(ask, { label, target, outside, enabled, zh },
   if (includesCredential(question) || question.includes(key)) throw Error("Unsafe recording prompt.");
   const change = outside ? enabled ? zh ? "关闭项目外记忆" : "Turn off personal memory" : zh ? "开启项目外记忆" : "Turn on personal memory" : zh ? "允许所有匹配的可写项目" : "Allow all matching writable projects";
   const choice = await ask?.({ question, label: zh ? "自动记忆" : "Automatic memory", choices: [change, zh ? "保持当前设置" : "Keep current settings"] });
-  return choice === 0 ? "accept" : choice === 1 || choice === "cancel" ? "cancel" : "unsupported";
+  if (!ask || choice === "browser") return "unsupported";
+  if (choice === 0) return "accept";
+  if (choice === 1 || choice === "cancel") return "cancel";
+  return ["busy", "timed_out"].includes(choice) ? choice : "unanswered";
 }
 
 export async function presentReview(result, env) {

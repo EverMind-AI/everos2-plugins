@@ -71,7 +71,7 @@ export async function agentPacket(preview, evidence, client, projects, matches) 
     }
     ids.add(entry.project_id);
     rows.push([number, entry.project_id, entry.host, entry.messages_total, new Date(entry.time).toISOString().slice(0, 16),
-      entry.prescreen.warning ?? "", ...parts]);
+      [entry.prescreen.warning, entry.partial].filter(Boolean).join(" "), ...parts]);
   });
   const backgrounds = await Promise.all([...ids].map(async id => {
     const name = clean(projects.find(p => p.id === id)?.name, 96) || id;

@@ -101,19 +101,14 @@ export async function readHookStatus(cwd) {
 }
 
 export function hookGuidance(status, surface, zh) {
-  if (status === "trusted") return "";
+  if (status !== "untrusted") return "";
   const desktop = zh ? "桌面端请打开「设置 → 钩子 → EverOS 2.0 Memory」" :
     "On desktop, open Settings → Hooks → EverOS 2.0 Memory";
   const cli = zh ? "命令行版请在 Codex 中输入 /hooks，选择 EverOS" :
     "In the CLI, enter /hooks and select EverOS";
   const where = surface === "desktop" ? desktop : surface === "cli" ? cli
     : [desktop, cli].join(zh ? "。" : ". ");
-  if (status === "disabled") return zh
-    ? "Codex 已禁用全部或部分 EverOS 钩子。" + where + "。请检查启用状态。"
-    : "Some or all EverOS hooks are disabled. " + where + ". Check which hooks are enabled.";
-  if (status === "untrusted") return zh
-    ? "EverOS 有待审核的钩子。" + where + "。如需自动记忆，请本人审核并信任后，在项目目录里新开对话。"
-    : "EverOS hooks need review. " + where + ". For automatic memory, review and trust them yourself, then start a new conversation in the project folder.";
-  return zh ? "暂时无法确认自动记忆是否就绪。" + where + "。请查看钩子状态。"
-    : "Automatic memory could not be verified. " + where + ". Check the hook status.";
+  return zh
+    ? "要使用自动记忆，还需你本人审核 EverOS。" + where + "，查看待审核项。"
+    : "Automatic memory needs your review. " + where + " to review EverOS.";
 }

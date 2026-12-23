@@ -88,10 +88,14 @@ def notice(progress: list[Record], *, zh: bool) -> str:
             "正在等待管理员审批，无需重新登录或重复申请。",
         ),
         "awaiting_confirmation": (
-            "Finish your personal verification on the private page.",
-            "请在本人核验页完成确认。",
+            "Submission is not confirmed. Finish your personal verification on the private page.",
+            "尚未确认提交，请在本人核验页完成确认。",
         ),
         "rejected": ("The request was declined.", "申请未获批准。"),
+        "approved": (
+            "The request was approved, but you do not currently have access to this project.",
+            "申请曾获批准，你目前没有该项目的访问权限。",
+        ),
         "revoked": ("The request was revoked or expired.", "原申请已撤销或失效。"),
         "needs_confirmation": (
             "Check the identity and destination on the original request before continuing.",

@@ -8,7 +8,7 @@ from dataclasses import replace
 from typing import Any
 
 from ..core.connection.addresses import normalize_url
-from ..core.connection.identity import valid_subject_id
+from ..core.connection.identity import matches_client, valid_subject_id
 from ..core.onboarding.applications import (
     changed_application,
     fields,
@@ -16,12 +16,47 @@ from ..core.onboarding.applications import (
     matches,
     may_recheck,
     progress_status,
+    saved_progress,
 )
-from ..core.project.access import project_access
+from ..core.project.access import project_access, valid_memberships
 from ..ports.client import SHORT_TIMEOUT_S, ClientConfig, EverosError
-from ..ports.onboarding import (
-    Onboarding,
-)
+from ..ports.onboarding import Onboarding
+from .guarded_client import GuardedClient
+
+
+def run_project_progress(
+    ports: Onboarding,
+    /,
+    cfg: ClientConfig,
+    client: GuardedClient,
+    identity: dict[str, Any],
+    project_id: str,
+    active: Callable[[], bool],
+) -> list[dict[str, Any]]:
+    """A past decision can explain missing access. It never grants access."""
+
+    def current() -> bool:
+        return active() and ports.local.profiles.inspect_client_config() == cfg
+
+    if (
+        not cfg.connected
+        or not project_id
+        or not valid_memberships(identity)
+        or not matches_client(identity, cfg)
+        or project_access(identity, project_id)
+        or client.url != cfg.url
+        or client.key != cfg.key
+    ):
+        return []
+    try:
+        if not current():
+            return []
+        status = ports.service.workspace(client).latest_application(project_id)
+        if not status or not current():
+            return []
+    except (EverosError, OSError, ValueError):
+        return []
+    return [{"project_id": project_id, "status": status, "current_access": None}]
 
 
 def held_request(
@@ -37,16 +72,12 @@ def held_request(
                 continue
             data = {"server": server, "status": "needs_confirmation"}
         else:
-            last = row.get("last_status", "pending_approval")
-            status = (
-                last if last in ("pending_approval", "unverified") else "unverified"
-            )
-            data = ports.service.public(row, status)
+            data = ports.service.public(row, saved_progress(row))
         return {
             "ok": True,
             "pending": True,
             "data": data,
-            "message": "Check the original application via everos_status. Do not resubmit.",
+            "message": ports.host.notice([data], zh=ports.host.language(cfg.lang)),
         }
     return None
 
@@ -107,7 +138,12 @@ def run_claim_application(
         progress = progress_status(data.get("status"))
         if progress == "pending_approval":
             row.update(fields(data))
-        if progress in ("pending_approval", "rejected", "revoked"):
+        if progress in (
+            "pending_approval",
+            "rejected",
+            "revoked",
+            "needs_confirmation",
+        ):
             return ports.service.public(row, progress)
     # A retry may hold a provisional key from a consumed request. Revalidate
     # the same proof and target before using it, without claiming again.
@@ -315,9 +351,7 @@ def _recheck(
                 return {"status": "needs_confirmation"}
         row = store.reserve_check(cfg, record)
         if row is None:
-            return ports.service.public(
-                record, record.get("last_status", "pending_approval")
-            )
+            return ports.service.public(record, saved_progress(record))
 
     def current() -> bool:
         now = ports.local.profiles.inspect_client_config(
@@ -360,6 +394,9 @@ def _recheck(
 
     with ports.local.exclusive(lock_file, join=True):
         if not current() or not verified or result["status"] == "needs_confirmation":
+            # Preserve the original target and revision. A repeat invitation
+            # must not report an older approval state while review is required.
+            row["last_status"] = "needs_confirmation" if verified else "unverified"
             if not store.save_check(cfg, row, release=True):
                 return unknown
             return (
@@ -368,6 +405,7 @@ def _recheck(
                 else ports.service.public(row, "needs_confirmation")
             )
         if result["status"] == "joined" and writes and not writes[0]():
+            row["last_status"] = "needs_confirmation"
             store.save_check(cfg, row, release=True)
             return ports.service.public(row, "needs_confirmation")
         row.pop("check_until", None)
@@ -376,6 +414,8 @@ def _recheck(
             cfg,
             row,
             remove=not keep_for_resume(result["status"]),
-            completed=result if result["status"] == "joined" else None,
+            completed=result
+            if result["status"] == "joined" and not row.get("membership_only")
+            else None,
         )
         return result

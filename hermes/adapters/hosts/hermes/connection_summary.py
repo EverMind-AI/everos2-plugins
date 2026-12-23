@@ -153,8 +153,8 @@ def connection_summary(
         if ids is not None:
             parts.append(
                 say(
-                    "This connection keeps its previous limits. In connection settings you can keep them or allow every matching project you can edit. This affects anyone sharing this credential.",
-                    "这条连接沿用原范围。在连接设置里可以保留原范围，或改为自动记录所有匹配且可编辑的项目。共用这把密钥的助手也会一起变更。",
+                    "Previous project limits still apply. Changing them affects all assistants using the same key.",
+                    "仍沿用原有项目范围。变更会影响共用这把密钥的所有助手。",
                 )
             )
         if personal:
@@ -163,14 +163,21 @@ def connection_summary(
                     "This conversation is outside projects.", "本次对话不属于任何项目。"
                 )
             )
+            if not scope["outside_projects"] and projects:
+                parts.append(
+                    say(
+                        "You can still ask about project progress.",
+                        "你仍可直接询问项目进展。",
+                    )
+                )
         elif session_project:
             matching = next((p for p in allowed if p["id"] == session_project), None)
             if matching:
                 label = project_name(matching)
                 parts.append(
                     say(
-                        f"This conversation can use memory in {label or 'its project'}.",
-                        f"本次对话允许使用{label or '当前项目'}的记忆。",
+                        f"This conversation is eligible for automatic memory in {label or 'its project'}.",
+                        f"这段对话已关联{label or '当前项目'}，符合自动记录条件。",
                     )
                 )
             else:
@@ -183,8 +190,8 @@ def connection_summary(
         elif ids is None:
             parts.append(
                 say(
-                    "Project memory applies only in matching projects you can edit.",
-                    "项目记忆仅适用于匹配且你可编辑的项目。",
+                    "New conversations in linked repositories or folders can be recorded in projects you can edit, including projects you join later.",
+                    "在项目关联的仓库或目录里新开的对话，可自动记录到你能编辑的对应项目，包括以后加入的项目。",
                 )
             )
         elif not allowed:

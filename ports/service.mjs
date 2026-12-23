@@ -25,6 +25,6 @@ export const ServiceAdapter = {
  */
 export const MemoryClient = {
   "memory-client": ["assistantScope", "createClient", "originalSessionPage", "deadline", "describeError"],
-  projects: ["projectClient", "projectOperations"],
+  projects: ["projectClient", "projectOperations", "projectSources"],
   "history-api": ["historyClient", "historyContext", "importClient", "reviewExcerpts"],
 };

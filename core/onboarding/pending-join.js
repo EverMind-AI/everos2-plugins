@@ -30,6 +30,28 @@ export function hasIntroduction(config, row) {
   catch { return false; }
 }
 
+export function sessionOrigin(sessionId) {
+  return typeof sessionId === "string" && /^[a-zA-Z0-9_:.~-]{1,256}$/.test(sessionId) &&
+    !/^(?:unknown|default|undefined|null)$/i.test(sessionId)
+    ? digest(sessionId) : undefined;
+}
+
+// Reuse the existing two-field receipt format, also understood by older
+// assistants. The conversation digest is scoped to this exact completion.
+const originId = (id, origin) => digest(JSON.stringify(["origin", id, origin]));
+export function originalConversation(config, sessionId) {
+  const origin = sessionOrigin(sessionId);
+  const unrelated = () => false;
+  if (!origin || !config.clientConfig) return unrelated;
+  try {
+    const saved = new Map(records(config).filter(r => r.completed).map(r => [r.completed,r.introduced]));
+    return row => {
+      const id = completionId(row);
+      return id && saved.get(id) === false && saved.get(originId(id, origin)) === true;
+    };
+  } catch { return unrelated; }
+}
+
 // Called under the cross-process join lock. Preserve the consumed bit even
 // on an identical invitation or a lost browser acknowledgement.
 export function rememberCompletion(config, row, introduce = false) {
@@ -39,7 +61,12 @@ export function rememberCompletion(config, row, introduce = false) {
   const known = items.find(r => r.completed === id);
   if (known && (known.introduced || !introduce)) return false;
   if (known) known.introduced = true;
-  else items.push({completed:id, introduced:introduce});
+  else {
+    items.push({completed:id, introduced:introduce});
+    if (!introduce && /^[a-f0-9]{64}$/.test(row.origin)) {
+      items.push({completed:originId(id, row.origin), introduced:true});
+    }
+  }
   saveRecords(config, items);
   return true;
 }
@@ -48,6 +75,30 @@ export function claimIntroduction(config, row) {
   return withJoinLock(config.globalFile ?? config.clientConfig, AbortSignal.timeout(2500), () => {
     if (!config.isCurrent?.() || row.server !== config.url) return false;
     return hasIntroduction(config, row) && rememberCompletion(config, row, true);
+  });
+}
+
+// Do not hold the join lock during reads. Recheck the conversation under
+// that lock, then reserve independent presentation and history receipts.
+// An old introduced:true already covered both in previous releases.
+export function claimWelcome(config, row, current, {present, history, personal}) {
+  return withJoinLock(config.globalFile ?? config.clientConfig, AbortSignal.timeout(2500), () => {
+    if (!config.isCurrent?.() || row.server !== config.url || !current()) return null;
+    const id = completionId(row);
+    const items = records(config);
+    const marker = items.find(r => r.completed === id);
+    if (!marker || marker.introduced) return null;
+    const historyId = digest(JSON.stringify(["history", id]));
+    const personalId = digest(JSON.stringify(["personal", id]));
+    const offer = history && !items.some(r => r.completed === historyId);
+    const prompt = personal && !items.some(r => r.completed === personalId);
+    if (present) marker.introduced = true;
+    else {
+      if (offer) items.push({completed:historyId, introduced:true});
+      if (prompt) items.push({completed:personalId, introduced:true});
+    }
+    if (present || offer || prompt) saveRecords(config, items);
+    return {history:offer, personal:prompt};
   });
 }
 
@@ -82,7 +133,7 @@ export function applicationNotice(progress, zh) {
     awaiting_confirmation: ["仍需本人核验，尚未确认提交。请从本次工具结果的「本人核验 / Verify」打开核验页。", "Waiting for personal verification. Submission is unconfirmed. Use the private Verify link in the original tool result."],
     rejected: ["申请未获批准。", "The request was declined."],
     revoked: ["原申请已撤销或已失效。", "The request was revoked or expired."],
-    needs_confirmation: ["身份或目标已变，请重新核对原申请。", "Your identity or destination changed. Review the original request."],
+    needs_confirmation: ["还需核对原申请的身份和目标，请勿重复提交。", "Verify the identity and destination of the original request. Do not reapply."],
     unverified: ["暂时无法核实原申请，请稍后查进度，无需重复申请。", "Could not verify your request. Check progress later without reapplying."],
   };
   const messages = new Set(progress.filter(row => row.status !== "joined")
@@ -213,7 +264,9 @@ async function recheck({config, env, fetchImpl, signal}, record, claim) {
     const valid = current();
     if (!valid || signal.aborted || answer.status === "needs_confirmation" ||
         (verify && answer === unknown)) {
-      // In particular, never rebase a failed rekey onto the new credential.
+      // Update the progress label only. Never rebase a failed rekey onto the
+      // new credential or claim that a prior approval is still pending.
+      if (valid) saved.lastStatus = signal.aborted ? "unverified" : answer.status;
       saveRecords(cfg, rows);
       return !valid ? applicationResult(row, "needs_confirmation") : signal.aborted ? unknown : answer;
     }
@@ -221,7 +274,7 @@ async function recheck({config, env, fetchImpl, signal}, record, claim) {
     if (answer.status === "joined" && apply) answer = apply() ?? answer;
     const terminal = !["pending_approval", "unverified", "awaiting_confirmation", "needs_confirmation"].includes(answer.status);
     keepApplication(cfg, { ...row, lastStatus: answer.status }, terminal);
-    if (answer.status === "joined" && !row.join_only) rememberCompletion(cfg, answer);
+    if (answer.status === "joined" && !row.join_only) rememberCompletion(cfg, {...answer, origin:row.origin});
     return answer;
   });
 }

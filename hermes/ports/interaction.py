@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Literal, Protocol
 
-Choice = Literal["accept", "cancel", "unavailable", "changed"]
+Choice = Literal[
+    "accept", "cancel", "unavailable", "changed", "busy", "timed_out", "unanswered"
+]
 
 
 class Interaction(Protocol):

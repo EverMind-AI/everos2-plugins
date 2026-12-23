@@ -1,6 +1,6 @@
 # EverOS 2.0 for Cursor
 
-## Check
+## 1. Check
 
 Identify Cursor IDE or the interactive CLI from the running host. Check
 the enabled plugin and active project settings for an existing EverOS
@@ -9,7 +9,7 @@ Compare with the official `cursor/` package if the version is unchanged.
 Keep identities, user settings and other plugins. Respect pins, disabled
 integrations and project policies. Check Node.js 20+.
 
-## Install or update
+## 2. Install or update
 
 **IDE.** Skip a current copy. For a missing plugin, use `/add-plugin`
 with `https://github.com/EverMind-AI/everos2-plugins`. Select EverOS
@@ -31,17 +31,20 @@ the EverOS files when updating. Preserve unrelated configuration.
   `.cursor/hooks/node.sh` path. Start interactive `agent` with
   `CURSOR_PLUGIN_ROOT` set to that absolute `.cursor` directory.
 
-## Load and verify
+## 3. Verify this chat
 
-Reload the affected window or CLI session only if needed. Verify the
-active source and tool list. Check for `everos_join` and call
-`everos_status` with `{}`. A `not_configured` reply confirms tool
-availability. Resume [CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md).
-Check identity separately from automatic recall and capture. Verify
-prompt and stop events independently from MCP. Mark missing evidence
-unverified. Confirm saves from service results without test writes.
+Check for `everos_join` and call `everos_status` with `{}` in this chat.
+Compare `automation.loaded_version` with the intended release in
+[CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#prepare).
+An install result alone cannot establish the loaded revision.
+If current, resume the original request. `not_configured` confirms that
+the tool responds. Check automatic memory separately using results from
+prompt and stop events. Avoid test writes.
 
-## Recover
+## 4. Recover only if needed
+
+Reload only the affected IDE window or CLI session if it still runs the old copy.
+Recheck step 3. Never improvise a bridge or save an invitation to disk.
 
 If tools are missing, inspect the EverOS MCP launch path and the Node.js
 runtime seen by Cursor. For missing events inspect the active hook file,

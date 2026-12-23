@@ -206,7 +206,7 @@ export async function preview(context, workspacePath, days, { agentReview = fals
     sessions: entries.map((e, index) => ({ number: index + 1, prescreen: e.prescreen,
       suggested_project_name: e.prescreen.suggested_project_id ?
         safeLabel(projects.find(p => p.id === e.prescreen.suggested_project_id)?.name) : null,
-      source_key: e.source_key, host: e.host, source_session_id: e.id,
+      source_key: e.source_key, host: e.host, source_session_id: e.id, ...(e.partial ? { partial: e.partial } : {}),
       last_active_at: Number.isFinite(e.time) && Math.abs(e.time) <= 8.64e15 ? new Date(e.time).toISOString() : null,
       destination: e.destination ?? "blocked", project_id: e.project_id ?? null, reason: e.reason,
       project_name: e.project_id ? safeLabel(projects.find(p => p.id === e.project_id)?.name || e.project_id) : null,

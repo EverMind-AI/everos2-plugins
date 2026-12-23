@@ -3,7 +3,7 @@
 import { overrides } from "./config.js";
 import { createHash } from "node:crypto";
 import { load as loadProfile } from "./profile-access.js";
-import { useChinese } from "./connection-summary.js";
+import { incompleteChoice, useChinese } from "./connection-summary.js";
 import { includesCredential } from "./credentials.js";
 import { applyProfileChoice, label } from "./profiles.js";
 import { pairingStatus, reviewMarker } from "./pairing-worker.js";
@@ -54,12 +54,11 @@ export async function chooseSaved(config, env, switchPrompt) {
     const { startReview } = await import("./join-review.js");
     return startReview({ profiles: menu.snapshot, baseline: reviewMarker(config).baseline }, env);
   }
-  const cancelled = { ok: false, message: menu.zh ? "已取消，原连接不变。" : "Cancelled. Saved connections are unchanged." };
   const row = Number.isSafeInteger(index) && menu.rows[index];
-  if (!row) return cancelled;
+  if (!row) return incompleteChoice(index, menu.zh);
   if (row.action === "forget") {
     const answer = await switchPrompt({ question: row.title + "?", label: menu.zh ? "确认移除" : "Confirm local removal" });
-    if (answer !== "here") return cancelled;
+    if (answer !== "here") return incompleteChoice(answer === "browser" ? "unsupported" : answer, menu.zh);
   }
   const result = await menu.apply(index);
   // A tool may report the outcome, never the person's list or private selection.

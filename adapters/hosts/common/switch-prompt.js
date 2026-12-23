@@ -4,6 +4,22 @@ import { randomUUID } from "node:crypto";
 
 const prefix = "everos-switch-";
 
+// A dismissed form is not a refusal. Only a valid reply to this request can
+// authorize the operation or trigger the unsupported-method fallback.
+function answerFor({ jsonrpc, result, error }, choices) {
+  if (jsonrpc !== "2.0") return "unanswered";
+  if (error !== undefined) return result === undefined && error?.code === -32601 ? "browser" : "unanswered";
+  if (result?.action === "decline") return "cancel";
+  const content = result?.content;
+  if (result?.action !== "accept" || !content || typeof content !== "object" ||
+      Array.isArray(content) || Object.keys(content).length !== 1) return "unanswered";
+  if (choices) {
+    const index = choices.indexOf(content.selection);
+    return index < 0 ? "unanswered" : index;
+  }
+  return content.onlyHere === true ? "here" : content.onlyHere === false ? "cancel" : "unanswered";
+}
+
 export function switchPrompts(send) {
   let enabled = false;
   let active;
@@ -17,30 +33,22 @@ export function switchPrompts(send) {
   }
 
   return {
-    close() { finish("cancel"); enabled = false; },
+    close() { finish("unanswered"); enabled = false; },
     receive(message) {
       if (!message) return false;
       if (message.method === "initialize") {
-        finish("cancel");
+        finish("unanswered");
         const cap = message.params?.capabilities?.elicitation;
         enabled = !!cap && typeof cap === "object" && !Array.isArray(cap) &&
           (Object.keys(cap).length === 0 || !!cap.form && typeof cap.form === "object" && !Array.isArray(cap.form));
       }
       if (message.method === "notifications/cancelled" && active &&
           message.params?.requestId === active.parent) {
-        finish("cancel");
+        finish("unanswered");
         return true;
       }
       if (message.method !== undefined || typeof message.id !== "string" || !message.id.startsWith(prefix)) return false;
-      if (active?.id === message.id) {
-        const content = message.result?.content;
-        const accepted = message.jsonrpc === "2.0" && !message.error &&
-          message.result?.action === "accept" && content && Object.keys(content).length === 1;
-        if (accepted && active.choices) {
-          const index = active.choices.indexOf(content.selection);
-          finish(index < 0 ? "cancel" : index);
-        } else finish(accepted && content.onlyHere === true ? "here" : message.error?.code === -32601 ? "browser" : "cancel");
-      }
+      if (active?.id === message.id) finish(answerFor(message, active.choices));
       return true;
     },
     ask(parent, { question, label, choices }) {
@@ -48,7 +56,7 @@ export function switchPrompts(send) {
       if (active) return "busy";
       return new Promise(resolve => {
         const id = prefix + randomUUID();
-        active = { id, parent, choices, resolve, timer: setTimeout(() => finish("cancel"), 90000) };
+        active = { id, parent, choices, resolve, timer: setTimeout(() => finish("timed_out"), 90000) };
         send({ jsonrpc: "2.0", id, method: "elicitation/create", params: {
           message: question, requestedSchema: choices ? {
             type: "object", properties: { selection: { type: "string", title: label, enum: choices } },

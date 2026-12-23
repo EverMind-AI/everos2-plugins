@@ -8,13 +8,16 @@ import { checkAssistantSource, provider, validateCore } from "./bindings.mjs";
 import { fileURLToPath } from "node:url";
 import { assistants, entries, hosts, lib } from "./plugin-registry.mjs";
 import { guideIndex } from "./assistant-guides.mjs";
+import { releaseVersion, syncVersions } from "./plugin-version.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dependencies = validateCore();
 const args = process.argv.slice(2);
-if (args.length > 1 || args.length && !["--check", "--build"].includes(args[0])) {
-  throw Error("Use sync-shared.mjs [--check|--build]. Edit the shared source or host adapter.");
+if (args.length && !["--check", "--build"].includes(args[0]) ||
+    args.length > 1 && !(args.length === 3 && args[0] === "--check" && args[1] === "--after")) {
+  throw Error("Use sync-shared.mjs [--check [--after VERSION]|--build]. Edit the shared source or host adapter.");
 }
+const version = releaseVersion(root, args[2]);
 const build = args[0] === "--build";
 const issues = [], writes = [];
 
@@ -48,12 +51,15 @@ function generated(file, content) {
 function section(file, pattern, replacement) {
   const source = fs.readFileSync(path.resolve(root, file), "utf8");
   if (source.match(pattern)?.length !== 1) throw Error("Invalid registry section in " + file);
-  const text = source.replace(pattern, () => replacement);
+  const text = source.replace(pattern, typeof replacement === "function" ? replacement : () => replacement);
   generated(file, text);
   return text;
 }
-section("CONNECT.md", /^<!-- BEGIN generated assistant guides -->$[\s\S]*?^<!-- END generated assistant guides -->$/gm,
-  guideIndex(root, loginAgents));
+const index = guideIndex(root, loginAgents, version);
+for (const guide of ["CONNECT.md", "CONNECT.zh-CN.md"]) {
+  section(guide, /^<!-- BEGIN generated assistant guides -->$[\s\S]*?^<!-- END generated assistant guides -->$/gm, index);
+}
+syncVersions(root, plugins, version, section);
 checkHistoryRegistration();
 generated("scripts/desktop-skills.mjs", fs.readFileSync(path.join(root, "adapters/hosts/desktop/skills.mjs"), "utf8"));
 const managed = plugins.filter(id => assistants[id].managed);
@@ -81,6 +87,11 @@ function render(host, source, output, targets) {
     const destination = targets.get(resolved);
     if (!destination) throw Error("Unbound dependency " + source + " -> " + resolved);
     text = text.slice(0, start + 1) + relative(output, destination) + text.slice(end - 1);
+  }
+  if (source === "adapters/hosts/common/installation.js") {
+    const marker = "/* embedded release */ pluginVersion()";
+    if (!text.includes(marker)) throw Error("Missing loaded plugin version marker");
+    return text.replace(marker, JSON.stringify(version));
   }
   if (output.endsWith("/SKILL.md")) return renderSkill(host, output.split("/")[1], text);
   if (output === "runtime.mjs") {

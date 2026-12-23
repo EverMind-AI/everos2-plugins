@@ -47,6 +47,11 @@ export function localState(item, config, { allowProject = false, sourceRoots } =
         return { blocked: "session belongs to another connection or spans connections" };
       }
       const { state } = applyConnectionScope(detail.state, key);
+      // Some offline formats cannot recover stable IDs for previously captured turns.
+      if (control.noLiveReplay && (Object.keys(state.turnAuth ?? {}).length ||
+          (state.destination === "auto" && (state.wrote || state.hasEngineTurns)))) {
+        return { blocked: "Session already handled by a live hook" };
+      }
       if (control.checkRestrictedTurns && Object.values(state.turnAuth ?? {}).some(turn => turn.denied)) {
         return { blocked: "Session contains restricted turns" };
       }

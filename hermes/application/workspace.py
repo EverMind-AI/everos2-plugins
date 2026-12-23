@@ -18,6 +18,7 @@ from ..core.project.workspace import (
 from ..core.tools.workspace import PROJECT_TOOLS
 from ..ports.interaction import Interaction
 from ..ports.onboarding import Onboarding
+from .interaction import incomplete_choice
 
 
 class Workspace:
@@ -107,6 +108,10 @@ class Workspace:
                 "status": "cancelled",
                 "message": "Cancelled. Nothing changed.",
             }
+        if pending := incomplete_choice(
+            str(choice) if choice is not None else "unanswered"
+        ):
+            return pending
         if (
             choice == "unavailable"
             and present

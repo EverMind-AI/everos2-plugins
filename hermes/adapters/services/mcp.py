@@ -9,6 +9,26 @@ from typing import Any
 from ...ports.service import Record
 from .privacy import includes_credential, includes_invitation
 
+_DENIED = ("forbidden", "unauthorized", "unauthenticated", "permission_denied")
+
+
+def project_material(response: Record) -> Record | None:
+    """A read refusal takes precedence over material from the other source."""
+    if response.get("denied"):
+        return {"denied": True}
+    try:
+        row = json.loads(response.get("text", ""))
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(row, dict):
+        return None
+    row = row.get("structuredContent", row)
+    if not isinstance(row, dict):
+        return None
+    if row.get("code") in _DENIED:
+        return {"denied": True}
+    return row if response.get("ok") is True else None
+
 
 def public_message(text: str, key: str, fallback: str) -> str:
     """Do not echo a credential returned by an upstream service."""
@@ -26,6 +46,8 @@ def public_message(text: str, key: str, fallback: str) -> str:
 def tool_reply(status: int, payload: Any, request_id: int, key: str) -> Record:
     """Allow unwrapped legacy replies, but reject conflicting or malformed envelopes."""
     invalid = {"ok": False, "text": "EverOS: could not verify the tool response."}
+    if status in (401, 403):
+        invalid["denied"] = True
     if not isinstance(payload, dict):
         return invalid
     if (
@@ -41,6 +63,12 @@ def tool_reply(status: int, payload: Any, request_id: int, key: str) -> Record:
         text = message if isinstance(message, str) and message else f"HTTP {status}"
         return {
             "ok": False,
+            **(
+                {"denied": True}
+                if status in (401, 403)
+                or (isinstance(error, dict) and error.get("code") in _DENIED)
+                else {}
+            ),
             "text": public_message(f"EverOS: {text}", key, invalid["text"]),
         }
     result = payload.get("result")
@@ -64,6 +92,9 @@ def tool_reply(status: int, payload: Any, request_id: int, key: str) -> Record:
         for b in blocks
     ]
     text = "\n".join(texts).strip() or json.dumps(result, ensure_ascii=False)
+    details = result.get("structuredContent")
+    if isinstance(details, dict) and details.get("code") in _DENIED:
+        return {**invalid, "denied": True}
     if not public_message(text, key, ""):
         return invalid
     return {"ok": not result.get("isError", False), "text": text}

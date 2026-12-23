@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import os
 from urllib.parse import quote, urlencode
 
 from ...core.project.workspace import WorkspaceError
-from ...ports.client import EverosError
+from ...ports.client import SHORT_TIMEOUT_S, EverosError
 from ...ports.memory import Record
+from ...ports.workspace import ObservedRead
 from .connectors import _FIELDS, _summary, connector_progress
+from .endpoints import configured_endpoints, valid_gateway
 from .memory import Everos2Client, MemoryOperations, workspace_request
+from .project_sources import project_sources
+from .registry import service_for
 
 
 def _project(pid: str) -> str:
@@ -25,6 +30,32 @@ class ProjectOperations:
 
     def project(self, pid: str) -> Record:
         return workspace_request(self._client, "GET", _project(pid))
+
+    def latest_application(self, pid: str) -> str | None:
+        """The applicant endpoint returns up to fifty rows, newest first."""
+        target = self._client.url
+        gateway, _ = configured_endpoints(os.environ)
+        if not valid_gateway(gateway, target):
+            return None
+        path = service_for(target, gateway).own_requests_path
+        if not path:
+            return None
+        response = workspace_request(self._client, "GET", path, timeout=SHORT_TIMEOUT_S)
+        rows = response.get("items") if isinstance(response, dict) else None
+        if not isinstance(rows, list):
+            return None
+        for row in rows[:50]:
+            if not isinstance(row, dict):
+                return None
+            if row.get("project_id") == pid:
+                status = row.get("status")
+                if status == "pending":
+                    return "pending_approval"
+                return status if status in ("approved", "rejected") else None
+        return None
+
+    def introduction(self, pid: str, prior: ObservedRead | None = None) -> Record:
+        return project_sources(self._client, pid, prior)
 
     def create(self, name: str) -> Record:
         return workspace_request(self._client, "POST", "/projects", {"name": name})

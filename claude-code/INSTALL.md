@@ -1,61 +1,63 @@
 # EverOS 2.0 for Claude Code
 
-## Check
+## 1. Check this profile
 
-Use the current Claude Code profile. Inspect the marketplace source,
-installation scope, enabled state and version. Check the active chat's
-tool list separately. Compare installed files with the official
-`claude-code/` package if versions match but revisions differ.
+Use Node.js 20+. In this Claude Code profile inspect the official source,
+scope, enabled state and installed version. Compare with the release in
+[CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#prepare).
+Keep existing identities, settings and other assistants. Respect pins,
+managed policies and disabled plugins. Stop on source or scope conflicts.
 
 ```sh
 claude plugin marketplace list --json
 claude plugin list --json
 ```
 
-Keep existing settings, identities and other plugins. Stop on conflicting
-sources. Respect intentional disablement, managed policies and pins.
-Check that the host can run Node.js 20+.
+## 2. Install or update only as needed
 
-## Install or update
-
-For a fresh installation, add the official marketplace only if missing.
+For a missing marketplace or plugin, run only the missing step.
 
 ```sh
 claude plugin marketplace add EverMind-AI/everos2-plugins
 claude plugin install everos@everos2 --scope user
 ```
 
-Skip current installs. For an older copy from that marketplace, refresh
-and update in the **existing** scope. Replace `user` with the actual
-scope when necessary.
+For an outdated official plugin, keep its existing scope throughout.
+Substitute that scope for `user`.
 
 ```sh
 claude plugin marketplace update everos2
 claude plugin update everos@everos2 --scope user
 ```
 
-## Load and verify
+Recheck the installed files. Older `2.0.0-dev.0` builds shared a version.
+Compare the enabled copy’s manifest and `mcp.js` with the refreshed official
+`claude-code/` package. Only if the installed files are still stale,
+unmodified and a verified replacement is ready, use
+[`--keep-data`](https://code.claude.com/docs/en/plugins/cli-reference#plugin-uninstall)
+with `claude plugin uninstall everos@everos2 --scope user --keep-data`
+and immediately reinstall in that scope. If preservation is uncertain,
+stop. Never reinstall to fix a stale chat or missing approvals.
 
-Use [Claude Code's plugin controls](https://code.claude.com/docs/en/plugins/install)
-to reload changes. If required, ask the user to run `/reload-plugins`
-in this conversation. Verify the loaded revision, check that
-`everos_join` is listed and call `everos_status` with `{}`.
-`not_configured` is a working tool. Continue with
-[CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md).
-Check identity, automatic recall and capture independently. Look for
-actual prompt and stop event results. Without execution evidence say
-unverified. Confirm writes from service results, never by adding test data.
+## 3. Check this conversation
 
-## Recover
+Look for `everos_join` and call `everos_status` with `{}` here. Compare
+`automation.loaded_version` with the intended release and `automation.disk_version`.
+A legacy response without this evidence cannot establish the loaded revision.
+If current, resume the original request in CONNECT.md. `not_configured`
+means the tool works. Continue even if automatic memory still needs review.
 
-- If an unchanged development version masked an update, compare the
-  enabled copy with the refreshed source. Only for a confirmed stale,
-  unmodified copy with the replacement ready, use
-  `claude plugin uninstall everos@everos2 --scope user --keep-data`
-  followed by the install command in that same scope. Reload once.
-- Check `/plugin` for load errors and `/mcp` for the EverOS server.
-  Check `/hooks` for missing or disabled handlers. Leave mandatory trust
-  and permission decisions to the user, then recheck. If only automatic
-  memory is limited, continue with the available tools.
-- Preserve progress on host errors. Restart only if the active client
-  cannot load the updated plugin in this conversation.
+## 4. If tools are missing or stale
+
+Check the enabled installation and Node.js path. Use a supported host action
+when available. Leave permission reviews to the user.
+
+- **Desktop, Agent SDK or `-p`.** [Reload cannot add a plugin MCP server](https://code.claude.com/docs/en/plugins/cli-reference#sessions-without-an-interactive-terminal).
+  If the new server is needed, go straight to one new session in the same
+  project. Skip the reload prompt.
+- **Interactive terminal.** If supported, use [`/reload-plugins`](https://code.claude.com/docs/en/plugins/cli-reference#reloads-that-change-mcp-tools)
+  once. Ask the user only if the host requires it. Never force a reload.
+  If the host defers changes, use a new session.
+
+Recheck step 3. Never launch a separate MCP client, write an invitation
+file or script, or repeat an application. Resume from status first.

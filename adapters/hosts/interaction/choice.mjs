@@ -17,11 +17,14 @@ export async function nativeChoice({ question, choices }) {
       const program = [
         "on run argv",
         "set response to display dialog (item 1 of argv) with title \"EverOS\" buttons {item 3 of argv, item 2 of argv} default button 1 giving up after 80",
-        "if (gave up of response) is false and (button returned of response) is (item 2 of argv) then return \"accept\"",
+        "if (gave up of response) then return \"timed_out\"",
+        "if (button returned of response) is (item 2 of argv) then return \"accept\"",
+        "return \"cancel\"",
         "end run",
       ].join("\n");
       const { stdout } = await run("/usr/bin/osascript", ["-e", program, question, accept, cancel], options);
-      return stdout.trim() === "accept" ? 0 : "cancel";
+      const reply = stdout.trim();
+      return reply === "accept" ? 0 : ["timed_out", "cancel"].includes(reply) ? reply : "unanswered";
     }
     if (process.platform === "linux" && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
       await run("/usr/bin/zenity", ["--question", "--title=EverOS", "--no-markup", "--default-cancel", "--timeout=80",
@@ -34,10 +37,11 @@ export async function nativeChoice({ question, choices }) {
       options.env.EVEROS_QUESTION = question;
       const { stdout } = await run(process.env.SystemRoot + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
         ["-NoProfile", "-NonInteractive", "-Command", prompt], options);
-      return stdout.trim() === "Yes" ? 0 : "cancel";
+      return stdout.trim() === "Yes" ? 0 : stdout.trim() === "No" ? "cancel" : "unanswered";
     }
   } catch (error) {
-    if (error.code === 1 || error.killed) return "cancel";
+    if (error.killed || (process.platform === "linux" && error.code === 5)) return "timed_out";
+    if (error.code === 1) return "unanswered";
   }
   return "unavailable";
 }
@@ -46,7 +50,9 @@ export async function askPerson(ask, prompt) {
   let choice = ask ? await ask(prompt) : "browser";
   if (choice === "browser") choice = await nativeChoice(prompt);
   if (choice === "busy") throw new Error("Another choice is open. Finish that choice before continuing.");
+  if (choice === "timed_out") throw new Error("The time to choose expired. No change was made.");
   if (choice === "unavailable") throw new Error("A private confirmation is unavailable here. Skip history for now or try from your local assistant.");
+  if (choice === "unanswered") throw new Error("No choice was confirmed. Nothing changed.");
   return choice === 0;
 }
 

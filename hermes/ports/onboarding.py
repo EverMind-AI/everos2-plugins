@@ -87,11 +87,27 @@ class Applications(Protocol):
         completed: Record | None = None,
         checking: bool = False,
     ) -> None: ...
-    def awaiting_introduction(self, cfg: ClientConfig, data: Record) -> bool: ...
+    def awaiting_introduction(
+        self, cfg: ClientConfig, data: Record, *, invitation_session: str | None = None
+    ) -> bool: ...
     def introductions(
-        self, cfg: ClientConfig, data: Record, identity: Record
+        self,
+        cfg: ClientConfig,
+        data: Record,
+        identity: Record,
+        *,
+        invitation_session: str | None = None,
     ) -> list[str]: ...
     def claim_introduction(self, cfg: ClientConfig, data: Record) -> bool: ...
+    def claim_welcome(
+        self,
+        cfg: ClientConfig,
+        data: Record,
+        *,
+        present: bool,
+        history: bool,
+        personal: bool,
+    ) -> Record | None: ...
 
 
 @dataclass(frozen=True)

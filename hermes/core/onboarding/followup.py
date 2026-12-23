@@ -34,7 +34,8 @@ def relevant_invitation(
         not cfg.connected
         or joined.get("status") != "joined"
         or joined.get("server") != cfg.url
+        or joined.get("already_joined")
         or current_project
+        and (project_id or not continuing)
         and current_project != project_id
-        and not continuing
     )

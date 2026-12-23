@@ -1,11 +1,17 @@
 # EverOS 2.0 plugins for Codex and other coding agents
 
-**[Connect to EverOS 2.0](CONNECT.md)** · [Join by invitation](CONNECT.md#connect) · [Verify access](CONNECT.md#verify)
+**[Connect to EverOS 2.0](CONNECT.md)** · [中文译稿](CONNECT.zh-CN.md) · [Join by invitation](CONNECT.md#connect) · [Verify access](CONNECT.md#verify)
 
 Send the original invitation to the coding assistant you want to use.
 To join only in a browser, open the invitation yourself. If you have no
 invitation, ask your assistant to connect to EverOS and choose a sign-in
 or give it your service address. Keep permanent keys out of chat.
+
+If an older plugin blocks the invitation before the assistant can read it,
+send “Update the EverOS plugin for this assistant” separately. Once the
+current tools are available, resend the invitation once only if the original
+was lost and you know no application was submitted. For an existing or
+uncertain application, ask the assistant to check its progress.
 
 ## Set up your assistant
 
@@ -23,6 +29,7 @@ authorizes a history scan or upload.
 |---|---|---|---|
 | **Claude Code** | `claude-code` | `claude plugin marketplace add EverMind-AI/everos2-plugins`<br>`claude plugin install everos@everos2 --scope user` | Intranet fallback: `claude plugin marketplace add https://<engine>/plugins/marketplace.json` |
 | **Codex** | `codex` | [Install the EverOS 2.0 plugin](CONNECT.md#prepare) from the official marketplace or a trusted local package. | Review automatic memory separately in [Codex desktop or CLI](codex/INSTALL.md). |
+| **Doubao Work (macOS)** | `doubaowork` | [Install or update Doubao Work](doubaowork/INSTALL.md) | Upload the personal plugin ZIP and configure the stdio connector. Use MCP for lookups. |
 | **WorkBuddy AI Desktop (macOS)** | `workbuddy` | [Install or update WorkBuddy](workbuddy/INSTALL.md) from a local plugin bundle. | Restart Desktop after installing MCP and command hooks. |
 | **QwenWork Desktop (macOS)** | `qwenwork` | [Install or update QwenWork](qwenwork/INSTALL.md) from a local plugin bundle. | Restart Desktop for automatic recall and capture. To expose explicit tools, import the generated MCP JSON through the custom connector UI. |
 | **Cursor** | `cursor` | Cursor IDE: `/add-plugin` with `https://github.com/EverMind-AI/everos2-plugins` (uses `.cursor-plugin/marketplace.json`)<br>`cursor-agent` interactive CLI: use the project installation below; native `--plugin-dir` has a hook limitation on the verified version | Uses `.cursor-plugin/marketplace.json` + `.cursor-plugin/plugin.json` + `hooks/hooks.json` (v1) + `mcp.json`. |
@@ -34,7 +41,7 @@ authorizes a history scan or upload.
 
 **WorkBuddy and QwenWork skills:** The installer adds `everos-manage`,
 `handoff`, `project-memory` and `import-history` to the desktop profile.
-Both desktops can start a review of ten sources, including WorkBuddy
+Both desktops can start a review of eleven sources, including WorkBuddy
 project logs and QwenWork Flash Desktop history. Review the
 session list and destinations before sharing.
 The installer refuses to overwrite a conflicting skill. Uninstall preserves
@@ -163,7 +170,8 @@ under `XDG_DATA_HOME` (default `~/.local/share/opencode`), DSH plain and
 multi-frame `.jsonl.zstd` logs under `DSH_HOME` (default `~/.dsh`), Hermes
 SQLite (`state.db`) segments under `HERMES_HOME` (default `~/.hermes`),
 WorkBuddy project JSONL under `WORKBUDDY_CONFIG_DIR` (default `~/.workbuddy-ai`),
-QwenWork Flash SQLite under `~/.qwenworkcn/.harness/flash-cli/qwenwork/`, and
+QwenWork Flash SQLite under `~/.qwenworkcn/.harness/flash-cli/qwenwork/`,
+[Doubao Work local records](doubaowork/INSTALL.md), and
 Cursor CLI sessions (`meta.json` + `agent-transcripts/*.jsonl`) under
 `~/.cursor` (CLI only; Cursor IDE desktop `state.vscdb` and Cursor CLI tool
 results are not included). Only sessions with a local transcript and an
@@ -372,12 +380,18 @@ It never grants Codex hook trust or signs anyone in. After setup, follow
 | `missing` | Run `prepare` for the requested assistant, subject to host permissions. |
 | `disabled` | Let the user decide whether to enable it. |
 | `source_conflict` | Review the registered source with the user. Keep it unchanged. |
+| `revision_mismatch` | Keep the installed files. Verify the source and follow the [Claude Code](claude-code/INSTALL.md) or [Codex](codex/INSTALL.md) guide to update an older official copy in place. |
 | `review_hooks` | For automatic memory, review **EverOS 2.0 Memory** in desktop **Settings → Hooks** or use `/hooks` in the CLI. |
 | `hooks_unknown` | Hook readiness is unknown. [Check the relevant interface](codex/INSTALL.md) before relying on capture. |
 | `enabled` | Check identity and memory access with `everos_status`. |
 | `cli_missing` or `check_failed` | Resolve the host issue before attempting installation. |
 
-For `prepare`, success means installed and enabled. For `check`, exit code
+For `prepare`, success means installed and enabled. When the host reports
+a path, `revision` compares the local package and installed scripts. An
+`unknown` result means the comparison was unavailable. Neither this check
+nor `installedVersion` tells you which version the current chat loaded.
+Use `everos_status` inside that chat for `automation.loaded_version`.
+For `check`, exit code
 1 can also mean that the plugin is installed and the hooks need review.
 Inspect the host state before deciding what to do.
 
@@ -418,8 +432,11 @@ node install.mjs <prepare|install|update|uninstall|check> [--hosts claude-code,c
 | `uninstall` | remove the plugin and the marketplace | the same; the hook trust entries stay in `config.toml` |
 | `check` | writes nothing | writes nothing; also checks the hooks are trusted |
 
-The plugin's version string does not change between commits, so a host's own
-`update` keeps the copy it has; `update` therefore installs it again.
+Each new public plugin release has a distinct version. Older releases
+shared `2.0.0-dev.0`. Compare the enabled files with the reviewed source
+if the revision is ambiguous. An installation report cannot prove that
+the current conversation loaded that code. Follow the selected host’s
+[installation guide](CONNECT.md#prepare) before repairing an older copy.
 
 **Output.** stdout carries exactly one JSON line; progress goes to stderr:
 
@@ -479,19 +496,19 @@ claude plugin uninstall everos@everos2 --scope user
 claude plugin marketplace remove everos2
 ```
 
-Installed from a local directory, the plugin loads in place from
-`$MP/claude-code`: edits take effect at the next session start (or
-`/reload-plugins`), nothing to update.
+For a local source, compare the enabled copy with `$MP/claude-code`.
+[Claude Code’s active interface](claude-code/INSTALL.md) determines whether
+a refresh can load changed tools or a new session is required.
 
 ```bash
 codex plugin marketplace add "$MP"            # again: exit 0, "already added"
 codex plugin add everos@everos2               # again: re-copies the plugin
-node "$MP/scripts/codex-trust-hooks.mjs"      # trust the six hooks (see below)
+# Review pending hooks in Codex when prompted.
 # status
 codex --disable remote_plugin plugin list --marketplace everos2 --json   # "installed": [{"pluginId": "everos@everos2", "enabled": true, ...}]
 node "$MP/scripts/codex-trust-hooks.mjs" --check   # exit 0: all six trusted; 1: not
 # update after the plugin changed
-codex plugin add everos@everos2 && node "$MP/scripts/codex-trust-hooks.mjs"
+codex plugin add everos@everos2
 # uninstall
 codex plugin remove everos@everos2
 codex plugin marketplace remove everos2       # a second run exits 1, "not configured"
@@ -503,9 +520,8 @@ leaves this decision to the user. The separate maintenance commands
 `install.mjs install`, `install.mjs update` and `codex-trust-hooks.mjs`
 can request trust through `codex app-server`
 (no model call): `hooks/list`, then `config/batchWrite` of
-`hooks.state."<key>".trusted_hash`. Codex writes the entries into `config.toml`
-itself; they stay there after an uninstall. Trusting is the user's decision:
-use this only with explicit approval to trust those hooks.
+`hooks.state."<key>".trusted_hash`. Codex retains these entries in `config.toml`
+after an uninstall. Leave manual trust decisions to the user.
 
 The MCP server needs nothing more: Codex starts it with only the variables named
 in `env_vars` (`EVEROS_AUTH__CLIENT_CONFIG`, `EVEROS_URL`, `EVEROS_KEY`,

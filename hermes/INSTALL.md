@@ -1,6 +1,6 @@
 # EverOS 2.0 for Hermes Agent
 
-## Check
+## 1. Check
 
 Use the running profile's `HERMES_HOME`. Inspect `hermes plugins list`,
 the installed `everos` source and version, and the currently loaded
@@ -10,7 +10,7 @@ match. Keep user profiles, identities and settings intact. Respect
 disabled providers and pins. Hermes can select one external memory
 provider at a time. Get the user's choice before replacing another.
 
-## Install or update
+## 2. Install or update
 
 Skip a current installation. Install the official Python provider
 when missing.
@@ -40,18 +40,21 @@ memory:
   provider: everos
 ```
 
-## Load and verify
+## 3. Verify this chat
 
-Reload the provider if needed. If this runtime requires a restart,
-preserve progress and restart only the affected Hermes session.
-Verify the active provider and revision. Check for `everos_join`, then
-call `everos_status` with `{}`. Even `not_configured` confirms a tool
-response. Continue with [CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md).
-Check identity, automatic recall (`prefetch`) and capture (`sync_turn`)
-independently. Mark missing execution evidence unverified. Require
-service confirmation for saves without writing test memories.
+Check for `everos_join` and call `everos_status` with `{}` in this chat.
+Compare `automation.loaded_version` with the intended release in
+[CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#prepare).
+An install result alone cannot establish the loaded revision.
+If current, resume the original request. `not_configured` confirms that
+the tool responds. Check automatic memory separately using results from
+`prefetch` and `sync_turn`. Avoid test writes.
 
-## Recover
+## 4. Recover only if needed
+
+Check the active provider. If needed, use supported refresh controls
+or restart only the affected Hermes session. Preserve existing progress.
+Recheck step 3. Never improvise a bridge or save an invitation to disk.
 
 If the plugin is installed but inactive, check the selected profile,
 provider selection, plugin load errors and tool filters. Leave any
