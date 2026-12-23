@@ -1,7 +1,8 @@
-import { automaticDestination } from "./session.js";
+import { automaticDestination, workspaceLocation } from "./session.js";
+import { recordingEnabled } from "./session-policy.js";
 import { gitOutput } from "./git.js";
 import { ACTIVITY_MAX_PATHS, AGENT_NAME, GIT_TIMEOUT_MS } from "./constants.js";
-import { readState, engineSessionIdFor, updateState } from "./state.js";
+import { readState, engineSessionIdFor, mutateState, sessionIdFor, updateState } from "./state.js";
 
 /**
  * What a session is working on right now, told to its project's collab after
@@ -49,41 +50,56 @@ export function gitWork(cwd, git = defaultGit) {
  * Report the session's activity, keep what the engine answers for the next
  * recall, and return it (null when nothing was reported).
  */
-export async function reportActivity(client, { hostSessionId, dataDir, cwd, signal, debug, git }) {
+export async function reportActivity(client, { hostSessionId, dataDir, cwd, signal, debug, git, guard, stillCurrent }) {
   const state = readState(dataDir, hostSessionId);
   if (state.destination === "personal") {
     if (state.live || state.liveShown) updateState(dataDir, hostSessionId, { live: undefined, liveShown: undefined });
     return null;
   }
   const projectId = state.project?.id;
-  if (!projectId || !state.upload) return null;
-  const allowed = await automaticDestination(client, { hostSessionId, dataDir, cwd, signal }).catch(() => null);
-  if (!allowed?.unrestricted && allowed?.project?.id !== projectId) return null;
-  const work = gitWork(cwd, git) ?? { branch: null, base_sha: null, paths: [] };
+  const session = state.engineSessionId || sessionIdFor(hostSessionId);
+  const current = candidate =>
+    stillCurrent?.() !== false && !signal?.aborted && recordingEnabled(candidate) && !candidate.targetPaused &&
+    candidate.destination !== "personal" && candidate.project?.id === projectId &&
+    (candidate.engineSessionId || sessionIdFor(hostSessionId)) === session &&
+    (candidate.privacyGen ?? 0) === (guard?.privacyGen ?? state.privacyGen ?? 0) &&
+    candidate.connKey === (guard?.connKey ?? state.connKey);
+  if (!projectId || !current(state)) return null;
+  const me = await client.me(signal).catch(() => null);
+  if (!me) return null;
+  const allowed = await automaticDestination(client, { hostSessionId, dataDir, cwd, me, signal }).catch(() => null);
+  if (signal?.aborted || (!allowed?.unrestricted && allowed?.project?.id !== projectId)) return null;
+  // Project membership authorizes the session, but only a fresh anchor
+  // match authorizes publishing metadata from the current checkout.
+  const checkout = await workspaceLocation(client, { cwd, me, signal }).catch(() => null);
+  const work = (checkout?.project?.id === projectId ? gitWork(cwd, git) : null)
+    ?? { branch: null, base_sha: null, paths: [] };
   // Re-check upload/destination right before sending so a concurrent /everos:off
   // or /everos:personal during gitWork never leaks branch/paths.
-  const fresh = readState(dataDir, hostSessionId);
-  if (!fresh.upload || fresh.destination === "personal" || fresh.project?.id !== projectId) return null;
-  const session = engineSessionIdFor(dataDir, hostSessionId);
+  if (!current(readState(dataDir, hostSessionId))) return null;
   let out;
   try {
     out = await client.reportActivity(projectId, { session, agent: AGENT_NAME, ...work }, signal);
   } catch (error) {
-    debug(`activity report failed: ${error.message}`);
+    debug?.(`activity report failed: ${error.message}`);
     return null;
   }
   const others = (out?.overlaps ?? []).filter((o) => o.session !== session);
   const candidates = out?.task ? [] : out?.candidates ?? [];
-  updateState(dataDir, hostSessionId, {
-    live: { project: projectId, session, overlaps: others, candidates, holds: out?.task?.name ?? null },
+  // A reply for the previous destination must not appear in a later recall.
+  const stored = mutateState(dataDir, hostSessionId, fresh => {
+    if (!current(fresh)) return null;
+    return { ...fresh, live: { project: projectId, session, overlaps: others, candidates, holds: out?.task?.name ?? null } };
   });
-  debug(`activity: ${work.paths.length} paths, ${others.length} overlaps, ${candidates.length} candidates`);
+  if (!stored.written) return null;
+  debug?.(`activity: ${work.paths.length} paths, ${others.length} overlaps, ${candidates.length} candidates`);
   return out;
 }
 
 /** The session is over: its activity ends now rather than after thirty minutes. */
-export async function endActivity(client, { hostSessionId, dataDir, signal, debug }) {
+export async function endActivity(client, { hostSessionId, dataDir, signal, debug, stillCurrent }) {
   const state = readState(dataDir, hostSessionId);
+  if (stillCurrent?.(state) === false) return false;
   if (state.destination === "personal") {
     if (state.live || state.liveShown) updateState(dataDir, hostSessionId, { live: undefined, liveShown: undefined });
     return false;

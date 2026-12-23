@@ -3,22 +3,18 @@ import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
-import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
+import { loadConfig } from "./hooks/scripts/lib/config.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
 import { consumePrivateInput, consumeProjectReply, invitationForAssistant, privateInput } from "./hooks/scripts/lib/private-input.js";
-import { createClient, deadline } from "./hooks/scripts/lib/memory-api.js";
+import { deadline } from "./hooks/scripts/lib/memory-api.js";
 import {
   compactionMessage,
   firstCleanupStartIndex,
-  observeHostCompaction,
-  prepareCaptureGuard,
 } from "./hooks/scripts/lib/generic-transcript.js";
 import { extractText, parseTimestampMs } from "./hooks/scripts/lib/generic-turn.js";
 import { sessionNotice } from "./hooks/scripts/lib/notice.js";
 import { recall } from "./hooks/scripts/lib/recall.js";
-import { writeCapturedTurn } from "./hooks/scripts/lib/generic-capture.js";
-import { seal } from "./hooks/scripts/lib/session.js";
+import { finishRecording, recordLive } from "./hooks/scripts/lib/recording.js";
 import { connectionKey, pruneState, readStateDetail } from "./hooks/scripts/lib/state.js";
 import { checkToolAllowed, isEverosToolName } from "./hooks/scripts/lib/tool-guard-core.js";
 import { executeNativeTool, NATIVE_TOOLS } from "./hooks/scripts/lib/native-tools.js";
@@ -33,11 +29,9 @@ import {
   turnToTaggedMessages,
 } from "./hooks/scripts/lib/transcript.js";
 import {
-  ACTIVITY_DEADLINE_MS,
   AGENT_NAME,
-  CAPTURE_DEADLINE_MS,
   COMMAND_DEADLINE_MS,
-  FLUSH_DISPATCH_MS,
+  CAPTURE_DEADLINE_MS,
 } from "./hooks/scripts/lib/constants.js";
 
 const CONTROL_DESCRIPTIONS = {
@@ -344,101 +338,58 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         }
 
         if (event.type === "session.idle") {
-          if (!isConnected(config)) return;
-          const detail = readStateDetail(config.dataDir, sessionId);
-          if (!captureEnabled(detail)) return;
           const mem = getCtx(sessionId);
-          if (clientApi?.session?.messages) {
-            try { await loadHostHistory(sessionId); }
-            catch (error) { debug(`capture history unavailable: ${error.message}`); return; }
-          }
-          const scan = await scanCompactions(sessionId);
-          const turnId = scan.turnOrder.at(-1) ?? mem.lastTurnId;
-          const guard = prepareCaptureGuard(config.dataDir, sessionId, config, {
-            turnId,
-            scan,
-            transcriptPath: sessionId,
+          await recordLive({
+            config, hostSessionId: sessionId, cwd: baseCwd, debug, turnId: mem.lastTurnId, scheduleIdleTimer: true,
+          }, async () => {
+            if (clientApi?.session?.messages) {
+              try { await loadHostHistory(sessionId); }
+              catch (error) { debug(`capture history unavailable: ${error.message}`); return; }
+            }
+            const scan = await scanCompactions(sessionId);
+            const turnId = scan.turnOrder.at(-1) ?? mem.lastTurnId;
+            const tagged = turnToTaggedMessages(scan, turnId, { userId: config.subject ?? "user", agentId: AGENT_NAME });
+            clearTurnBuffer(sessionId);
+            if (!tagged.length) return;
+            return { scan, transcriptPath: sessionId, turnId, tagged };
           });
-          if (!guard.ok) return;
-          const tagged = turnToTaggedMessages(scan, turnId, { userId: config.subject ?? "user", agentId: AGENT_NAME });
-          const messages = tagged.map((row) => row.message);
-          clearTurnBuffer(sessionId);
-          if (!messages.length) return;
-          const engine = createClient(config);
-          const committed = await writeCapturedTurn(engine, {
-            guard, scan, transcriptPath: sessionId,
-            turnId, tagged,
-            hostSessionId: sessionId,
-            dataDir: config.dataDir,
-            cwd: baseCwd,
-            memory: config.memory,
-            messages,
-            signal: deadline(CAPTURE_DEADLINE_MS),
-            debug,
-            config,
-            scheduleIdleTimer: true,
-          });
-          if (committed > 0 && config.memory !== "agent_memory") {
-            await reportActivity(engine, {
-              hostSessionId: sessionId,
-              dataDir: config.dataDir,
-              cwd: baseCwd,
-              prompt: messages.find((m) => m.role === "user")?.content ?? mem.lastPrompt,
-              signal: deadline(ACTIVITY_DEADLINE_MS),
-              debug,
-            });
-          }
           mem.lastPrompt = "";
           return;
         }
 
         if (event.type === "session.compacted" || event.type === "session.deleted") {
-          const detail = readStateDetail(config.dataDir, sessionId);
-          const connKey = connectionKey(config);
-          if (event.type === "session.compacted") {
-            let cmp;
-            let scan;
-            let blank = Boolean(detail.ok && detail.state.hadOffGap);
-            if (clientApi?.session?.messages) {
-              // The real event only carries sessionID. Resolve its persisted
-              // summary row so event capture, sync, and restart use one ID/index.
-              await loadHostHistory(sessionId);
-              scan = await scanCompactions(sessionId);
-              cmp = scan.compactions.at(-1);
-              if (cmp && cmp.entryIndex >= firstCleanupStartIndex(scan)) blank = true;
-              if (cmp && blank) cmp = { ...cmp, summary: "" };
-            } else {
-              const preScan = await scanCompactions(sessionId);
-              if (firstCleanupStartIndex(preScan) < Infinity) blank = true;
-              cmp = recordCompaction(sessionId, {
-                id: props.id ?? props.compactionID,
-                ts: parseTimestampMs(props.time ?? props.timestamp),
-                summary: blank ? "" : (props.summary ?? ""),
-              });
-              scan = await scanCompactions(sessionId);
-            }
-            if (cmp) {
-              observeHostCompaction(config.dataDir, sessionId, cmp, { fileId: `mem:opencode:${sessionId}`, connKey });
-              if (isConnected(config) && captureEnabled(detail)) {
-                const engine = createClient(config);
-                const cmpMsg = compactionMessage(cmp, { empty: blank });
-                await writeCapturedTurn(engine, {
-                  guard: { state: detail.state, privacyGen: detail.state.privacyGen ?? 0, connKey },
-                  scan, transcriptPath: sessionId,
-                  tagged: [{ message: cmpMsg, entryIndex: cmp.entryIndex, compactionId: cmp.id }],
-                  hostSessionId: sessionId, dataDir: config.dataDir, cwd: baseCwd, memory: config.memory,
-                  signal: deadline(FLUSH_DISPATCH_MS), debug,
-                }).catch((error) => debug(`compaction capture failed: ${error.message}`));
+          const ending = event.type === "session.deleted";
+          if (!ending) {
+            await recordLive({ config, hostSessionId: sessionId, cwd: baseCwd, debug }, async state => {
+              let cmp;
+              let scan;
+              let blank = Boolean(state.hadOffGap);
+              if (clientApi?.session?.messages) {
+                // The real event only carries sessionID. Resolve its persisted
+                // summary row so event capture, sync, and restart use one ID/index.
+                await loadHostHistory(sessionId);
+                scan = await scanCompactions(sessionId);
+                cmp = scan.compactions.at(-1);
+                if (cmp && cmp.entryIndex >= firstCleanupStartIndex(scan)) blank = true;
+                if (cmp && blank) cmp = { ...cmp, summary: "" };
+              } else {
+                const preScan = await scanCompactions(sessionId);
+                if (firstCleanupStartIndex(preScan) < Infinity) blank = true;
+                cmp = recordCompaction(sessionId, {
+                  id: props.id ?? props.compactionID,
+                  ts: parseTimestampMs(props.time ?? props.timestamp),
+                  summary: blank ? "" : (props.summary ?? ""),
+                });
+                scan = await scanCompactions(sessionId);
               }
-            }
+              if (!cmp) return;
+              return {
+                compaction: cmp, scan, transcriptPath: sessionId,
+                tagged: [{ message: compactionMessage(cmp, { empty: blank }), entryIndex: cmp.entryIndex, compactionId: cmp.id }],
+              };
+            }).catch(error => debug("compaction capture failed: " + error.message));
           }
-          if (isConnected(config) && captureEnabled(detail)) {
-            const engine = createClient(config);
-            if (event.type === "session.deleted" && config.memory !== "agent_memory") {
-              await endActivity(engine, { hostSessionId: sessionId, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug });
-            }
-            await seal(engine, { hostSessionId: sessionId, dataDir: config.dataDir, memory: config.memory, signal: deadline(FLUSH_DISPATCH_MS), debug }).catch(() => {});
-          }
+          await finishRecording({ config, hostSessionId: sessionId, ending, debug });
           if (event.type === "session.compacted") {
             const mem = sessionState.get(sessionId);
             if (mem) mem.lastPrompt = "";

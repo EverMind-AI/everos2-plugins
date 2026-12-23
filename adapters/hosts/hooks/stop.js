@@ -16,6 +16,7 @@ async function readFileOrEmpty(filePath) {
 export function onStop({ idField, lastId, transcript, prompt }) {
   runHook("Stop", async (input, ctx) => {
     const written = await captureTurn(sessionEvent(input), ctx, {
+      resolveWorkspace: ctx.resolveWorkspace,
       async resolveTurn(file) {
         if (input[idField]) return input[idField];
         const turnId = lastId(transcript.parseTranscript(await readFileOrEmpty(file)));

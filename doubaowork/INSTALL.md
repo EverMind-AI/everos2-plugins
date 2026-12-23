@@ -51,17 +51,21 @@ linked Git checkout as needed. Recheck the enabled connector and status.
 Never write an invitation file or script. Resume the original request.
 
 Check the recording scope. Eligible prompts and final replies can
-become visible to project members. If the workspace changes, start a
-new chat. An unlinked workspace can record only when personal recording
+become visible to project members. In `all` mode, project activity can
+also show the assistant, Git branch and changed file names, including
+untracked files. Activity reports exclude prompt text. If the workspace
+changes, start a new chat. An unlinked workspace can record only when personal recording
 outside projects is permitted. A Doubao project number cannot identify an
 EverOS project.
 
 ## 4. Troubleshoot only on request
 
-To verify capture, look up an existing authorized turn using
-`memory_search` with the project ID, `track="work"` and `types=["message"]`.
-Check the original via `read` with its session reference. Doubao sessions
-use the `dbw-` prefix for ordinary IDs.
+To verify capture, check the original via `read` with its session reference.
+Doubao sessions use the `dbw-` prefix for ordinary IDs. While extraction is
+pending, `memory_search` with the project ID, `track="work"` and
+`types=["message"]` can also find the turn. After extraction the pending
+rows leave search. A successful write checks whether consolidation is due
+under the shared `plugin.json` settings.
 
 `UserPromptSubmit` verifies recording permission and pairs the pending prompt with its turn ID.
 `Stop` matches the final answer by session and turn, then checks permission

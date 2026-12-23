@@ -2,6 +2,7 @@
 /** Build once from canonical sources. Never use installed copies as input. */
 import fs from "node:fs";
 import path from "node:path";
+import { verifyRecordingRoutes } from "./capture-boundary.mjs";
 import { renderSkill } from "./skills.mjs";
 import { checkHistoryRegistration } from "./history-registration.mjs";
 import { checkAssistantSource, provider, validateCore } from "./bindings.mjs";
@@ -142,6 +143,8 @@ for (const host of plugins) {
   targets.set("adapters/hosts/mcp/mcp-client.js", lib + "mcp-client.js");
   targets.set("adapters/hosts/mcp/skills/import-history/scripts/history.mjs","skills/import-history/scripts/history.mjs");
   if (hosts[host]) {
+    const automation = JSON.parse(fs.readFileSync(path.join(root, files.get("hooks/automation.json")), "utf8"));
+    verifyRecordingRoutes(host, files, automation, dependencies);
     const directory = path.join(root, host, lib);
     for (const name of fs.existsSync(directory) ? fs.readdirSync(directory) : []) {
       if (/\.[cm]?js$/.test(name) && !files.has(lib + name)) issues.push("Unclassified " + host + "/" + name);

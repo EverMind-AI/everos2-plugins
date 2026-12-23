@@ -3,29 +3,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isConnected, loadConfig } from "#everos/configuration";
-import { endActivity, reportActivity } from "../../../core/project/activity.js";
 import { parseCommand, runCommand } from "../../../core/tools/commands.js";
 import { literalInput } from "../../../core/tools/command-input.js";
 import { invitationForAssistant, privateInput } from "../../../core/onboarding/private-input.js";
-import { createClient, deadline } from "#everos/memory-client";
 import {
   compactionMessage,
   firstCleanupStartIndex,
-  observeHostCompaction,
-  prepareCaptureGuard,
 } from "../generic/generic-transcript.js";
 import { extractText, parseTimestampMs, stripInjectedEverosContext } from "../generic/generic-turn.js";
 import { sessionNotice } from "../../../core/tools/notice.js";
 import { recall } from "../../../core/memory/recall.js";
-import { writeCapturedTurn } from "../../../core/memory/generic-capture.js";
-import { seal } from "../../../core/memory/session.js";
-import { connectionKey, pruneState, readStateDetail, recordTurnAuth } from "#everos/session-store";
+import { finishRecording, recordLive } from "../../../core/memory/recording.js";
+import { pruneState, readStateDetail, recordTurnAuth } from "#everos/session-store";
 import { checkToolAllowed, isEverosToolName } from "../generic/tool-guard-core.js";
 import { executeNativeTool, NATIVE_TOOLS } from "../generic/native-tools.js";
 import {
   clearSessionEvents,
   clearTurnBuffer,
-  drainSessionTurn,
+  takeSessionTurn,
   pushSessionEventMessage,
   recordCompaction,
   scanCompactions,
@@ -33,10 +28,7 @@ import {
   turnToTaggedMessages,
 } from "./transcript.js";
 import {
-  ACTIVITY_DEADLINE_MS,
   AGENT_NAME,
-  CAPTURE_DEADLINE_MS,
-  FLUSH_DISPATCH_MS,
 } from "../../../ports/constants.js";
 
 export const name = "everos";
@@ -399,37 +391,24 @@ export function apply(ctx) {
 
     if (event.type === "compaction/summary" || event.type === "session/compacted" || event.type === "context/compacted" || event.type === "compaction") {
       const config = loadConfig();
-      const detail = readStateDetail(config.dataDir, sessionId);
-      const connKey = connectionKey(config);
-      const cmp = recordCompaction(sessionId, {
-        id: data.compactionId ?? data.id ?? event.id ?? seqId,
-        entryIndex: event.seq,
-        ts: parseTimestampMs(eventTs),
-        summary: detail.ok && detail.state.hadOffGap ? "" : (data.summary ?? data.content ?? ""),
-      });
-      if (cmp) {
-        observeHostCompaction(config.dataDir, sessionId, cmp, { fileId: `mem:dsh:${sessionId}`, connKey });
-        if (isConnected(config) && captureEnabled(detail)) {
-          const cwd = sessionCwds.get(sessionId) ?? process.cwd();
-          const client = createClient(config);
-          const hasSeq = Number.isInteger(event.seq);
-          const writePromise = scanCompactions(sessionId).then((scan) => {
-            const firstCleanup = firstCleanupStartIndex(scan);
-            const blank = Boolean(detail.state.hadOffGap)
-              || (hasSeq ? cmp.entryIndex >= firstCleanup : firstCleanup < Infinity);
-            const cmpMsg = compactionMessage(cmp, { empty: blank });
-            return writeCapturedTurn(client, {
-              guard: { state: detail.state, privacyGen: detail.state.privacyGen ?? 0, connKey },
-              scan, transcriptPath: sessionId,
-              tagged: [{ message: cmpMsg, entryIndex: cmp.entryIndex, compactionId: cmp.id }],
-              hostSessionId: sessionId, dataDir: config.dataDir, cwd, memory: config.memory,
-              signal: deadline(FLUSH_DISPATCH_MS), debug,
-            });
-          })
-            .catch((error) => debug(`compaction capture failed: ${error.message}`));
-          trackWrite(sessionId, writePromise);
-        }
-      }
+      const cwd = sessionCwds.get(sessionId) ?? process.cwd();
+      const write = recordLive({ config, hostSessionId: sessionId, cwd, debug }, async state => {
+        const cmp = recordCompaction(sessionId, {
+          id: data.compactionId ?? data.id ?? event.id ?? seqId,
+          entryIndex: event.seq,
+          ts: parseTimestampMs(eventTs),
+          summary: state.hadOffGap ? "" : (data.summary ?? data.content ?? ""),
+        });
+        if (!cmp) return;
+        const scan = await scanCompactions(sessionId);
+        const cleanup = firstCleanupStartIndex(scan);
+        const blank = Boolean(state.hadOffGap) || (Number.isInteger(event.seq) ? cmp.entryIndex >= cleanup : cleanup < Infinity);
+        return {
+          compaction: cmp, scan, transcriptPath: sessionId,
+          tagged: [{ message: compactionMessage(cmp, { empty: blank }), entryIndex: cmp.entryIndex, compactionId: cmp.id }],
+        };
+      }).catch(error => debug("compaction capture failed: " + error.message));
+      trackWrite(sessionId, write);
       return;
     }
 
@@ -505,43 +484,21 @@ export function apply(ctx) {
       }
       const turnId = activeTurnBySession.get(sessionId) ?? null;
       const turnKey = `${sessionId}:turn-${data.turn ?? event.turn ?? Date.now()}`;
-      const messages = drainSessionTurn(sessionId, {
-        userId: config.subject ?? "user",
-        agentId: AGENT_NAME,
-        turnKey,
-      });
-      if (!messages.length) return;
+      // Detach synchronously so a subsequent turn cannot enter this read.
+      const read = takeSessionTurn(sessionId);
       const cwd = sessionCwds.get(sessionId) ?? process.cwd();
-      const client = createClient(config);
-      const writePromise = scanCompactions(sessionId).then((scan) => {
+      const writePromise = recordLive({
+        config, hostSessionId: sessionId, cwd, turnId, debug, scheduleIdleTimer: true,
+      }, async () => {
+        if (!read({ userId: config.subject ?? "user", agentId: AGENT_NAME, turnKey }).length) return;
+        const scan = await scanCompactions(sessionId);
         const capturedTurn = turnId ?? scan.turnOrder.at(-1);
-        const guard = prepareCaptureGuard(config.dataDir, sessionId, config, {
-          turnId: capturedTurn, scan, transcriptPath: sessionId,
-        });
-        if (!guard.ok) return 0;
         const tagged = turnToTaggedMessages(scan, capturedTurn, {
           userId: config.subject ?? "user", agentId: AGENT_NAME,
         });
-        if (!tagged.length) return 0;
-        return writeCapturedTurn(client, {
-          guard, scan, transcriptPath: sessionId, turnId: capturedTurn, tagged,
-          hostSessionId: sessionId, dataDir: config.dataDir, cwd, memory: config.memory,
-          signal: deadline(CAPTURE_DEADLINE_MS), debug, config, scheduleIdleTimer: true,
-        });
-      })
-        .then(async (committed) => {
-          if (committed > 0 && config.memory !== "agent_memory") {
-            return reportActivity(client, {
-              hostSessionId: sessionId,
-              dataDir: config.dataDir,
-              cwd,
-              prompt: messages.find((m) => m.role === "user")?.content,
-              signal: deadline(ACTIVITY_DEADLINE_MS),
-              debug,
-            });
-          }
-        })
-        .catch((error) => debug(`turn/end capture failed: ${error.message}`));
+        if (!tagged.length) return;
+        return { scan, transcriptPath: sessionId, turnId: capturedTurn, tagged };
+      }).catch(error => debug("turn/end capture failed: " + error.message));
       trackWrite(sessionId, writePromise);
     }
   });
@@ -554,14 +511,7 @@ export function apply(ctx) {
       }
       if (!ending) return; // session/flush is a persistence checkpoint; only seal on disposal
       const config = loadConfig();
-      const detail = readStateDetail(config.dataDir, sessionId);
-      if (isConnected(config) && captureEnabled(detail)) {
-        const client = createClient(config);
-        await seal(client, { hostSessionId: sessionId, dataDir: config.dataDir, memory: config.memory, signal: deadline(FLUSH_DISPATCH_MS), debug }).catch(() => {});
-        if (config.memory !== "agent_memory") {
-          await endActivity(client, { hostSessionId: sessionId, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug });
-        }
-      }
+      await finishRecording({ config, hostSessionId: sessionId, ending, debug });
       clearSessionEvents(sessionId);
       activeTurnBySession.delete(sessionId);
       noticed.delete(sessionId);

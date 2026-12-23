@@ -3,19 +3,18 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { checkpoint, liveTools } from "./lib/trajectory.mjs";
+import { checkpoint, liveTools, visibleReply } from "./lib/trajectory.mjs";
 import { parseCommand, setupRequest } from "./lib/command-input.js";
-import { isTurnAuthorizedForCapture } from "./lib/compaction.js";
+import { pairedTurnGuard } from "./lib/capture-policy.js";
 import { isConnected } from "./lib/config.js";
 import { STATE_MAX_PROMPTS } from "./lib/constants.js";
 import { includesCredential } from "./lib/credentials.js";
-import { createClient, deadline } from "./lib/memory-api.js";
+import { deadline } from "./lib/memory-api.js";
 import { toEverosTurnMessages } from "./lib/generic-turn.js";
 import { runHook } from "./lib/hook-io.js";
 import { recall } from "./lib/recall.js";
-import { recordingEnabled } from "./lib/session-policy.js";
-import { writeTurn } from "./lib/session.js";
-import { connectionKey, mutateState, readStateDetail } from "./lib/state.js";
+import { recordLive } from "./lib/recording.js";
+import { mutateState, readStateDetail } from "./lib/state.js";
 
 const digest = text => createHash("sha256").update(text).digest("hex").slice(0, 32);
 const maxAge = 60 * 60 * 1000;
@@ -40,15 +39,9 @@ function normalize(raw) {
   return { session_id: sid, turn_id: digest(turn), cwd: fs.realpathSync(raw.cwd), text };
 }
 
-function authorized(state, turnId, config) {
-  const connKey = connectionKey(config);
-  return recordingEnabled(state) && state.turnAuth?.[turnId]?.connKey === connKey && state.connKey === connKey &&
-    isTurnAuthorizedForCapture(state, { turnId, connKey, captureGen: state.privacyGen ?? 0 });
-}
-
 function authorizedAtSubmit(config, sessionId, turnId) {
   const detail = readStateDetail(config.dataDir, sessionId);
-  return detail.ok && authorized(detail.state, turnId, config);
+  return detail.ok && pairedTurnGuard(detail.state, turnId, config);
 }
 
 async function submit({ session_id, turn_id, cwd, text }, ctx) {
@@ -80,7 +73,7 @@ async function submit({ session_id, turn_id, cwd, text }, ctx) {
     ? checkpoint(session_id, text) : undefined;
   mutateState(config.dataDir, session_id, cur => {
     if (cur.prompts._workspace && cur.prompts._workspace !== workspace) return null;
-    if (!authorized(cur, turn_id, config) || cur.prompts[turn_id]) return null;
+    if (!pairedTurnGuard(cur, turn_id, config) || cur.prompts[turn_id]) return null;
     const recent = Object.entries(cur.prompts)
       .filter(([id, value]) => cur.turnAuth?.[id] && at - value?.at < maxAge)
       .slice(1 - STATE_MAX_PROMPTS);
@@ -92,7 +85,7 @@ async function submit({ session_id, turn_id, cwd, text }, ctx) {
 }
 
 async function capture({ session_id, turn_id, cwd, text }, { config, debug }) {
-  const { dataDir, memory } = config;
+  const { dataDir } = config;
   const { ok, state } = readStateDetail(dataDir, session_id);
   const saved = ok && state.prompts[turn_id];
   if (!saved?.text || state.prompts._workspace !== digest(cwd)) return;
@@ -103,35 +96,36 @@ async function capture({ session_id, turn_id, cwd, text }, { config, debug }) {
     return { ...cur, prompts };
   });
   const now = Date.now();
+  const guard = pairedTurnGuard(state, turn_id, config);
   if (!isConnected(config) || config.needsApproval || config.profileError ||
-      !authorized(state, turn_id, config) || saved.connection !== digest(state.connKey) ||
-      saved.generation !== (state.privacyGen ?? 0) ||
-      now < saved.at || now - saved.at > maxAge || includesCredential(text)) {
+      !guard || saved.connection !== digest(guard.connKey) || saved.generation !== guard.privacyGen ||
+      now < saved.at || now - saved.at > maxAge || !visibleReply(text)) {
     finish();
     return;
   }
   const key = "dbw-" + digest(session_id + ":" + turn_id);
-  const tools = process.argv[3] === "--capture-tools" ? liveTools(session_id, saved, key) : [];
-  if (!tools) {
-    finish();
-    return;
-  }
-  const messages = toEverosTurnMessages([
-    { role: "user", id: key + "-u", content: saved.text, ts: saved.at },
-    ...tools,
-    { role: "assistant", id: key + "-a", content: text, ts: now },
-  ], { userId: config.subject ?? "user", agentId: config.assistant, turnKey: key });
-  if (messages.length !== tools.length + 2) {
-    finish();
-    return;
-  }
-  // writeTurn checks project membership again before opening the session.
-  // Keep the same message IDs if the host retries a timed-out submission.
-  const count = await writeTurn(createClient(config), {
-    hostSessionId: session_id, dataDir, cwd, memory, messages, debug,
-    signal: deadline(3500), expectedPrivacyGen: saved.generation, expectedConnKey: state.connKey,
+  let expected;
+  const count = await recordLive({
+    config, hostSessionId: session_id, turnId: turn_id, cwd, debug, signal: deadline(3500),
+  }, () => {
+    const tools = process.argv[3] === "--capture-tools" ? liveTools(session_id, saved, key) : [];
+    if (!tools) {
+      finish();
+      return;
+    }
+    const messages = toEverosTurnMessages([
+      { role: "user", id: key + "-u", content: saved.text, ts: saved.at },
+      ...tools,
+      { role: "assistant", id: key + "-a", content: text, ts: now },
+    ], { userId: config.subject ?? "user", agentId: config.assistant, turnKey: key });
+    if (messages.length !== tools.length + 2) {
+      finish();
+      return;
+    }
+    expected = messages.length;
+    return { messages, turnId: turn_id };
   });
-  if (count === messages.length) finish();
+  if (expected && count === expected) finish();
 }
 
 if (event === "UserPromptSubmit" || event === "Stop") {

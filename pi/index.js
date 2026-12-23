@@ -1,30 +1,22 @@
-import { captureEnabled, requiresTranscriptFloor } from "./hooks/scripts/lib/session-policy.js";
+import { requiresTranscriptFloor } from "./hooks/scripts/lib/session-policy.js";
 import { isConnected, loadConfig } from "./hooks/scripts/lib/config.js";
-import { endActivity, reportActivity } from "./hooks/scripts/lib/activity.js";
 import { parseCommand, runCommand } from "./hooks/scripts/lib/commands.js";
 import { consumePrivateInput, invitationForAssistant, privateInput } from "./hooks/scripts/lib/private-input.js";
-import { createClient, deadline } from "./hooks/scripts/lib/memory-api.js";
 import { readLegacyAliases } from "./hooks/scripts/lib/history-ids.js";
 import {
   compactionMessage,
   firstCleanupStartIndex,
-  observeHostCompaction,
-  prepareCaptureGuard,
 } from "./hooks/scripts/lib/generic-transcript.js";
 import { parseTimestampMs, toEverosTurnMessages } from "./hooks/scripts/lib/generic-turn.js";
 import { sessionNotice } from "./hooks/scripts/lib/notice.js";
 import { recall } from "./hooks/scripts/lib/recall.js";
-import { writeCapturedTurn } from "./hooks/scripts/lib/generic-capture.js";
-import { seal } from "./hooks/scripts/lib/session.js";
-import { connectionKey, pruneState, readStateDetail } from "./hooks/scripts/lib/state.js";
+import { finishRecording, recordLive } from "./hooks/scripts/lib/recording.js";
+import { pruneState, readStateDetail } from "./hooks/scripts/lib/state.js";
 import { checkToolAllowed, isEverosToolName } from "./hooks/scripts/lib/tool-guard-core.js";
 import { executeNativeTool, NATIVE_TOOLS } from "./hooks/scripts/lib/native-tools.js";
 import { clearSessionHistory, recordCompaction, rememberTurn, replaceHostBranch, scanCompactions, scanToTaggedMessages } from "./hooks/scripts/lib/transcript.js";
 import {
-  ACTIVITY_DEADLINE_MS,
   AGENT_NAME,
-  CAPTURE_DEADLINE_MS,
-  FLUSH_DISPATCH_MS,
 } from "./hooks/scripts/lib/constants.js";
 
 /**
@@ -183,7 +175,6 @@ export default function everosPiExtension(pi) {
       // Never approve a command synthesized after input expansion.
       if (privateInput(prompt) || ["profile", "confirm", "web"].includes(parseCommand(prompt)?.name)) return;
       const parts = [];
-      if (typeof ctx.sessionManager?.getBranch === "function") loadHostHistory(ctx);
 
       if (noticedSession !== sessionId) {
         noticedSession = sessionId;
@@ -197,7 +188,9 @@ export default function everosPiExtension(pi) {
         activeTurnBySession.set(sessionId, turnId);
         const recalled = await recall(
           { session_id: sessionId, cwd, prompt, prompt_id: turnId, transcript_path: sessionId },
-          { config, debug },
+          { config, debug, prepareContext: () => {
+            if (typeof ctx.sessionManager?.getBranch === "function") loadHostHistory(ctx);
+          } },
         );
         if (recalled?.stop) {
           parts.push(`[EverOS command result — tell the user verbatim]\n${recalled.stop}`);
@@ -234,89 +227,43 @@ export default function everosPiExtension(pi) {
         try {
           const config = loadConfig();
           const cwd = cwdOf(ctx);
-          if (!isConnected(config)) return;
-          const raw = Array.isArray(event.messages) ? event.messages : [];
-          if (!raw.length) return;
-          if (typeof ctx.sessionManager?.getBranch === "function") {
-            // agent_end runs after Pi persists its messages. Match this run to
-            // those entries, and use the same conversion as explicit sync.
-            const entries = loadHostHistory(ctx);
-            const indices = new Set(entries.flatMap((entry, index) => entry.type === "message" && raw.some((message) =>
-              message === entry.message || (message.role === entry.message.role && message.timestamp === entry.message.timestamp
-                && JSON.stringify(message.content) === JSON.stringify(entry.message.content))
-            ) ? [index] : []));
+          const turnId = activeTurnBySession.get(sessionId);
+          await recordLive({ config, hostSessionId: sessionId, cwd, turnId, debug, scheduleIdleTimer: true }, async () => {
+            const raw = Array.isArray(event.messages) ? event.messages : [];
+            if (!raw.length) return;
+            if (typeof ctx.sessionManager?.getBranch === "function") {
+              // agent_end runs after Pi persists its messages. Match this run to
+              // those entries, and use the same conversion as explicit sync.
+              const entries = loadHostHistory(ctx);
+              const indices = new Set(entries.flatMap((entry, index) => entry.type === "message" && raw.some((message) =>
+                message === entry.message || (message.role === entry.message.role && message.timestamp === entry.message.timestamp
+                  && JSON.stringify(message.content) === JSON.stringify(entry.message.content))
+              ) ? [index] : []));
+              const scan = await scanCompactions(sessionId);
+              const tagged = scanToTaggedMessages(scan, { userId: config.subject ?? "user", agentId: AGENT_NAME, includeCompactions: "none" })
+                .filter((row) => indices.has(row.entryIndex));
+              if (!tagged.length) return;
+              const turns = [...new Set(tagged.map((row) => row.turnId).filter(Boolean))];
+              // The submitted run ID authorizes this callback. History keeps
+              // its own stable turn IDs for checkpoints and explicit sync.
+              return {
+                scan, transcriptPath: sessionId, authTurnId: turnId ?? turns[0],
+                turns: turns.map(id => ({ turnId: id, tagged: tagged.filter(row => row.turnId === id) })),
+              };
+            }
+            turnSeq += 1;
+            const { stamped, turnKey, duplicate } = rememberTurn(sessionId, raw, { turnId });
+            if (!stamped.length) return;
+            const effectiveTurnId = turnId ?? turnKey;
+            const messages = toEverosTurnMessages(stamped, {
+              userId: config.subject ?? "user",
+              agentId: AGENT_NAME,
+              turnKey,
+            });
+            if (!messages.length) return;
             const scan = await scanCompactions(sessionId);
-            const tagged = scanToTaggedMessages(scan, { userId: config.subject ?? "user", agentId: AGENT_NAME, includeCompactions: "none" })
-              .filter((row) => indices.has(row.entryIndex));
-            if (!tagged.length) return;
-            const turns = [...new Set(tagged.map((row) => row.turnId).filter(Boolean))];
-            const guard = prepareCaptureGuard(config.dataDir, sessionId, config, {
-              // Pi creates the new user entry after before_agent_start, so
-              // authorization uses the run ID until persisted entries exist.
-              turnId: activeTurnBySession.get(sessionId) ?? turns[0], scan, transcriptPath: sessionId,
-            });
-            if (!guard.ok) return;
-            const client = createClient(config);
-            let committed = 0;
-            for (const turnId of turns) {
-              const turn = tagged.filter((row) => row.turnId === turnId);
-              committed += await writeCapturedTurn(client, {
-                guard, scan, transcriptPath: sessionId, turnId, tagged: turn,
-                hostSessionId: sessionId, dataDir: config.dataDir, cwd, memory: config.memory,
-                messages: turn.map((row) => row.message), signal: deadline(CAPTURE_DEADLINE_MS),
-                debug, config, scheduleIdleTimer: true,
-              });
-            }
-            if (committed > 0 && config.memory !== "agent_memory") {
-              await reportActivity(client, { hostSessionId: sessionId, dataDir: config.dataDir, cwd,
-                prompt: tagged.find((row) => row.message.role === "user")?.message.content,
-                signal: deadline(ACTIVITY_DEADLINE_MS), debug });
-            }
-            return;
-          }
-          const prevScan = await scanCompactions(sessionId);
-          const turnId = activeTurnBySession.get(sessionId) ?? null;
-          const guard = prepareCaptureGuard(config.dataDir, sessionId, config, {
-            turnId,
-            scan: prevScan,
-            transcriptPath: sessionId,
+            return { scan, transcriptPath: sessionId, turnId: effectiveTurnId, messages, duplicate };
           });
-          if (!guard.ok) return;
-          turnSeq += 1;
-          const { stamped, turnKey, duplicate } = rememberTurn(sessionId, raw, { turnId });
-          if (duplicate || !stamped.length) return;
-          const effectiveTurnId = turnId ?? turnKey;
-          const messages = toEverosTurnMessages(stamped, {
-            userId: config.subject ?? "user",
-            agentId: AGENT_NAME,
-            turnKey,
-          });
-          if (!messages.length) return;
-          const client = createClient(config);
-          const captured = await scanCompactions(sessionId);
-          const committed = await writeCapturedTurn(client, {
-            guard, scan: captured, transcriptPath: sessionId,
-            turnId: effectiveTurnId,
-            hostSessionId: sessionId,
-            dataDir: config.dataDir,
-            cwd,
-            memory: config.memory,
-            messages,
-            signal: deadline(CAPTURE_DEADLINE_MS),
-            debug,
-            config,
-            scheduleIdleTimer: true,
-          });
-          if (committed > 0 && config.memory !== "agent_memory") {
-            await reportActivity(client, {
-              hostSessionId: sessionId,
-              dataDir: config.dataDir,
-              cwd,
-              prompt: messages.find((m) => m.role === "user")?.content,
-              signal: deadline(ACTIVITY_DEADLINE_MS),
-              debug,
-            });
-          }
         } catch (error) {
           debug(`agent_end failed: ${error.message}`);
         }
@@ -333,50 +280,35 @@ export default function everosPiExtension(pi) {
       if (pending?.size) {
         await Promise.allSettled([...pending]);
       }
-      const detail = readStateDetail(config.dataDir, sessionId);
-      const connKey = connectionKey(config);
       if (!ending) {
-        let cmp;
-        let scan;
-        let blank = Boolean(detail.ok && detail.state.hadOffGap);
-        if (typeof ctx.sessionManager?.getBranch === "function") {
-          loadHostHistory(ctx);
-          scan = await scanCompactions(sessionId);
-          cmp = scan.compactions.at(-1);
-          if (cmp && cmp.entryIndex >= firstCleanupStartIndex(scan)) blank = true;
-          if (cmp && blank) cmp = { ...cmp, summary: "" };
-        } else {
-          const preScan = await scanCompactions(sessionId);
-          if (firstCleanupStartIndex(preScan) < Infinity) blank = true;
-          cmp = recordCompaction(sessionId, {
-            id: event?.id ?? event?.compactionId,
-            ts: parseTimestampMs(event?.timestamp),
-            summary: blank ? "" : (event?.summary ?? ""),
-          });
-          scan = await scanCompactions(sessionId);
-        }
-        if (cmp) {
-          observeHostCompaction(config.dataDir, sessionId, cmp, { fileId: `mem:pi:${sessionId}`, connKey });
-          if (isConnected(config) && captureEnabled(detail)) {
-            const client = createClient(config);
-            const cmpMsg = compactionMessage(cmp, { empty: blank });
-            await writeCapturedTurn(client, {
-              guard: { state: detail.state, privacyGen: detail.state.privacyGen ?? 0, connKey },
-              scan, transcriptPath: sessionId,
-              tagged: [{ message: cmpMsg, entryIndex: cmp.entryIndex, compactionId: cmp.id }],
-              hostSessionId: sessionId, dataDir: config.dataDir, cwd, memory: config.memory,
-              signal: deadline(FLUSH_DISPATCH_MS), debug,
-            }).catch((error) => debug(`compaction capture failed: ${error.message}`));
+        await recordLive({ config, hostSessionId: sessionId, cwd, debug }, async state => {
+          let cmp;
+          let scan;
+          let blank = Boolean(state.hadOffGap);
+          if (typeof ctx.sessionManager?.getBranch === "function") {
+            loadHostHistory(ctx);
+            scan = await scanCompactions(sessionId);
+            cmp = scan.compactions.at(-1);
+            if (cmp && cmp.entryIndex >= firstCleanupStartIndex(scan)) blank = true;
+            if (cmp && blank) cmp = { ...cmp, summary: "" };
+          } else {
+            const preScan = await scanCompactions(sessionId);
+            if (firstCleanupStartIndex(preScan) < Infinity) blank = true;
+            cmp = recordCompaction(sessionId, {
+              id: event?.id ?? event?.compactionId,
+              ts: parseTimestampMs(event?.timestamp),
+              summary: blank ? "" : (event?.summary ?? ""),
+            });
+            scan = await scanCompactions(sessionId);
           }
-        }
+          if (!cmp) return;
+          return {
+            compaction: cmp, scan, transcriptPath: sessionId,
+            tagged: [{ message: compactionMessage(cmp, { empty: blank }), entryIndex: cmp.entryIndex, compactionId: cmp.id }],
+          };
+        }).catch(error => debug("compaction capture failed: " + error.message));
       }
-      if (isConnected(config) && captureEnabled(detail)) {
-        const client = createClient(config);
-        if (ending && config.memory !== "agent_memory") {
-          await endActivity(client, { hostSessionId: sessionId, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug });
-        }
-        await seal(client, { hostSessionId: sessionId, dataDir: config.dataDir, memory: config.memory, signal: deadline(FLUSH_DISPATCH_MS), debug }).catch(() => {});
-      }
+      await finishRecording({ config, hostSessionId: sessionId, ending, debug });
       if (ending) {
         clearSessionHistory(sessionId);
         activeTurnBySession.delete(sessionId);

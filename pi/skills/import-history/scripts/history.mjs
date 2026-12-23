@@ -675,6 +675,7 @@ var LOCAL_FRONTIER_KEYS = [
 var ENGINE_HISTORY_KEYS = [...ENGINE_SESSION_KEYS, ...LOCAL_FRONTIER_KEYS];
 var CONNECTION_SCOPED_KEYS = [
   "wrote",
+  "writeRevision",
   "captured",
   "recalled",
   "recalls",
@@ -803,6 +804,7 @@ function parseConnectionFields(raw) {
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
+    ...Number.isSafeInteger(raw?.writeRevision) && raw.writeRevision > 0 ? { writeRevision: raw.writeRevision } : {},
     ...raw?.captured === true ? { captured: true } : {},
     ...raw?.recalled === true ? { recalled: true } : {},
     recalls: Number.isInteger(raw?.recalls) && raw.recalls >= 0 ? raw.recalls : 0,
@@ -873,6 +875,7 @@ function parseState(raw) {
   const savedConnections = parseSavedConnections(raw?.savedConnections);
   return {
     wrote: connFields.wrote,
+    ...connFields.writeRevision ? { writeRevision: connFields.writeRevision } : {},
     warned: raw?.warned === true,
     recalls: connFields.recalls,
     prompts: isPlainObject(raw?.prompts) ? raw.prompts : {},
@@ -4355,7 +4358,7 @@ __export(transcript_exports3, {
 });
 import crypto2 from "node:crypto";
 var historyBySession = /* @__PURE__ */ new Map();
-var lastTurnSigBySession = /* @__PURE__ */ new Map();
+var lastTurnBySession = /* @__PURE__ */ new Map();
 var turnSeqBySession = /* @__PURE__ */ new Map();
 function replaceHostBranch(sessionId, entries, aliases = /* @__PURE__ */ new Map()) {
   if (!Array.isArray(entries)) throw new Error("Pi session history is unavailable");
@@ -4402,14 +4405,13 @@ function rememberTurn(sessionId, messages, { turnId = null } = {}) {
   }
   const sig = turnSignature(messages);
   const stable = hasStableIdentity(messages);
-  if (stable) {
-    if (lastTurnSigBySession.get(sessionId) === sig) {
-      return { stamped: [], turnKey: `${sessionId}:${sig}`, duplicate: true };
-    }
-    lastTurnSigBySession.set(sessionId, sig);
-  } else {
-    lastTurnSigBySession.delete(sessionId);
+  const previous = lastTurnBySession.get(sessionId);
+  if (stable && previous?.sig === sig) {
+    const history = historyBySession.get(sessionId) ?? [];
+    const stamped2 = previous.turnId === turnId && history.at(-1)?.id === previous.tail ? history.slice(-messages.length) : [];
+    return { stamped: stamped2, turnKey: previous.turnKey, duplicate: true };
   }
+  lastTurnBySession.delete(sessionId);
   const seq = (turnSeqBySession.get(sessionId) ?? 0) + 1;
   turnSeqBySession.set(sessionId, seq);
   const base = Date.now();
@@ -4429,6 +4431,9 @@ function rememberTurn(sessionId, messages, { turnId = null } = {}) {
   list.push(...stamped);
   if (list.length > 500) list.splice(0, list.length - 500);
   historyBySession.set(sessionId, list);
+  if (stable && stamped.length <= list.length) {
+    lastTurnBySession.set(sessionId, { sig, turnKey, turnId, tail: stamped.at(-1).id });
+  }
   return { stamped, turnKey, duplicate: false };
 }
 function recordCompaction(sessionId, { id, ts, summary = "" } = {}) {
@@ -4445,7 +4450,7 @@ function recordCompaction(sessionId, { id, ts, summary = "" } = {}) {
 }
 function clearSessionHistory(sessionId) {
   historyBySession.delete(sessionId);
-  lastTurnSigBySession.delete(sessionId);
+  lastTurnBySession.delete(sessionId);
   turnSeqBySession.delete(sessionId);
 }
 async function scanCompactions4(sessionKey) {
@@ -4608,6 +4613,7 @@ __export(transcript_exports5, {
   scanToTaggedMessages: () => scanToTaggedMessages7,
   sessionEventsToHistory: () => sessionEventsToHistory,
   setSessionHistoryReader: () => setSessionHistoryReader,
+  takeSessionTurn: () => takeSessionTurn,
   transcriptFloor: () => transcriptFloor6,
   turnToTaggedMessages: () => turnToTaggedMessages7
 });
@@ -4685,11 +4691,13 @@ function recordCompaction3(sessionId, { id, entryIndex: hostIndex, ts, summary =
   sessionHistory2.set(sessionId, hist);
   return { id: cmpId, entryIndex, ts: stamp2, summary: record.summary };
 }
-function drainSessionTurn(sessionId, { userId = "user", agentId = "dsh", turnKey = "turn" } = {}) {
+function takeSessionTurn(sessionId) {
   const list = turnBuffers2.get(sessionId) ?? [];
-  if (!list.length) return [];
-  turnBuffers2.set(sessionId, []);
-  return toEverosTurnMessages(list, { userId, agentId, turnKey });
+  turnBuffers2.delete(sessionId);
+  return ({ userId = "user", agentId = "dsh", turnKey = "turn" } = {}) => toEverosTurnMessages(list, { userId, agentId, turnKey });
+}
+function drainSessionTurn(sessionId, options) {
+  return takeSessionTurn(sessionId)(options);
 }
 function clearTurnBuffer2(sessionId) {
   turnBuffers2.delete(sessionId);
@@ -4882,7 +4890,7 @@ var hosts = {
     prefix: "/everos:",
     generic: true,
     hooks: ["capture", "flush", "recall", "session-start", "tool-guard"],
-    local: ["hook-io"]
+    local: ["hook-io", "latest"]
   },
   antigravity: {
     name: "Antigravity",
@@ -4955,961 +4963,16 @@ function historyReaderFor(host) {
   return Object.hasOwn(hosts, host) ? hosts[host].historyReader ?? host : host;
 }
 
-// clients/plugins/core/history/sync-history.js
-import { createHash as createHash6 } from "node:crypto";
-
-// clients/plugins/core/memory/progress.js
-function summarizeBatch(entries) {
-  let endIndex = -1;
-  const compactionIds = [];
-  const messageIds = [];
-  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
-    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
-    if (compactionId3) compactionIds.push(compactionId3);
-    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
-  }
-  return { endIndex, compactionIds, messageIds };
-}
-function markComplete(next, scan, turnId) {
-  if (!turnId) return;
-  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
-  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
-}
-function advanceCommittedBatch(current, batch, {
-  scan,
-  transcriptPath,
-  compactions,
-  resetEngine = false,
-  sync = false,
-  completedTurn,
-  engineSessionId = null
-}) {
-  const { endIndex, compactionIds, messageIds } = batch;
-  const recorded = recordCommittedCompactions(current, compactionIds, { reset: resetEngine });
-  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
-  const next = { ...applyCompactionReset(recorded, scan, confirmed).next };
-  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
-  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
-  if (resetEngine || !sameFile) {
-    delete next.lastCommittedTurnId;
-    delete next.committedEngineSessionId;
-    delete next.committedMessageIds;
-  }
-  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
-    next.lastCommittedEntryIndex = endIndex;
-    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
-    if (scan.fileId) next.committedFileId = scan.fileId;
-  }
-  if (!late && messageIds.length) {
-    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
-    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS);
-  }
-  if (!late) {
-    markComplete(next, scan, completedTurn);
-    if (engineSessionId) next.committedEngineSessionId = engineSessionId;
-  }
-  if (next.pendingCompactions?.length) {
-    const known = new Set(next.engineCompactions ?? []);
-    const remaining = next.pendingCompactions.filter(
-      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
-    );
-    if (remaining.length) next.pendingCompactions = remaining;
-    else delete next.pendingCompactions;
-  }
-  return next;
-}
-function stillAuthorized(cur, privacyGen, connKey) {
-  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
-}
-function createBatchCommitter({
-  dataDir,
-  sessionId,
-  privacyGen,
-  connKey,
-  scan,
-  transcriptPath,
-  tagged,
-  sync = false,
-  freshEngine = false,
-  onPersistenceFailure,
-  capturedTurn,
-  initialFileId
-}) {
-  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
-  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS } : {};
-  return (start2, end) => {
-    const entries = tagged.slice(start2, end);
-    const batch = summarizeBatch(entries);
-    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
-    const saved = mutateState(dataDir, sessionId, (cur) => {
-      if (!stillAuthorized(cur, privacyGen, connKey)) return null;
-      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
-      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch(cur, batch, {
-        scan,
-        transcriptPath,
-        compactions,
-        sync,
-        completedTurn,
-        resetEngine: freshEngine && start2 === 0,
-        engineSessionId: cur.engineSessionId ?? sessionIdFor(sessionId)
-      });
-      if (capturedTurn && completedTurn) allowContext(next, capturedTurn, transcriptPath);
-      return next;
-    }, options);
-    if (!saved.ok) onPersistenceFailure?.("batch_progress");
-    return saved.ok && saved.written;
-  };
-}
-function allowContext(next, turnId, transcriptPath) {
-  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
-  const base = samePath ? next.allowedTurns ?? [] : [];
-  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
-  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-}
-
-// clients/plugins/core/memory/session.js
-import { createHash as createHash5 } from "node:crypto";
-
-// clients/plugins/infra/git.js
-import fs8 from "node:fs";
-import path4 from "node:path";
-import { execFileSync } from "node:child_process";
-function checkoutEvidence(cwd) {
-  try {
-    const directory = fs8.realpathSync(cwd);
-    if (!fs8.statSync(directory).isDirectory()) return null;
-    fs8.accessSync(directory, fs8.constants.R_OK | fs8.constants.X_OK);
-    const probe = (args) => execFileSync("git", ["-C", directory, ...args], {
-      encoding: "utf8",
-      timeout: 1e3,
-      stdio: ["ignore", "pipe", "pipe"]
-    }).trim();
-    const git = (args) => {
-      try {
-        return probe(args);
-      } catch (error) {
-        if (error.code !== "ETIMEDOUT") throw error;
-        return probe(args);
-      }
-    };
-    let top;
-    try {
-      top = git(["rev-parse", "--show-toplevel"]);
-    } catch (error) {
-      if (error.status !== 128) return null;
-      const ceilings = new Set((process.env.GIT_CEILING_DIRECTORIES ?? "").split(path4.delimiter));
-      for (let dir = directory; ; dir = path4.dirname(dir)) {
-        if (dir !== directory && ceilings.has(dir)) break;
-        if (fs8.lstatSync(path4.join(dir, ".git"), { throwIfNoEntry: false })) return null;
-        if (dir === path4.dirname(dir)) break;
-      }
-      return { directory };
-    }
-    let remote;
-    try {
-      remote = git(["config", "--get", "remote.origin.url"]);
-    } catch (error) {
-      if (error.status !== 1) return null;
-    }
-    return top ? { directory: top, remote } : null;
-  } catch {
-    return null;
-  }
-}
-
-// clients/plugins/core/project/anchors.js
-function normalizeRemote(raw) {
-  let s = String(raw ?? "").trim();
-  if (!s) return null;
-  s = s.replace(/\/+$/, "").replace(/\.git$/, "");
-  let host;
-  let rest;
-  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(s);
-  if (scheme) {
-    if (scheme[1].toLowerCase() === "file") return scheme[2] || null;
-    const afterUser = scheme[2].replace(/^[^/@]*@/, "");
-    const slash = afterUser.indexOf("/");
-    host = slash === -1 ? afterUser : afterUser.slice(0, slash);
-    rest = slash === -1 ? "" : afterUser.slice(slash + 1);
-    host = host.replace(/:\d*$/, "");
-  } else {
-    const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.*)$/.exec(s);
-    if (!scp) return s;
-    host = scp[1];
-    rest = scp[2];
-  }
-  rest = rest.replace(/^\/+/, "");
-  if (!host) return null;
-  return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
-}
-function recordingAnchors(evidence) {
-  if (!evidence?.directory) return null;
-  const remote = normalizeRemote(evidence.remote);
-  return [...remote ? [{ kind: "git_remote", value: remote }] : [], { kind: "path", value: evidence.directory }];
-}
-function resolveAnchors(cwd, gitRunner) {
-  if (!gitRunner) return (recordingAnchors(checkoutEvidence(cwd)) ?? []).map((a) => a.kind + "=" + a.value);
-  const anchors = [];
-  const remote = normalizeRemote(gitRunner(["config", "--get", "remote.origin.url"], cwd));
-  if (remote) anchors.push(`git_remote=${remote}`);
-  const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
-  if (where) anchors.push(`path=${where}`);
-  return anchors;
-}
-
-// clients/plugins/infra/consolidation-store.js
-var SLEEP_BUFFER2 = new Int32Array(new SharedArrayBuffer(4));
-
-// clients/plugins/core/memory/consolidate.js
-var LEAF_TYPE_SET = new Set(AGENT_LEAF_TYPES);
-
-// clients/plugins/core/memory/session.js
-function wantedWriteMode(memory) {
-  return memory === "agent_memory" ? "work" : void 0;
-}
-async function openOrVerifyMode(client, body, signal, debug) {
-  try {
-    return await client.openSession(body, signal);
-  } catch (error) {
-    if (serviceFailure(error) !== "conflict" || !body.mode) throw error;
-    const { mode: _omitted, ...withoutMode } = body;
-    debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
-    try {
-      return await client.openSession(withoutMode, signal);
-    } catch (verifyError) {
-      verifyError.modeReverifyFailed = true;
-      throw verifyError;
-    }
-  }
-}
-async function openWithAnchors(client, id, anchors, mode, signal, debug, sourceHost) {
-  const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
-  for (const [i, attempt] of tries.entries()) {
-    try {
-      const body = { id, agent: { name: sourceHost }, anchors: attempt, ...mode ? { mode } : {} };
-      return await openOrVerifyMode(client, body, signal, debug);
-    } catch (error) {
-      if (error.modeReverifyFailed || serviceFailure(error) !== "invalid" || i === tries.length - 1) throw error;
-      debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
-    }
-  }
-  return null;
-}
-function noteProject(dataDir, hostSessionId, projectId, mode) {
-  const saved = mutateState(dataDir, hostSessionId, (state) => {
-    const known = state.boundProject ?? state.project;
-    return {
-      ...state,
-      project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
-      autoConfirmed: state.destination === "auto" && projectId !== void 0 && state.initialProject === projectId,
-      personalConfirmed: state.destination === "personal" && projectId === null,
-      ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
-    };
-  });
-  if (!saved.ok) throw new Error("could not persist the session destination");
-}
-async function openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey, resolved = false, replayingHistory = false, sourceHost = AGENT_NAME }) {
-  const mode = wantedWriteMode(memory);
-  const base = sessionIdFor(hostSessionId);
-  const currentBinding = () => applyConnectionScope(readState(dataDir, hostSessionId), bindingKey).state;
-  const binding = currentBinding();
-  let id = binding.engineSessionId ?? base;
-  const { boundProject, destination: destination2 } = binding;
-  const personal = destination2 === "personal";
-  if (personal && projectId) throw sessionConflict("conflict", "personal mode cannot open a project session");
-  const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
-  if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
-  const saveIdentity = (confirmedPersonal = false) => {
-    if (bindingKey) return;
-    const current = readState(dataDir, hostSessionId);
-    const needId = id !== base && current.engineSessionId !== id;
-    const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
-    if (!needId && !needConfirm) return;
-    if (!mutateState(dataDir, hostSessionId, (cur) => ({
-      ...needId ? replaceEngineIdentity(cur, id) : cur,
-      ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
-    })).ok) {
-      throw new Error("could not persist the replacement session identity");
-    }
-  };
-  const requirePersonal = (session) => {
-    if (session?.project_id !== null) {
-      throw sessionConflict("conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    return session;
-  };
-  const checkLatest = (session) => {
-    const latest = currentBinding();
-    if (resolved && session?.project_id !== (project ?? null)) {
-      throw sessionConflict("destination_changed", "Session destination changed; skipping automatic memory.");
-    }
-    if (personal || latest.destination === "personal") return requirePersonal(session);
-    if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
-      throw sessionConflict("conflict", "session destination changed while opening; refusing to write to a different project");
-    }
-    return session;
-  };
-  const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
-  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
-  for (let probes = 0; ; probes += 1) {
-    try {
-      const session = project ? await openOrVerifyMode(client, { id, agent: { name: sourceHost }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors(client, id, personal || resolved ? [] : resolveAnchors(cwd), mode, signal, debug, sourceHost);
-      checkLatest(session);
-      saveIdentity(session?.project_id === null);
-      return session;
-    } catch (error) {
-      const nowPersonal = personal || currentBinding().destination === "personal";
-      if (error.modeReverifyFailed || serviceFailure(error) === "destination_changed") throw error;
-      if (serviceFailure(error) === "conflict" && nowPersonal) {
-        const existing = requirePersonal(await client.getSession(id, signal));
-        saveIdentity(true);
-        return existing;
-      }
-      if (serviceFailure(error) === "conflict" && resolved && destination2 === "auto") {
-        const existing = checkLatest(await client.getSession(id, signal));
-        saveIdentity();
-        return existing;
-      }
-      if (serviceFailure(error) === "conflict" && !resolved) saveIdentity();
-      if (replayingHistory || serviceFailure(error) !== "gone" || probes === 16) throw error;
-      id = nextEngineSessionId(base, attempt++);
-      if (resolved && destination2 === "auto" && !binding.autoConfirmed && !binding.hasEngineTurns && !binding.wrote) {
-        const replacement = await client.getSession(id, signal).catch((probe) => {
-          if (serviceFailure(probe) === "missing" || serviceFailure(probe) === "gone") return null;
-          throw probe;
-        });
-        if (!replacement || replacement.project_id !== (project ?? null)) throw error;
-      }
-    }
-  }
-}
-async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false, sourceHost = AGENT_NAME }) {
-  const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal, replayingHistory });
-  if (!allowed) {
-    if (!replayingHistory) recordTurnAuth(dataDir, hostSessionId, null, { denied: true, protect: true });
-    throw recordingDenied("automatic_memory_off", "Automatic memory is off for this session.");
-  }
-  let project;
-  let lastSeq = 1;
-  try {
-    const session = await openSession(client, {
-      hostSessionId,
-      dataDir,
-      cwd,
-      memory,
-      signal,
-      debug,
-      sourceHost,
-      projectId: allowed.project?.id,
-      resolved: !allowed.unrestricted,
-      replayingHistory
-    });
-    project = session?.project_id;
-    lastSeq = session?.last_seq ?? 0;
-    if (readState(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw sessionConflict("conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    noteProject(dataDir, hostSessionId, project, session?.mode);
-    debug(`session ${session.id}: project ${project ?? "none"}`);
-  } catch (error) {
-    if (!allowed.unrestricted && (!replayingHistory && serviceFailure(error) === "gone" || serviceFailure(error) === "destination_changed")) {
-      mutateState(dataDir, hostSessionId, (state) => {
-        if (state.destination !== "auto" || state.initialProject !== (allowed.project?.id ?? null) || state.connKey !== allowed.connKey || state.privacyGen !== allowed.privacyGen) return null;
-        return { ...state, autoPaused: true };
-      });
-    }
-    if (!allowed.unrestricted || serviceFailure(error) !== "conflict" || error.modeReverifyFailed || readState(dataDir, hostSessionId).destination !== "auto") throw error;
-    try {
-      const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
-      project = existing.project_id;
-      lastSeq = existing.last_seq ?? 1;
-    } catch (probeError) {
-      debug(`session destination unknown: ${probeError.message}`);
-    }
-    if (readState(dataDir, hostSessionId).destination === "personal" && project !== null) {
-      throw sessionConflict("conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
-    }
-    noteProject(dataDir, hostSessionId, project);
-    debug(`session ${engineSessionIdFor(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
-  }
-  return { id: engineSessionIdFor(dataDir, hostSessionId), project, lastSeq };
-}
-function spelled(kind, value) {
-  const text = String(value ?? "").trim();
-  if (kind === "git_remote") return `${kind}=${normalizeRemote(text)}`;
-  if (kind === "path") return `${kind}=${text.replace(/[/\\]+$/, "") || text.slice(0, 1)}`;
-  return `${kind}=${text}`;
-}
-async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal, replayingHistory = false }) {
-  const state = readState(dataDir, hostSessionId);
-  const { destination: destination2, boundProject, writeMode } = state;
-  const initialProject = state.initialProject !== void 0 ? state.initialProject : state.project === null ? null : state.project?.id;
-  if (state.autoPaused) return { project: void 0, writeMode };
-  if (destination2 === "personal") return { project: null, writeMode };
-  if (destination2 === "project") return { project: boundProject, writeMode };
-  const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
-  let missing = false;
-  try {
-    const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
-    const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
-    const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
-    if (initialProject !== void 0 && initialProject !== existing.project_id) return { project: void 0, writeMode };
-    return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
-  } catch (error) {
-    if (replayingHistory && serviceFailure(error) === "gone") throw error;
-    if (serviceFailure(error) !== "missing" && !(serviceFailure(error) === "gone" && initialProject !== void 0)) return { project: void 0, writeMode };
-    missing = serviceFailure(error) === "missing";
-  }
-  if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
-    return { project: void 0, writeMode };
-  }
-  const retry = initialProject === null && missing && state.recordingAnchors && (state.awaitingProject || state.protectHistory) && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote;
-  if (initialProject !== void 0 && !retry) return { project: named(initialProject), writeMode };
-  const anchors = resolveAnchors(cwd);
-  const mine = me?.projects;
-  if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
-  let held;
-  try {
-    held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
-    if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
-      return { project: void 0, writeMode };
-    }
-  } catch {
-    return { project: void 0, writeMode };
-  }
-  const hitsFor = (attempt) => new Set(attempt.map((a) => spelled(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
-  const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash5("sha256").update(anchor).digest("hex"));
-  if (retry && state.recordingAnchors.join() !== personalCheck.join()) return { project: void 0, writeMode };
-  const hits = (attempt) => {
-    const wanted = hitsFor(attempt);
-    return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled(a.kind, a.value))));
-  };
-  const all = hits(anchors);
-  if (!all.length) {
-    return { project: null, writeMode, personalCheck };
-  }
-  const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
-  return {
-    project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0,
-    writeMode,
-    ...retry ? { retryAnchors: personalCheck } : {}
-  };
-}
-async function automaticDestination(client, options) {
-  return (await automaticDecision(client, options)).destination;
-}
-async function automaticDecision(client, options) {
-  const paused = (reason2) => ({ destination: null, reason: reason2 });
-  const { hostSessionId, dataDir, signal } = options;
-  const start2 = readStateDetail(dataDir, hostSessionId);
-  if (!start2.ok || !start2.state.upload || start2.state.targetPaused) return paused("local");
-  const scope = await assistantScope(client, signal);
-  if (!scope) return paused("scope");
-  const me = options.me ?? await client.me(signal);
-  if (!verifiedProjects(me)) return paused("identity");
-  const where = await sessionLocation(client, { ...options, me });
-  if (where.project === void 0) return paused("unresolved");
-  const id = where.project?.id ?? null;
-  const reason = recordingBlock(scope, me, id);
-  if (where.retryAnchors && reason) return paused(reason);
-  const saved = mutateState(dataDir, hostSessionId, (state) => {
-    if (state.connKey !== start2.state.connKey || !state.upload || state.privacyGen !== start2.state.privacyGen) return null;
-    if (where.retryAnchors && state.destination === "auto" && state.initialProject === null && state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
-      return {
-        ...state,
-        initialProject: id,
-        project: where.project,
-        personalCheck: void 0,
-        recordingAnchors: void 0,
-        awaitingProject: void 0,
-        hadOffGap: true,
-        protectHistory: true
-      };
-    }
-    if (state.destination !== "auto" || state.initialProject !== void 0) return null;
-    return { ...state, initialProject: id, personalCheck: where.personalCheck, recordingAnchors: where.personalCheck };
-  });
-  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
-  if (saved.state.personalCheck === "blocked") return paused("former_project");
-  const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
-  if (reason && reason !== "outside") return paused(reason);
-  if (Array.isArray(check)) {
-    let result;
-    try {
-      result = await client.recordingCheck(check, signal);
-    } catch (error) {
-      return paused(reason ?? (serviceFailure(error) === "missing" ? "check_unavailable" : "scope"));
-    }
-    if (typeof result?.pause !== "boolean") return paused("scope");
-    if (saved.state.awaitingProject) return paused(result.pending_approval ? "pending_approval" : "unresolved");
-    const verified = mutateState(dataDir, hostSessionId, (state) => {
-      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" || (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
-      if (result.pending_approval) return {
-        ...state,
-        awaitingProject: true,
-        recordingAnchors: check,
-        personalCheck: check,
-        hadOffGap: true,
-        protectHistory: true,
-        privacyFloor: void 0
-      };
-      return { ...state, recordingAnchors: check, personalCheck: result.pause ? "blocked" : "verified" };
-    });
-    if (!verified.written) return paused("changed");
-    if (result.pending_approval) return paused("pending_approval");
-    if (result.pause) return paused("former_project");
-  }
-  if (reason) return paused(reason);
-  if (saved.written && id && saved.state.protectHistory) requestToolRefresh(dataDir);
-  const { personalCheck: _private, retryAnchors: _retry, ...destination2 } = where;
-  return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
-}
-function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
-  const detail = readStateDetail(dataDir, hostSessionId);
-  return detail.ok && authorized(detail.state, expectedPrivacyGen, expectedConnKey);
-}
-function authorized(state, expectedPrivacyGen, expectedConnKey) {
-  if (!state.upload) return false;
-  if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
-  if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
-  return true;
-}
-async function addMessages(client, {
-  automatic = false,
-  replayingHistory = false,
-  expectedSessionId,
-  hostSessionId,
-  dataDir,
-  messages,
-  signal,
-  debug,
-  expectedPrivacyGen,
-  expectedConnKey,
-  onBatchCommitted,
-  onPersistenceFailure
-}) {
-  const id = engineSessionIdFor(dataDir, hostSessionId);
-  if (expectedSessionId && expectedSessionId !== id) throw sessionConflict("destination_changed", "The session changed. Review its history again.");
-  let committed = 0;
-  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES) {
-    if (!authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
-      debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
-      break;
-    }
-    const binding = readState(dataDir, hostSessionId);
-    if (binding.destination === "personal" && !binding.personalConfirmed) {
-      throw sessionConflict("conflict", "personal session destination is unconfirmed");
-    }
-    if ((binding.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) break;
-    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES);
-    const batch = messages.slice(start2, end);
-    let observed = false;
-    try {
-      const saved = await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
-      observed = automatic && saved?.session_id === id && Number.isSafeInteger(saved.last_seq) && saved.last_seq > 0;
-    } catch (error) {
-      if (replayingHistory && serviceFailure(error) === "gone") throw error;
-      debug?.(`add failed at offset ${start2}: ${error.message}`);
-      break;
-    }
-    committed += batch.length;
-    const wroteSave = mutateState(dataDir, hostSessionId, (cur) => {
-      if (!authorized(cur, expectedPrivacyGen, expectedConnKey)) return null;
-      if ((cur.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) return null;
-      return { ...cur, wrote: true, hasEngineTurns: true, ...observed ? { captured: true } : {} };
-    });
-    if (!wroteSave.ok) {
-      debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
-      onPersistenceFailure?.("wrote_flag");
-      break;
-    }
-    if (!wroteSave.written) break;
-    if (typeof onBatchCommitted === "function") {
-      const keepGoing = onBatchCommitted(start2, end);
-      if (keepGoing === false) {
-        debug?.(`add stopped after batch offset=${start2}: batch commit handler requested stop`);
-        break;
-      }
-    }
-  }
-  return committed;
-}
-async function seal(client, { hostSessionId, dataDir, signal, debug }) {
-  const state = readState(dataDir, hostSessionId);
-  if (!state.wrote) {
-    debug("nothing written since the last seal; nothing to seal");
-    return false;
-  }
-  const id = engineSessionIdFor(dataDir, hostSessionId);
-  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
-  mutateState(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
-  debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
-  return true;
-}
-async function lockPersonal(client, hostSessionId, config, signal, expectedGen, floor = null, retainedId = null, { replayingHistory = false } = {}) {
-  const key = connectionKey(config);
-  const binding = () => applyConnectionScope(readState(config.dataDir, hostSessionId), key).state;
-  const engineId = (state) => retainedId ?? state.engineSessionId ?? sessionIdFor(hostSessionId);
-  const probe = async (id) => {
-    try {
-      const found = await client.getSession(id, signal);
-      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
-      return found;
-    } catch (error) {
-      if (serviceFailure(error) !== "missing") throw error;
-      return null;
-    }
-  };
-  const before = binding();
-  let session = await probe(engineId(before));
-  if (!session) {
-    const current = binding();
-    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
-      session = await probe(engineId(current));
-    }
-  }
-  if (session && session.project_id !== null) {
-    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
-    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${COMMAND_PREFIX}personal, or forget this session in the EverOS Console first.`;
-  }
-  if (replayingHistory && engineId(before) !== sessionIdFor(hostSessionId)) {
-    throw sessionConflict("replaced", "The original session has been deleted.");
-  }
-  const saved = mutateState(config.dataDir, hostSessionId, (state) => {
-    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
-    const scoped = applyConnectionScope(state, key).state;
-    if (retainedId && (!state.upload || scoped.engineSessionId && scoped.engineSessionId !== retainedId)) return null;
-    const nextGen = (state.privacyGen ?? 0) + 1;
-    const next = {
-      ...scoped,
-      ...retainedId && { engineSessionId: retainedId, connKey: key },
-      privacyGen: nextGen,
-      destination: "personal",
-      project: null,
-      personalConfirmed: session?.project_id === null
-    };
-    if (floor) next.privacyFloor = { ...floor, privacyGen: nextGen };
-    else delete next.privacyFloor;
-    delete next.boundProject;
-    delete next.live;
-    delete next.liveShown;
-    return next;
-  });
-  if (!saved.ok) return "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
-  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
-}
-async function openPersonalReplay(client, id, sourceHost, memory, signal, debug) {
-  const body = { id, project_id: null, agent: { name: sourceHost } };
-  if (memory === "agent_memory") body.mode = "work";
-  const session = await openOrVerifyMode(client, body, signal, debug);
-  if (session?.project_id !== null || session.id !== void 0 && session.id !== id) {
-    throw new Error("the engine did not confirm a personal destination");
-  }
-  return session.last_seq ?? 0;
-}
-
-// clients/plugins/ports/transcript.js
-var transcript_exports7 = {};
-__export(transcript_exports7, {
-  lastPromptId: () => unbound,
-  parseTranscript: () => unbound,
-  readConversationBefore: () => unbound,
-  readTurn: () => unbound,
-  scanCompactions: () => unbound,
-  scanCompactionsIncremental: () => unbound,
-  scanToTaggedMessages: () => unbound,
-  transcriptFloor: () => unbound,
-  turnToTaggedMessages: () => unbound
-});
-function unbound() {
-  throw Error("Build the adapter before reading conversations.");
-}
-
-// clients/plugins/core/history/sync-history.js
-function pythonJson(value) {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(pythonJson).join(", ")}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson(value[k])}`).join(", ")}}`;
-}
-function ensureMessageId(message) {
-  if (typeof message?.message_id === "string" && message.message_id) return message;
-  const canonical = pythonJson({
-    attachments: (message.attachments ?? []).map((a) => ({
-      content_type: a.content_type,
-      data_base64: a.data_base64,
-      name: a.name
-    })),
-    content: message.content ?? "",
-    role: message.role,
-    sender_id: message.sender_id,
-    sender_name: message.sender_name ?? null,
-    timestamp: message.timestamp,
-    tool_call_id: message.tool_call_id ?? null,
-    tool_calls: (message.tool_calls ?? []).map((tc) => ({
-      function: { arguments: tc.function.arguments, name: tc.function.name },
-      id: tc.id,
-      type: tc.type ?? "function"
-    }))
-  });
-  const message_id = "gen_msg_" + createHash6("md5").update(canonical, "utf8").digest("hex");
-  return { ...message, message_id };
-}
-function forCurrentConnection(rows2, state, key) {
-  const auth = state.turnAuth ?? {};
-  if (state.connKey && state.connKey !== key) return [];
-  const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
-  if (!mixed && !state.protectHistory) return rows2;
-  let start2 = rows2.length;
-  while (start2 > 0) {
-    const row = rows2[start2 - 1];
-    const turn = row.turnId && auth[row.turnId];
-    if (row.compactionId || !turn || turn.denied || turn.connKey !== key) break;
-    start2--;
-  }
-  return rows2.slice(start2);
-}
-async function syncHistory(client, hostSessionId, input, {
-  config,
-  debug,
-  snapshot,
-  onSynced,
-  messageIds,
-  onPrepared,
-  sourceHost = AGENT_NAME,
-  transcript = transcript_exports7,
-  commandPrefix = COMMAND_PREFIX,
-  sessionControls,
-  retainedPersonalId
-}, signal, syncGen, engineLastSeq) {
-  const { scanCompactions: scanCompactions8, scanToTaggedMessages: scanToTaggedMessages9, transcriptFloor: transcriptFloor8 } = transcript;
-  const SYNC_COMMAND = commandPrefix + "sync";
-  const connKey = connectionKey(config);
-  const state = readStateDetail(config.dataDir, hostSessionId).state;
-  const expectedSessionId = state.engineSessionId ?? sessionIdFor(hostSessionId);
-  const event = sessionEvent(input);
-  const transcriptPath = event.transcript ?? state.transcriptPath;
-  const userId = config.subject ?? "user";
-  const scan = snapshot ?? await scanCompactions8(transcriptPath);
-  const rows2 = scanToTaggedMessages9(scan, {
-    userId,
-    agentId: sourceHost,
-    prompts: state.prompts,
-    includeCompactions: "all",
-    emptyCompactionSummary: false
-  }).filter((t) => t.message.role !== "user" || parseCommand(t.message.content, { sessionControls }) === null);
-  const allTagged = forCurrentConnection(rows2, state, connKey);
-  if (rows2.length && !allTagged.length) {
-    return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent.";
-  }
-  const saveEmptyFloor = async () => {
-    if (messageIds || !transcriptFloor8) return;
-    const floor = await transcriptFloor8(transcriptPath);
-    if (!floor) return;
-    mutateState(
-      config.dataDir,
-      hostSessionId,
-      (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-          return null;
-        }
-        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
-      },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS }
-    );
-  };
-  if (!allTagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
-  }
-  let confirmedPersonal = false;
-  if (engineLastSeq === null) {
-    const preOpen = readStateDetail(config.dataDir, hostSessionId);
-    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
-      return "EverOS: sync stopped before opening session because upload state changed.";
-    }
-    if (retainedPersonalId) {
-      if (preOpen.state.destination !== "personal" || preOpen.state.engineSessionId !== retainedPersonalId) {
-        throw new Error("Session changed before retrying the personal import.");
-      }
-      engineLastSeq = await openPersonalReplay(client, retainedPersonalId, sourceHost, config.memory, signal, debug);
-      confirmedPersonal = true;
-    } else {
-      const info = await ensureSessionDetail(client, {
-        replayingHistory: true,
-        sourceHost,
-        hostSessionId,
-        dataDir: config.dataDir,
-        cwd: event.cwd ?? process.cwd(),
-        memory: config.memory,
-        signal,
-        debug
-      });
-      engineLastSeq = info.lastSeq;
-    }
-  }
-  if (scan.verifyFirstId && engineLastSeq > 0) {
-    const first = await originalSessionPage(config, expectedSessionId, 1, signal, () => {
-      const current = readStateDetail(config.dataDir, hostSessionId);
-      if (!current.ok || !current.state.upload || (current.state.privacyGen ?? 0) !== syncGen || current.state.connKey !== connKey) throw new Error("Session changed during import.");
-    });
-    if (first?.sessionId !== expectedSessionId || first.turns?.[0]?.message_id !== allTagged[0].message.message_id) {
-      throw new Error("Session already has a different live or imported history.");
-    }
-  }
-  const allowedCompactions = syncCompactionPolicy(scan, state, {
-    engineLastSeq: engineLastSeq ?? 0,
-    transcriptPath
-  });
-  const selected = messageIds ? new Set(messageIds) : null;
-  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
-  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
-  await onPrepared?.(tagged.map((t) => t.message));
-  if (!tagged.length) {
-    await saveEmptyFloor();
-    onSynced?.(0);
-    return "EverOS: upload is on for this session; no local messages to sync yet.";
-  }
-  const prevIntentMatches = Boolean(
-    state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
-  );
-  const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
-  const syncIntent = prevIntentMatches ? state.syncIntent : {
-    engineLastSeqAtStart: engineLastSeq ?? 0,
-    ...scan.fileId ? { fileId: scan.fileId } : {},
-    ...transcriptPath ? { transcriptPath } : {},
-    ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
-    ...hasTrustedFrontier(state, scan, transcriptPath) ? { frontierBefore: frontierIndex(scan, state, transcriptPath) } : {}
-  };
-  let walAborted = false;
-  const walSave = mutateState(
-    config.dataDir,
-    hostSessionId,
-    (cur) => {
-      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-        walAborted = true;
-        return null;
-      }
-      if (retainedPersonalId && (cur.engineSessionId !== retainedPersonalId || cur.destination !== "personal")) {
-        walAborted = true;
-        return null;
-      }
-      const confirmed = confirmedPersonal && !cur.personalConfirmed;
-      return { ...cur, syncIntent, ...confirmed && { personalConfirmed: true } };
-    },
-    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS }
-  );
-  if (walAborted) {
-    return "EverOS: sync cancelled because upload state changed before sending messages.";
-  }
-  if (!walSave.ok) {
-    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND}.`;
-  }
-  let persistenceFailed = false;
-  const onPersistenceFailure = () => {
-    persistenceFailed = true;
-  };
-  const onBatchCommitted = createBatchCommitter({
-    dataDir: config.dataDir,
-    sessionId: hostSessionId,
-    privacyGen: syncGen,
-    connKey,
-    scan,
-    transcriptPath,
-    tagged,
-    sync: true,
-    freshEngine: engineLastSeq === 0,
-    onPersistenceFailure
-  });
-  const messages = tagged.map((t) => t.message);
-  const committed = await addMessages(client, {
-    hostSessionId,
-    dataDir: config.dataDir,
-    messages,
-    signal,
-    debug,
-    replayingHistory: true,
-    expectedSessionId,
-    expectedPrivacyGen: syncGen,
-    expectedConnKey: connKey,
-    onBatchCommitted,
-    onPersistenceFailure
-  });
-  if (persistenceFailed) {
-    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND}.`;
-  }
-  const fullSync = committed === messages.length;
-  const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
-  if (fullSync) {
-    let abortedBySwitch = false;
-    const finalSave = mutateState(
-      config.dataDir,
-      hostSessionId,
-      (cur) => {
-        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
-          abortedBySwitch = true;
-          return null;
-        }
-        const next = { ...cur };
-        if (!selected) {
-          if (!next.protectHistory) delete next.hadOffGap;
-          delete next.pendingCompactions;
-        }
-        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
-        const engineSet = new Set(next.engineCompactions ?? []);
-        const missingPlanned = (next.syncIntent?.plannedCompactions ?? []).filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
-        if (missingPlanned.length === 0) delete next.syncIntent;
-        const endIndex = selected ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1) : scan.lastEntryIndex;
-        const floor = next.privacyFloor;
-        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath && (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
-        if (transcriptPath && endIndex >= 0 && !laterFloor) {
-          next.privacyFloor = {
-            path: transcriptPath,
-            entryIndex: endIndex,
-            privacyGen: syncGen,
-            ...Number.isFinite(scan.ino) ? { ino: scan.ino } : {},
-            ...scan.fileId ? { fileId: scan.fileId } : {}
-          };
-        }
-        if (syncedTurns.length > 0) {
-          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath) ? [.../* @__PURE__ */ new Set([...next.allowedTurns ?? [], ...syncedTurns])] : syncedTurns;
-          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-        }
-        return next;
-      },
-      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS }
-    );
-    if (abortedBySwitch) {
-      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
-    }
-    if (!finalSave.ok) {
-      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND}.`;
-    }
-  } else {
-    const latest = readStateDetail(config.dataDir, hostSessionId);
-    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
-      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
-    }
-  }
-  if (fullSync) onSynced?.(committed);
-  const after = readStateDetail(config.dataDir, hostSessionId).state;
-  const project = after.boundProject ?? after.project;
-  const where = project ? `project ${project.name}` : "your personal memory";
-  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND} again to retry the remaining messages.` : "";
-  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
-}
-
 // clients/plugins/adapters/hosts/history/hermes-sync.mjs
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 var AGENT_NAME2 = "hermes";
 var HERMES_MAX_CONTENT_CHARS = 25e4;
 function hermesStableId(prefix, seed) {
-  const digest2 = createHash7("sha256").update(`${prefix}:${seed}`, "utf8").digest("hex").slice(0, 32);
+  const digest2 = createHash5("sha256").update(`${prefix}:${seed}`, "utf8").digest("hex").slice(0, 32);
   return `${prefix}_${digest2}`;
 }
 function hermesContentFingerprint(role, content, calls) {
-  const h = createHash7("sha256");
+  const h = createHash5("sha256");
   h.update(role, "utf8");
   h.update("\0", "utf8");
   h.update(content, "utf8");
@@ -5954,46 +5017,16 @@ var hermesTranscript = {
     });
   }
 };
-function lockPersonal2(client, id, config, signal, generation) {
-  const retained = config.engineSessionId ?? engineSessionIdFor(config.dataDir, id);
-  return lockPersonal(client, id, config, signal, generation, null, retained);
-}
-function syncHistory2(client, id, input, options, signal, generation, lastSequence) {
-  const retained = engineSessionIdFor(options.config.dataDir, id);
-  const transcript = {
-    scanToTaggedMessages: (scan, fields) => hermesTranscript.scanToTaggedMessages(scan, {
-      ...fields,
-      engineSessionId: retained,
-      hermesAliases: options.hermesAliases
-    })
-  };
-  return syncHistory(client, id, input, {
-    ...options,
-    sourceHost: AGENT_NAME2,
-    transcript,
-    commandPrefix: "/everos:",
-    sessionControls: true,
-    retainedPersonalId: lastSequence === null ? retained : void 0
-  }, signal, generation, lastSequence);
-}
 
 // clients/plugins/adapters/hosts/history/transcripts.mjs
 function historySource(sourceHost, transcript, currentSession) {
   const host = hosts[sourceHost];
   return {
+    sourceHost,
     transcript,
-    lockPersonal,
-    seal,
     currentSession,
-    syncHistory(client, id, input, options, ...rest) {
-      return syncHistory(client, id, input, {
-        ...options,
-        sourceHost,
-        transcript,
-        commandPrefix: host.prefix,
-        sessionControls: !!host.controls
-      }, ...rest);
-    }
+    commandPrefix: host.prefix,
+    sessionControls: !!host.controls
   };
 }
 var formats = {
@@ -6013,7 +5046,13 @@ var activeSessions = {
   codex: (env) => env.CODEX_THREAD_ID
 };
 var adapters = {
-  hermes: { preserveEngineSession: true, transcript: hermesTranscript, syncHistory: syncHistory2, lockPersonal: lockPersonal2, seal }
+  hermes: {
+    sourceHost: "hermes",
+    transcript: hermesTranscript,
+    preserveEngineSession: true,
+    commandPrefix: "/everos:",
+    sessionControls: true
+  }
 };
 for (const [name, host] of Object.entries(hosts)) {
   const reader = historyReaderFor(name);
@@ -6024,10 +5063,10 @@ for (const [name, host] of Object.entries(hosts)) {
 var pluginHosts = historyHosts;
 
 // clients/plugins/infra/history/repository.mjs
-import { execFileSync as execFileSync2 } from "node:child_process";
+import { execFileSync } from "node:child_process";
 function tracked(workspace, args) {
   try {
-    return execFileSync2("git", args, {
+    return execFileSync("git", args, {
       cwd: workspace,
       encoding: "utf8",
       timeout: 2e3,
@@ -6044,9 +5083,9 @@ function tracked(workspace, args) {
 import paths from "node:path";
 
 // clients/plugins/adapters/hosts/history/catalog.mjs
-import fs10 from "node:fs";
+import fs9 from "node:fs";
 import os2 from "node:os";
-import path7 from "node:path";
+import path6 from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib2 from "node:zlib";
 
@@ -6209,10 +5248,10 @@ function resolveLineage(tip, lineage, evidence, allowProject) {
 }
 
 // clients/plugins/adapters/hosts/history/sources.mjs
-import { createHash as createHash8 } from "node:crypto";
-import fs9 from "node:fs";
+import { createHash as createHash6 } from "node:crypto";
+import fs8 from "node:fs";
 import os from "node:os";
-import path5 from "node:path";
+import path4 from "node:path";
 
 // clients/plugins/adapters/hosts/history/zstd-frames.mjs
 import zlib from "node:zlib";
@@ -6327,10 +5366,10 @@ var HERMES_MEMORY_CONTEXT_RE = /<\s*memory-context\s*>[\s\S]*?<\s*\/\s*memory-co
 var HERMES_EVEROS_MEMORY_RE = /<\s*everos_memory\s*>[\s\S]*?<\s*\/\s*everos_memory\s*>/gi;
 var CURSOR_BOUNDARY_WARNING = "Cursor history import covers Cursor CLI sessions only (Cursor IDE state.vscdb and tool results are not included).";
 function within(root, dir) {
-  if (typeof dir !== "string" || !path5.isAbsolute(dir)) return false;
-  const target = fs9.existsSync(dir) ? fs9.realpathSync(dir) : path5.resolve(dir);
-  const rel = path5.relative(root, target);
-  return !path5.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path5.sep);
+  if (typeof dir !== "string" || !path4.isAbsolute(dir)) return false;
+  const target = fs8.existsSync(dir) ? fs8.realpathSync(dir) : path4.resolve(dir);
+  const rel = path4.relative(root, target);
+  return !path4.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path4.sep);
 }
 function validPathId(value) {
   return typeof value === "string" && /^[\w-]{1,64}$/.test(value);
@@ -6339,14 +5378,14 @@ function validDbId(value) {
   return typeof value === "string" && value.length >= 1 && value.length <= 256 && !/[\0\r\n]/.test(value);
 }
 function fileStamp(file) {
-  const stat = fs9.lstatSync(file, { throwIfNoEntry: false });
+  const stat = fs8.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return "missing";
   if (!stat.isFile()) throw new Error("Expected a regular transcript");
   return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
 }
 function directories(root) {
-  if (!root || !fs9.existsSync(root)) return [];
-  return fs9.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path5.join(root, d.name));
+  if (!root || !fs8.existsSync(root)) return [];
+  return fs8.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path4.join(root, d.name));
 }
 function openSqliteReadOnly(dbPath) {
   const { DatabaseSync } = process.getBuiltinModule?.("node:sqlite") ?? {};
@@ -6408,8 +5447,8 @@ function parseJsonlLines(text) {
   return rows2;
 }
 function parsePiTranscript(file) {
-  const text = fs9.readFileSync(file, "utf8");
-  const stat = fs9.statSync(file);
+  const text = fs8.readFileSync(file, "utf8");
+  const stat = fs8.statSync(file);
   const rows2 = parseJsonlLines(text);
   const header = rows2[0];
   if (!header || header.type !== "session" || typeof header.id !== "string" || typeof header.cwd !== "string") {
@@ -6461,27 +5500,27 @@ function discoverPi(roots, workspace, add, counters, recent = false) {
   const dirs = [];
   const seenDirs = /* @__PURE__ */ new Set();
   const pushDir = (dir) => {
-    if (!dir || !fs9.existsSync(dir)) return;
-    const resolved = fs9.realpathSync(dir);
+    if (!dir || !fs8.existsSync(dir)) return;
+    const resolved = fs8.realpathSync(dir);
     if (seenDirs.has(resolved)) return;
     seenDirs.add(resolved);
     dirs.push(resolved);
   };
   for (const root of roots) {
     if (!root) continue;
-    const sessionsDir = path5.join(root, "sessions");
-    if (fs9.existsSync(sessionsDir)) {
+    const sessionsDir = path4.join(root, "sessions");
+    if (fs8.existsSync(sessionsDir)) {
       pushDir(sessionsDir);
       for (const sub of directories(sessionsDir)) pushDir(sub);
-    } else if (fs9.existsSync(root) && fs9.statSync(root).isDirectory()) {
+    } else if (fs8.existsSync(root) && fs8.statSync(root).isDirectory()) {
       pushDir(root);
       for (const sub of directories(root)) pushDir(sub);
     }
   }
   for (const dir of dirs) {
-    for (const entry of fs9.readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of fs8.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-      const file = path5.join(dir, entry.name);
+      const file = path4.join(dir, entry.name);
       try {
         const before = fileStamp(file);
         const parsed = parsePiTranscript(file);
@@ -6545,12 +5584,12 @@ function readPiSnapshot(item, workspace) {
   });
 }
 function resolveOpenCodeDb(root) {
-  if (!root || !fs9.existsSync(root)) return null;
-  const stat = fs9.lstatSync(root, { throwIfNoEntry: false });
+  if (!root || !fs8.existsSync(root)) return null;
+  const stat = fs8.lstatSync(root, { throwIfNoEntry: false });
   if (!stat) return null;
   if (stat.isFile()) return root;
-  const candidate = path5.join(root, "opencode.db");
-  return fs9.lstatSync(candidate, { throwIfNoEntry: false })?.isFile() ? candidate : null;
+  const candidate = path4.join(root, "opencode.db");
+  return fs8.lstatSync(candidate, { throwIfNoEntry: false })?.isFile() ? candidate : null;
 }
 function openCodeRevertCutoff(revertRaw) {
   const parsed = parseJsonSafe(revertRaw);
@@ -6563,7 +5602,7 @@ function applyOpenCodeRevert(messages, cutoffId) {
   return messages.filter((m) => m.id < cutoffId);
 }
 function opencodeStamp(item) {
-  if (!item?.file || !fs9.existsSync(item.file)) return "missing";
+  if (!item?.file || !fs8.existsSync(item.file)) return "missing";
   const db = openSqliteReadOnly(item.file);
   try {
     const session = db.prepare(
@@ -6587,7 +5626,7 @@ function opencodeStamp(item) {
       part.u,
       part.m
     ]);
-    return "opencode:" + createHash8("sha256").update(raw).digest("hex");
+    return "opencode:" + createHash6("sha256").update(raw).digest("hex");
   } finally {
     db.close();
   }
@@ -6613,7 +5652,7 @@ function discoverOpenCode(roots, workspace, add, warnings, recent = false) {
   for (const root of roots) {
     const dbPath = resolveOpenCodeDb(root);
     if (!dbPath) continue;
-    const resolved = fs9.realpathSync(dbPath);
+    const resolved = fs8.realpathSync(dbPath);
     if (seen.has(resolved)) continue;
     seen.add(resolved);
     let db;
@@ -6752,10 +5791,10 @@ function readOpenCodeSnapshot(item, workspace) {
 function readDshLog(file, { headerOnly = false } = {}) {
   let text;
   if (file.endsWith(".zstd")) {
-    const buf = fs9.readFileSync(file);
+    const buf = fs8.readFileSync(file);
     text = headerOnly ? decodeZstdFirstLine(buf) : decodeZstdFrames(buf, Number.POSITIVE_INFINITY, { allowTorn: false }).text;
   } else {
-    text = fs9.readFileSync(file, "utf8");
+    text = fs8.readFileSync(file, "utf8");
     if (headerOnly) {
       const nl = text.indexOf("\n");
       if (nl !== -1) text = text.slice(0, nl);
@@ -6773,13 +5812,13 @@ function readDshLog(file, { headerOnly = false } = {}) {
 function discoverDsh(roots, workspace, add, counters, recent = false) {
   for (const root of roots) {
     if (!root) continue;
-    const sessionsRoot = path5.join(root, "sessions");
-    if (!fs9.existsSync(sessionsRoot)) continue;
+    const sessionsRoot = path4.join(root, "sessions");
+    if (!fs8.existsSync(sessionsRoot)) continue;
     for (const projDir of directories(sessionsRoot)) {
       for (const sessDir of directories(projDir)) {
         for (const name of ["session.v4.jsonl.zstd", "session.v4.jsonl"]) {
-          const file = path5.join(sessDir, name);
-          if (!fs9.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+          const file = path4.join(sessDir, name);
+          if (!fs8.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
           if (file.endsWith(".zstd") && !hasZstdSupport()) {
             counters.compressed++;
             continue;
@@ -6822,7 +5861,7 @@ function discoverDsh(roots, workspace, add, counters, recent = false) {
   }
 }
 function readDshSnapshot(item, workspace) {
-  const stat = fs9.statSync(item.file);
+  const stat = fs8.statSync(item.file);
   const parsed = readDshLog(item.file, { headerOnly: false });
   if (!parsed || !within(workspace, parsed.header.cwd)) {
     throw new Error("Contains history from a different workspace.");
@@ -6851,21 +5890,21 @@ function resolveHermesDbs(roots) {
   const out = [];
   const seen = /* @__PURE__ */ new Set();
   const pushDb = (candidate) => {
-    if (!candidate || !fs9.lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) return;
-    const resolved = fs9.realpathSync(candidate);
+    if (!candidate || !fs8.lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) return;
+    const resolved = fs8.realpathSync(candidate);
     if (seen.has(resolved)) return;
     seen.add(resolved);
     out.push(resolved);
   };
   for (const root of roots) {
-    if (!root || !fs9.existsSync(root)) continue;
-    if (fs9.lstatSync(root, { throwIfNoEntry: false })?.isFile()) {
+    if (!root || !fs8.existsSync(root)) continue;
+    if (fs8.lstatSync(root, { throwIfNoEntry: false })?.isFile()) {
       pushDb(root);
       continue;
     }
-    pushDb(path5.join(root, "state.db"));
-    for (const profileDir of directories(path5.join(root, "profiles"))) {
-      pushDb(path5.join(profileDir, "state.db"));
+    pushDb(path4.join(root, "state.db"));
+    for (const profileDir of directories(path4.join(root, "profiles"))) {
+      pushDb(path4.join(profileDir, "state.db"));
     }
   }
   return out;
@@ -6992,7 +6031,7 @@ function hermesDescendantRewoundUids(db, descendants, msgCols) {
   return new Set(rows2.map((r) => r.message_uid.trim()));
 }
 function hermesChainFromDb(dbPath, tipId) {
-  if (!dbPath || !fs9.existsSync(dbPath)) return null;
+  if (!dbPath || !fs8.existsSync(dbPath)) return null;
   const db = openSqliteReadOnly(dbPath);
   try {
     const sessionsById = loadHermesSessionsMap(db);
@@ -7006,7 +6045,7 @@ function hermesChainFromDb(dbPath, tipId) {
   }
 }
 function hermesStamp(item) {
-  if (!item?.file || !fs9.existsSync(item.file)) return "missing";
+  if (!item?.file || !fs8.existsSync(item.file)) return "missing";
   const db = openSqliteReadOnly(item.file);
   try {
     const sessionsById = loadHermesSessionsMap(db);
@@ -7033,7 +6072,7 @@ function hermesStamp(item) {
       inactiveStats.n,
       inactiveStats.m
     ]);
-    return "hermes:" + createHash8("sha256").update(raw).digest("hex");
+    return "hermes:" + createHash6("sha256").update(raw).digest("hex");
   } finally {
     db.close();
   }
@@ -7280,31 +6319,31 @@ function readHermesControlState(item, config, allowProject) {
   }
   const allChainIds = [.../* @__PURE__ */ new Set([...lineage, ...descendants])];
   const explicitCfg = [config?.clientConfig, process.env.EVEROS_AUTH__CLIENT_CONFIG].filter(Boolean);
-  const cfgCandidates = explicitCfg.length ? explicitCfg : [path5.join(os.homedir(), ".config", "everos2", "client.json")];
+  const cfgCandidates = explicitCfg.length ? explicitCfg : [path4.join(os.homedir(), ".config", "everos2", "client.json")];
   const baseDirs = /* @__PURE__ */ new Set();
   for (const cfgFile of cfgCandidates) {
-    const dir = path5.dirname(cfgFile);
+    const dir = path4.dirname(cfgFile);
     baseDirs.add(dir);
-    if (path5.basename(path5.dirname(dir)) === "assistants") {
-      baseDirs.add(path5.dirname(path5.dirname(dir)));
+    if (path4.basename(path4.dirname(dir)) === "assistants") {
+      baseDirs.add(path4.dirname(path4.dirname(dir)));
     }
   }
   const stateDirs = /* @__PURE__ */ new Set();
   for (const base of baseDirs) {
-    stateDirs.add(path5.join(base, "hermes-session-state"));
-    stateDirs.add(path5.join(base, "assistants", "hermes", "hermes-session-state"));
+    stateDirs.add(path4.join(base, "hermes-session-state"));
+    stateDirs.add(path4.join(base, "assistants", "hermes", "hermes-session-state"));
   }
-  const hermesConn = config?.url && config?.key ? createHash8("sha256").update(JSON.stringify([config.url, config.key])).digest("hex") : null;
+  const hermesConn = config?.url && config?.key ? createHash6("sha256").update(JSON.stringify([config.url, config.key])).digest("hex") : null;
   const evidence = [];
   const fingerprints = [descendants];
   for (const stateDir2 of stateDirs) {
-    if (!fs9.existsSync(stateDir2)) continue;
+    if (!fs8.existsSync(stateDir2)) continue;
     for (const sid of allChainIds) {
-      const file = path5.join(stateDir2, createHash8("sha256").update(String(sid)).digest("hex") + ".json");
-      if (!fs9.existsSync(file)) continue;
+      const file = path4.join(stateDir2, createHash6("sha256").update(String(sid)).digest("hex") + ".json");
+      if (!fs8.existsSync(file)) continue;
       let parsed;
       try {
-        parsed = JSON.parse(fs9.readFileSync(file, "utf8"));
+        parsed = JSON.parse(fs8.readFileSync(file, "utf8"));
       } catch {
         return { blocked: "unreadable privacy state" };
       }
@@ -7341,7 +6380,7 @@ function readHermesControlState(item, config, allowProject) {
   }
   const result = resolveLineage(item.id, lineage, evidence, allowProject);
   if (result.blocked) return result;
-  const controlStamp = createHash8("sha256").update(JSON.stringify(fingerprints)).digest("hex");
+  const controlStamp = createHash6("sha256").update(JSON.stringify(fingerprints)).digest("hex");
   return { ...result, controlStamp, lineage, descendants };
 }
 function cursorStamp(item) {
@@ -7349,9 +6388,9 @@ function cursorStamp(item) {
   return item.metaFile ? `${main2}+${fileStamp(item.metaFile)}` : main2;
 }
 function cursorMtime(item) {
-  const main2 = fs9.statSync(item.file).mtimeMs;
+  const main2 = fs8.statSync(item.file).mtimeMs;
   if (!item.metaFile) return main2;
-  return Math.max(main2, fs9.statSync(item.metaFile).mtimeMs);
+  return Math.max(main2, fs8.statSync(item.metaFile).mtimeMs);
 }
 function discoverCursor(roots, workspace, add, warnings, counters, recent = false) {
   let warned = false;
@@ -7362,34 +6401,34 @@ function discoverCursor(roots, workspace, add, warnings, counters, recent = fals
     }
   };
   for (const root of roots) {
-    if (!root || !fs9.existsSync(root)) continue;
+    if (!root || !fs8.existsSync(root)) continue;
     const transcriptsById = /* @__PURE__ */ new Map();
-    const projectsDir = path5.join(root, "projects");
+    const projectsDir = path4.join(root, "projects");
     for (const proj of directories(projectsDir)) {
-      const trRoot = path5.join(proj, "agent-transcripts");
-      if (!fs9.existsSync(trRoot)) continue;
-      for (const entry of fs9.readdirSync(trRoot, { withFileTypes: true })) {
+      const trRoot = path4.join(proj, "agent-transcripts");
+      if (!fs8.existsSync(trRoot)) continue;
+      for (const entry of fs8.readdirSync(trRoot, { withFileTypes: true })) {
         if (entry.isDirectory() && validPathId(entry.name)) {
-          const candidate = path5.join(trRoot, entry.name, `${entry.name}.jsonl`);
-          if (fs9.lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+          const candidate = path4.join(trRoot, entry.name, `${entry.name}.jsonl`);
+          if (fs8.lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) {
             transcriptsById.set(entry.name, candidate);
           }
         } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-          const id = path5.basename(entry.name, ".jsonl");
-          if (validPathId(id)) transcriptsById.set(id, path5.join(trRoot, entry.name));
+          const id = path4.basename(entry.name, ".jsonl");
+          if (validPathId(id)) transcriptsById.set(id, path4.join(trRoot, entry.name));
         }
       }
     }
     const matchedIds = /* @__PURE__ */ new Set();
-    const chatsDir = path5.join(root, "chats");
+    const chatsDir = path4.join(root, "chats");
     for (const hashDir of directories(chatsDir)) {
       for (const sessDir of directories(hashDir)) {
-        const uuid = path5.basename(sessDir);
+        const uuid = path4.basename(sessDir);
         if (!validPathId(uuid)) continue;
-        const metaFile = path5.join(sessDir, "meta.json");
-        if (!fs9.lstatSync(metaFile, { throwIfNoEntry: false })?.isFile()) continue;
+        const metaFile = path4.join(sessDir, "meta.json");
+        if (!fs8.lstatSync(metaFile, { throwIfNoEntry: false })?.isFile()) continue;
         try {
-          const meta = parseJsonSafe(fs9.readFileSync(metaFile, "utf8"));
+          const meta = parseJsonSafe(fs8.readFileSync(metaFile, "utf8"));
           if (!meta || typeof meta.cwd !== "string" || !within(workspace, meta.cwd)) continue;
           if (meta.hasConversation === false) continue;
           const file = transcriptsById.get(uuid);
@@ -7417,12 +6456,12 @@ function discoverCursor(roots, workspace, add, warnings, counters, recent = fals
 }
 async function readCursorSnapshot(item, workspace) {
   if (item.metaFile) {
-    const meta = parseJsonSafe(fs9.readFileSync(item.metaFile, "utf8"));
+    const meta = parseJsonSafe(fs8.readFileSync(item.metaFile, "utf8"));
     if (!meta || typeof meta.cwd !== "string" || !within(workspace, meta.cwd)) {
       throw new Error("Contains history from a different workspace.");
     }
   }
-  const rows2 = parseJsonlLines(fs9.readFileSync(item.file, "utf8"));
+  const rows2 = parseJsonlLines(fs8.readFileSync(item.file, "utf8"));
   for (const row of rows2) {
     const msg = row?.message && typeof row.message === "object" ? row.message : row;
     const role = String(row?.role ?? msg?.role ?? "").toLowerCase();
@@ -7751,20 +6790,20 @@ function readQwenSnapshot(item, workspace, { filterSetup = true } = {}) {
 }
 
 // clients/plugins/adapters/hosts/history/locations.mjs
-import path6 from "node:path";
+import path5 from "node:path";
 function historyRoots(home2, env = process.env) {
   return {
-    "claude-code": env.CLAUDE_CONFIG_DIR || path6.join(home2, ".claude"),
-    codex: env.CODEX_HOME || path6.join(home2, ".codex"),
-    antigravity: path6.join(home2, ".gemini", "antigravity-cli"),
-    pi: env.PI_CODING_AGENT_DIR || path6.join(home2, ".pi", "agent"),
-    opencode: env.OPENCODE_DB || (env.OPENCODE_DATA ? env.OPENCODE_DATA : path6.join(env.XDG_DATA_HOME || path6.join(home2, ".local", "share"), "opencode")),
-    dsh: env.DSH_HOME || path6.join(home2, ".dsh"),
-    hermes: env.HERMES_HOME || path6.join(home2, ".hermes"),
-    cursor: path6.join(home2, ".cursor"),
-    doubaowork: path6.join(home2, "Library/Application Support/DoubaoWork"),
-    qwenwork: path6.join(home2, ".qwenworkcn"),
-    workbuddy: env.WORKBUDDY_CONFIG_DIR || path6.join(home2, ".workbuddy-ai")
+    "claude-code": env.CLAUDE_CONFIG_DIR || path5.join(home2, ".claude"),
+    codex: env.CODEX_HOME || path5.join(home2, ".codex"),
+    antigravity: path5.join(home2, ".gemini", "antigravity-cli"),
+    pi: env.PI_CODING_AGENT_DIR || path5.join(home2, ".pi", "agent"),
+    opencode: env.OPENCODE_DB || (env.OPENCODE_DATA ? env.OPENCODE_DATA : path5.join(env.XDG_DATA_HOME || path5.join(home2, ".local", "share"), "opencode")),
+    dsh: env.DSH_HOME || path5.join(home2, ".dsh"),
+    hermes: env.HERMES_HOME || path5.join(home2, ".hermes"),
+    cursor: path5.join(home2, ".cursor"),
+    doubaowork: path5.join(home2, "Library/Application Support/DoubaoWork"),
+    qwenwork: path5.join(home2, ".qwenworkcn"),
+    workbuddy: env.WORKBUDDY_CONFIG_DIR || path5.join(home2, ".workbuddy-ai")
   };
 }
 var hostDirs = {
@@ -7840,6 +6879,9 @@ function sessionFiles(root, id) {
   const trace = loadTraceFile(join(folder, "trajectory.jsonl"), 16 * 1024 * 1024);
   return { file, prompts, data: trace.data, stat, traceStat: trace.stat };
 }
+function visibleReply(text) {
+  return typeof text === "string" && Boolean(text.trim()) && !/<(?:thinking|reasoning|system-reminder|host_context)\b/i.test(text) && !includesCredential(text);
+}
 function parseTrace(data, key, at) {
   const tools = [], pending = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set();
   let answer;
@@ -7877,9 +6919,9 @@ function parseTrace(data, key, at) {
         toolCallId: call.id,
         content: restricted ? "[output omitted]" : toolOutput({ output: row.content }, call)
       });
-    } else if (row.role === "assistant" && typeof row.content === "string" && row.content.trim() && !/<(?:thinking|reasoning|system-reminder|host_context)\b/i.test(row.content)) {
+    } else if (row.role === "assistant" && typeof row.content === "string") {
       if (includesCredential(row.content)) return { tools: null };
-      answer = row.content;
+      if (visibleReply(row.content)) answer = row.content;
     }
   }
   return { tools, answer };
@@ -8033,19 +7075,19 @@ function readDoubaoSnapshot(item, workspace) {
 var home = os2.homedir();
 var hosts2 = historyRoots(home);
 function directories2(root) {
-  if (!fs10.existsSync(root)) return [];
-  return fs10.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path7.join(root, d.name));
+  if (!fs9.existsSync(root)) return [];
+  return fs9.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path6.join(root, d.name));
 }
 function* logFiles(root, codex) {
-  if (!fs10.existsSync(root)) return;
-  for (const f of fs10.readdirSync(root, { withFileTypes: true })) {
-    const file = path7.join(root, f.name);
+  if (!fs9.existsSync(root)) return;
+  for (const f of fs9.readdirSync(root, { withFileTypes: true })) {
+    const file = path6.join(root, f.name);
     if (f.isDirectory() && codex) yield* logFiles(file, true);
     if (f.isFile() && (codex ? /^rollout-.*\.jsonl(?:\.zst)?$/ : /\.jsonl$/).test(f.name)) yield file;
   }
 }
 async function* rows(file, onFirstLine) {
-  const input = fs10.createReadStream(file, { highWaterMark: 16384 });
+  const input = fs9.createReadStream(file, { highWaterMark: 16384 });
   const stream = file.endsWith(".zst") ? input.pipe(zlib2.createZstdDecompress()) : input;
   if (input !== stream) input.on("error", (error) => stream.destroy(error));
   const tail = [];
@@ -8097,15 +7139,15 @@ async function metadata(host, file, recent = false) {
       continue;
     }
     if (row.isSidechain || !row.cwd || !row.sessionId) continue;
-    if (row.sessionId !== path7.basename(file, ".jsonl")) continue;
+    if (row.sessionId !== path6.basename(file, ".jsonl")) continue;
     found = { id: row.sessionId, cwd: row.cwd, time: row.timestamp };
     if (!recent) return found;
   }
   return found ? { ...found, time: last ? new Date(last).toISOString() : null } : null;
 }
 function agyCatalog(root, workspace, add, missing, recent, agentReview) {
-  const dbPath = path7.join(root, "conversation_summaries.db");
-  if (!fs10.existsSync(dbPath)) return;
+  const dbPath = path6.join(root, "conversation_summaries.db");
+  if (!fs9.existsSync(dbPath)) return;
   const { DatabaseSync } = process.getBuiltinModule?.("node:sqlite") ?? {};
   if (!DatabaseSync) throw new Error("SQLite unavailable");
   const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -8124,8 +7166,8 @@ function agyCatalog(root, workspace, add, missing, recent, agentReview) {
         continue;
       }
       if (!dirs.length || !(recent ? dirs.some((dir) => within(workspace, dir)) : dirs.every((dir) => within(workspace, dir)))) continue;
-      const log = path7.join(root, "brain", id, ".system_generated", "logs");
-      const file = ["transcript.jsonl", "transcript_full.jsonl"].map((name) => path7.join(log, name)).find((f) => fs10.lstatSync(f, { throwIfNoEntry: false })?.isFile());
+      const log = path6.join(root, "brain", id, ".system_generated", "logs");
+      const file = ["transcript.jsonl", "transcript_full.jsonl"].map((name) => path6.join(log, name)).find((f) => fs9.lstatSync(f, { throwIfNoEntry: false })?.isFile());
       if (file) add("antigravity", file, {
         id,
         cwd: dirs.find((dir) => within(workspace, dir)),
@@ -8151,8 +7193,8 @@ function stamp(target) {
     return stamp(target.file);
   }
   const file = target;
-  const full = path7.join(path7.dirname(file), "transcript_full.jsonl");
-  return fileStamp(file) + (path7.basename(file) === "transcript.jsonl" ? "+" + fileStamp(full) : "");
+  const full = path6.join(path6.dirname(file), "transcript_full.jsonl");
+  return fileStamp(file) + (path6.basename(file) === "transcript.jsonl" ? "+" + fileStamp(full) : "");
 }
 function activityMtime(item) {
   const reader = historyReaderFor(item.host);
@@ -8161,7 +7203,7 @@ function activityMtime(item) {
   if (reader === "qwenwork") return qwenMtime(item);
   if (reader === "hermes") return hermesMtime(item);
   if (reader === "cursor") return cursorMtime(item);
-  return fs10.statSync(item.file).mtimeMs;
+  return fs9.statSync(item.file).mtimeMs;
 }
 function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : value ? [value] : [];
@@ -8176,7 +7218,7 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
     const idOk = format === "opencode" || format === "hermes" ? validDbId(meta?.id) : validPathId(meta?.id);
     if (!meta || !idOk || !within(workspace, meta.cwd)) return;
     const key = host + ":" + meta.id;
-    const stat = fs10.statSync(file);
+    const stat = fs9.statSync(file);
     const size = Number.isFinite(meta.size) ? meta.size : stat.size;
     const mtimeMs = Number.isFinite(meta.mtime) ? meta.mtime : stat.mtimeMs;
     const snapshotStamp = before ?? stamp({ ...meta, host, file });
@@ -8202,16 +7244,16 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
     const useDefaults = owner === host && sourceRoots === hosts2;
     const add = (_format, file, meta, before) => remember(owner, file, meta, before);
     if (host === "antigravity") {
-      const profiles = useDefaults ? directories2(path7.join(home, ".amux", "agy-accounts", "profiles")) : [];
+      const profiles = useDefaults ? directories2(path6.join(home, ".amux", "agy-accounts", "profiles")) : [];
       const roots2 = [
         ownRoot,
-        ...recent && useDefaults ? [path7.join(home, ".gemini", "antigravity")] : [],
-        ...profiles.map((p) => path7.join(p, "antigravity-cli"))
+        ...recent && useDefaults ? [path6.join(home, ".gemini", "antigravity")] : [],
+        ...profiles.map((p) => path6.join(p, "antigravity-cli"))
       ].flat().filter(Boolean);
       const seen = /* @__PURE__ */ new Set();
       for (const root of roots2) {
-        if (!fs10.existsSync(root)) continue;
-        const resolved = fs10.realpathSync(root);
+        if (!fs9.existsSync(root)) continue;
+        const resolved = fs9.realpathSync(root);
         if (seen.has(resolved)) continue;
         seen.add(resolved);
         try {
@@ -8261,7 +7303,7 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
     if (host !== "codex" && host !== "claude-code" && host !== "workbuddy") throw new Error("History import is unavailable for this assistant.");
     const codex = host === "codex";
     if (!ownRoot) continue;
-    const roots = codex ? ["sessions", "archived_sessions"].map((d) => path7.join(ownRoot, d)) : directories2(path7.join(ownRoot, "projects"));
+    const roots = codex ? ["sessions", "archived_sessions"].map((d) => path6.join(ownRoot, d)) : directories2(path6.join(ownRoot, "projects"));
     for (const root of roots) {
       for (const file of logFiles(root, codex)) {
         if (file.endsWith(".zst") && !zlib2.createZstdDecompress) {
@@ -8277,8 +7319,8 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
         }
       }
     }
-    const titles = path7.join(ownRoot ?? "", "session_index.jsonl");
-    if (codex && fs10.existsSync(titles)) {
+    const titles = path6.join(ownRoot ?? "", "session_index.jsonl");
+    if (codex && fs9.existsSync(titles)) {
       try {
         for await (const row of rows(titles)) {
           const item = found.get(owner + ":" + row.id);
@@ -8293,10 +7335,10 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
   if (missing.size) warnings.push("Antigravity sessions in this workspace without a local transcript: " + missing.size);
   if (counters.compressed) warnings.push("Compressed logs skipped without Zstandard support: " + counters.compressed + ". Use Node.js 24+.");
   if (counters.unreadable) warnings.push("Unreadable local logs across all workspaces: " + counters.unreadable);
-  const names = path7.join(home, ".amux", "native-session-index.json");
-  if (process.stdout.isTTY && fs10.existsSync(names)) {
+  const names = path6.join(home, ".amux", "native-session-index.json");
+  if (process.stdout.isTTY && fs9.existsSync(names)) {
     try {
-      for (const row of JSON.parse(fs10.readFileSync(names, "utf8")).records) {
+      for (const row of JSON.parse(fs9.readFileSync(names, "utf8")).records) {
         const host = row.agent === "claude" ? "claude-code" : row.agent;
         const item = found.get(host + ":" + row.nativeSessionId);
         if (item && item.cwd === row.cwd && row.titleResolved && !item.title) item.title = row.fallbackTitle;
@@ -8469,7 +7511,98 @@ import { createHash as createHash11, randomUUID as randomUUID2 } from "node:cryp
 // clients/plugins/infra/history/workspace.mjs
 import fs11 from "node:fs";
 import path8 from "node:path";
+
+// clients/plugins/infra/git.js
+import fs10 from "node:fs";
+import path7 from "node:path";
+import { execFileSync as execFileSync2 } from "node:child_process";
+function checkoutEvidence(cwd) {
+  try {
+    const directory = fs10.realpathSync(cwd);
+    if (!fs10.statSync(directory).isDirectory()) return null;
+    fs10.accessSync(directory, fs10.constants.R_OK | fs10.constants.X_OK);
+    const probe = (args) => execFileSync2("git", ["-C", directory, ...args], {
+      encoding: "utf8",
+      timeout: 1e3,
+      stdio: ["ignore", "pipe", "pipe"]
+    }).trim();
+    const git = (args) => {
+      try {
+        return probe(args);
+      } catch (error) {
+        if (error.code !== "ETIMEDOUT") throw error;
+        return probe(args);
+      }
+    };
+    let top;
+    try {
+      top = git(["rev-parse", "--show-toplevel"]);
+    } catch (error) {
+      if (error.status !== 128) return null;
+      const ceilings = new Set((process.env.GIT_CEILING_DIRECTORIES ?? "").split(path7.delimiter));
+      for (let dir = directory; ; dir = path7.dirname(dir)) {
+        if (dir !== directory && ceilings.has(dir)) break;
+        if (fs10.lstatSync(path7.join(dir, ".git"), { throwIfNoEntry: false })) return null;
+        if (dir === path7.dirname(dir)) break;
+      }
+      return { directory };
+    }
+    let remote;
+    try {
+      remote = git(["config", "--get", "remote.origin.url"]);
+    } catch (error) {
+      if (error.status !== 1) return null;
+    }
+    return top ? { directory: top, remote } : null;
+  } catch {
+    return null;
+  }
+}
+
+// clients/plugins/infra/history/workspace.mjs
 import { stripVTControlCharacters } from "node:util";
+
+// clients/plugins/core/project/anchors.js
+function normalizeRemote(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return null;
+  s = s.replace(/\/+$/, "").replace(/\.git$/, "");
+  let host;
+  let rest;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(s);
+  if (scheme) {
+    if (scheme[1].toLowerCase() === "file") return scheme[2] || null;
+    const afterUser = scheme[2].replace(/^[^/@]*@/, "");
+    const slash = afterUser.indexOf("/");
+    host = slash === -1 ? afterUser : afterUser.slice(0, slash);
+    rest = slash === -1 ? "" : afterUser.slice(slash + 1);
+    host = host.replace(/:\d*$/, "");
+  } else {
+    const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.*)$/.exec(s);
+    if (!scp) return s;
+    host = scp[1];
+    rest = scp[2];
+  }
+  rest = rest.replace(/^\/+/, "");
+  if (!host) return null;
+  return rest ? `${host.toLowerCase()}/${rest}` : host.toLowerCase();
+}
+function recordingAnchors(evidence) {
+  if (!evidence?.directory) return null;
+  const remote = normalizeRemote(evidence.remote);
+  return [...remote ? [{ kind: "git_remote", value: remote }] : [], { kind: "path", value: evidence.directory }];
+}
+function resolveAnchors(cwd, gitRunner) {
+  if (!gitRunner) return (recordingAnchors(checkoutEvidence(cwd)) ?? []).map((a) => a.kind + "=" + a.value);
+  const anchors = [];
+  const remote = normalizeRemote(gitRunner(["config", "--get", "remote.origin.url"], cwd));
+  if (remote) anchors.push(`git_remote=${remote}`);
+  const where = gitRunner(["rev-parse", "--show-toplevel"], cwd) ?? cwd;
+  if (where) anchors.push(`path=${where}`);
+  return anchors;
+}
+
+// clients/plugins/infra/history/workspace.mjs
 var safeLabel = (value) => {
   const text = stripVTControlCharacters(String(value ?? "")).replace(/[\p{Cc}\p{Cf}]/gu, " ");
   return /evr-|evk[_-]|sk-|bearer|password|api[_-]?key|secret|token/i.test(text) ? "Workspace" : text.slice(0, 160);
@@ -8532,11 +7665,851 @@ function directoryLookup(projects) {
 import { createHash as createHash10 } from "node:crypto";
 
 // clients/plugins/core/history/history-owner.js
-import { createHash as createHash9 } from "node:crypto";
-var digest = (value) => createHash9("sha256").update(value).digest("hex");
+import { createHash as createHash7 } from "node:crypto";
+var digest = (value) => createHash7("sha256").update(value).digest("hex");
 function historyOwner(url, me) {
   if (!url || !sameIdentity({}, me)) throw new Error("Unable to verify the import owner.");
   return digest(JSON.stringify([url, me.space_id ?? null, me.subject.id]));
+}
+
+// clients/plugins/core/memory/session.js
+import { createHash as createHash8 } from "node:crypto";
+
+// clients/plugins/infra/consolidation-store.js
+var SLEEP_BUFFER2 = new Int32Array(new SharedArrayBuffer(4));
+
+// clients/plugins/core/memory/consolidate.js
+var LEAF_TYPE_SET = new Set(AGENT_LEAF_TYPES);
+
+// clients/plugins/core/memory/session.js
+function wantedWriteMode(memory) {
+  return memory === "agent_memory" ? "work" : void 0;
+}
+async function openOrVerifyMode(client, body, signal, debug) {
+  try {
+    return await client.openSession(body, signal);
+  } catch (error) {
+    if (serviceFailure(error) !== "conflict" || !body.mode) throw error;
+    const { mode: _omitted, ...withoutMode } = body;
+    debug?.(`session ${body.id}: 409 with mode=${body.mode}; verifying existing session without mode`);
+    try {
+      return await client.openSession(withoutMode, signal);
+    } catch (verifyError) {
+      verifyError.modeReverifyFailed = true;
+      throw verifyError;
+    }
+  }
+}
+async function openWithAnchors(client, id, anchors, mode, signal, debug, sourceHost) {
+  const tries = [anchors, anchors.slice(0, 1), []].filter((a, i, all) => i === 0 || a.length < all[i - 1].length);
+  for (const [i, attempt] of tries.entries()) {
+    try {
+      const body = { id, agent: { name: sourceHost }, anchors: attempt, ...mode ? { mode } : {} };
+      return await openOrVerifyMode(client, body, signal, debug);
+    } catch (error) {
+      if (error.modeReverifyFailed || serviceFailure(error) !== "invalid" || i === tries.length - 1) throw error;
+      debug(`anchors ${JSON.stringify(attempt)} refused (${error.message}); trying ${JSON.stringify(tries[i + 1])}`);
+    }
+  }
+  return null;
+}
+function noteProject(dataDir, hostSessionId, projectId, mode) {
+  const saved = mutateState(dataDir, hostSessionId, (state) => {
+    const known = state.boundProject ?? state.project;
+    return {
+      ...state,
+      project: projectId === void 0 ? void 0 : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
+      autoConfirmed: state.destination === "auto" && projectId !== void 0 && state.initialProject === projectId,
+      personalConfirmed: state.destination === "personal" && projectId === null,
+      ...["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}
+    };
+  });
+  if (!saved.ok) throw new Error("could not persist the session destination");
+}
+async function openSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug, projectId, bindingKey, resolved = false, replayingHistory = false, sourceHost = AGENT_NAME }) {
+  const mode = wantedWriteMode(memory);
+  const base = sessionIdFor(hostSessionId);
+  const currentBinding = () => applyConnectionScope(readState(dataDir, hostSessionId), bindingKey).state;
+  const binding = currentBinding();
+  let id = binding.engineSessionId ?? base;
+  const { boundProject, destination: destination2 } = binding;
+  const personal = destination2 === "personal";
+  if (personal && projectId) throw sessionConflict("conflict", "personal mode cannot open a project session");
+  const project = personal ? void 0 : projectId ?? (destination2 === "project" ? boundProject?.id : void 0);
+  if (destination2 === "project" && !project) throw new Error("the locked project is missing; run sync with a project id");
+  const saveIdentity = (confirmedPersonal = false) => {
+    if (bindingKey) return;
+    const current = readState(dataDir, hostSessionId);
+    const needId = id !== base && current.engineSessionId !== id;
+    const needConfirm = confirmedPersonal && current.destination === "personal" && !current.personalConfirmed;
+    if (!needId && !needConfirm) return;
+    if (!mutateState(dataDir, hostSessionId, (cur) => ({
+      ...needId ? replaceEngineIdentity(cur, id) : cur,
+      ...confirmedPersonal && cur.destination === "personal" ? { personalConfirmed: true } : {}
+    })).ok) {
+      throw new Error("could not persist the replacement session identity");
+    }
+  };
+  const requirePersonal = (session) => {
+    if (session?.project_id !== null) {
+      throw sessionConflict("conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    return session;
+  };
+  const checkLatest = (session) => {
+    const latest = currentBinding();
+    if (resolved && session?.project_id !== (project ?? null)) {
+      throw sessionConflict("destination_changed", "Session destination changed; skipping automatic memory.");
+    }
+    if (personal || latest.destination === "personal") return requirePersonal(session);
+    if (!projectId && latest.destination === "project" && latest.boundProject?.id && session?.project_id !== latest.boundProject.id) {
+      throw sessionConflict("conflict", "session destination changed while opening; refusing to write to a different project");
+    }
+    return session;
+  };
+  const cachedAttempt = Number(/-r(\d+)$/.exec(id)?.[1]);
+  let attempt = Number.isSafeInteger(cachedAttempt) && cachedAttempt >= 2 && nextEngineSessionId(base, cachedAttempt) === id ? cachedAttempt + 1 : 2;
+  for (let probes = 0; ; probes += 1) {
+    try {
+      const session = project ? await openOrVerifyMode(client, { id, agent: { name: sourceHost }, project_id: project, ...mode ? { mode } : {} }, signal, debug) : await openWithAnchors(client, id, personal || resolved ? [] : resolveAnchors(cwd), mode, signal, debug, sourceHost);
+      checkLatest(session);
+      saveIdentity(session?.project_id === null);
+      return session;
+    } catch (error) {
+      const nowPersonal = personal || currentBinding().destination === "personal";
+      if (error.modeReverifyFailed || serviceFailure(error) === "destination_changed") throw error;
+      if (serviceFailure(error) === "conflict" && nowPersonal) {
+        const existing = requirePersonal(await client.getSession(id, signal));
+        saveIdentity(true);
+        return existing;
+      }
+      if (serviceFailure(error) === "conflict" && resolved && destination2 === "auto") {
+        const existing = checkLatest(await client.getSession(id, signal));
+        saveIdentity();
+        return existing;
+      }
+      if (serviceFailure(error) === "conflict" && !resolved) saveIdentity();
+      if (replayingHistory || serviceFailure(error) !== "gone" || probes === 16) throw error;
+      id = nextEngineSessionId(base, attempt++);
+      if (resolved && destination2 === "auto" && !binding.autoConfirmed && !binding.hasEngineTurns && !binding.wrote) {
+        const replacement = await client.getSession(id, signal).catch((probe) => {
+          if (serviceFailure(probe) === "missing" || serviceFailure(probe) === "gone") return null;
+          throw probe;
+        });
+        if (!replacement || replacement.project_id !== (project ?? null)) throw error;
+      }
+    }
+  }
+}
+async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false, sourceHost = AGENT_NAME }) {
+  const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal, replayingHistory });
+  if (!allowed) {
+    if (!replayingHistory) recordTurnAuth(dataDir, hostSessionId, null, { denied: true, protect: true });
+    throw recordingDenied("automatic_memory_off", "Automatic memory is off for this session.");
+  }
+  let project;
+  let lastSeq = 1;
+  try {
+    const session = await openSession(client, {
+      hostSessionId,
+      dataDir,
+      cwd,
+      memory,
+      signal,
+      debug,
+      sourceHost,
+      projectId: allowed.project?.id,
+      resolved: !allowed.unrestricted,
+      replayingHistory
+    });
+    project = session?.project_id;
+    lastSeq = session?.last_seq ?? 0;
+    if (readState(dataDir, hostSessionId).destination === "personal" && project !== null) {
+      throw sessionConflict("conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    noteProject(dataDir, hostSessionId, project, session?.mode);
+    debug(`session ${session.id}: project ${project ?? "none"}`);
+  } catch (error) {
+    if (!allowed.unrestricted && (!replayingHistory && serviceFailure(error) === "gone" || serviceFailure(error) === "destination_changed")) {
+      mutateState(dataDir, hostSessionId, (state) => {
+        if (state.destination !== "auto" || state.initialProject !== (allowed.project?.id ?? null) || state.connKey !== allowed.connKey || state.privacyGen !== allowed.privacyGen) return null;
+        return { ...state, autoPaused: true };
+      });
+    }
+    if (!allowed.unrestricted || serviceFailure(error) !== "conflict" || error.modeReverifyFailed || readState(dataDir, hostSessionId).destination !== "auto") throw error;
+    try {
+      const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
+      project = existing.project_id;
+      lastSeq = existing.last_seq ?? 1;
+    } catch (probeError) {
+      debug(`session destination unknown: ${probeError.message}`);
+    }
+    if (readState(dataDir, hostSessionId).destination === "personal" && project !== null) {
+      throw sessionConflict("conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
+    }
+    noteProject(dataDir, hostSessionId, project);
+    debug(`session ${engineSessionIdFor(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
+  }
+  return { id: engineSessionIdFor(dataDir, hostSessionId), project, lastSeq };
+}
+function spelled(kind, value) {
+  const text = String(value ?? "").trim();
+  if (kind === "git_remote") return `${kind}=${normalizeRemote(text)}`;
+  if (kind === "path") return `${kind}=${text.replace(/[/\\]+$/, "") || text.slice(0, 1)}`;
+  return `${kind}=${text}`;
+}
+async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal, replayingHistory = false }) {
+  const state = readState(dataDir, hostSessionId);
+  const { destination: destination2, boundProject, writeMode } = state;
+  const initialProject = state.initialProject !== void 0 ? state.initialProject : state.project === null ? null : state.project?.id;
+  if (state.autoPaused) return { project: void 0, writeMode };
+  if (destination2 === "personal") return { project: null, writeMode };
+  if (destination2 === "project") return { project: boundProject, writeMode };
+  const named = (id) => id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null;
+  let missing = false;
+  try {
+    const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
+    const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
+    const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
+    if (initialProject !== void 0 && initialProject !== existing.project_id) return { project: void 0, writeMode };
+    return { project: existing.project_id === void 0 ? void 0 : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
+  } catch (error) {
+    if (replayingHistory && serviceFailure(error) === "gone") throw error;
+    if (serviceFailure(error) !== "missing" && !(serviceFailure(error) === "gone" && initialProject !== void 0)) return { project: void 0, writeMode };
+    missing = serviceFailure(error) === "missing";
+  }
+  if (initialProject === null && !state.personalCheck && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+    return { project: void 0, writeMode };
+  }
+  const retry = initialProject === null && missing && state.recordingAnchors && (state.awaitingProject || state.protectHistory) && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote;
+  if (initialProject !== void 0 && !retry) return { project: named(initialProject), writeMode };
+  return workspaceLocation(client, { cwd, me, signal, writeMode, retry, state });
+}
+async function workspaceLocation(client, { cwd, me, signal, writeMode, retry = false, state }) {
+  const anchors = resolveAnchors(cwd);
+  const mine = me?.projects;
+  if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
+  let held;
+  try {
+    held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+    if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
+      return { project: void 0, writeMode };
+    }
+  } catch {
+    return { project: void 0, writeMode };
+  }
+  const hitsFor = (attempt) => new Set(attempt.map((a) => spelled(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
+  const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash8("sha256").update(anchor).digest("hex"));
+  if (retry && state.recordingAnchors.join() !== personalCheck.join()) return { project: void 0, writeMode };
+  const hits = (attempt) => {
+    const wanted = hitsFor(attempt);
+    return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled(a.kind, a.value))));
+  };
+  if (anchors.join("\n") !== resolveAnchors(cwd).join("\n")) return { project: void 0, writeMode };
+  const all = hits(anchors);
+  if (!all.length) {
+    return { project: null, writeMode, personalCheck };
+  }
+  const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
+  return {
+    project: found.length === 1 ? { id: found[0].id, name: found[0].name } : void 0,
+    writeMode,
+    ...retry ? { retryAnchors: personalCheck } : {}
+  };
+}
+async function automaticDestination(client, options) {
+  return (await automaticDecision(client, options)).destination;
+}
+async function automaticDecision(client, options) {
+  const paused = (reason2) => ({ destination: null, reason: reason2 });
+  const { hostSessionId, dataDir, signal } = options;
+  const start2 = readStateDetail(dataDir, hostSessionId);
+  if (!start2.ok || !start2.state.upload || start2.state.targetPaused) return paused("local");
+  const scope = await assistantScope(client, signal);
+  if (!scope) return paused("scope");
+  const me = options.me ?? await client.me(signal);
+  if (!verifiedProjects(me)) return paused("identity");
+  const where = await sessionLocation(client, { ...options, me });
+  if (where.project === void 0) return paused("unresolved");
+  const id = where.project?.id ?? null;
+  const reason = recordingBlock(scope, me, id);
+  if (where.retryAnchors && reason) return paused(reason);
+  const saved = mutateState(dataDir, hostSessionId, (state) => {
+    if (state.connKey !== start2.state.connKey || !state.upload || state.privacyGen !== start2.state.privacyGen) return null;
+    if (where.retryAnchors && state.destination === "auto" && state.initialProject === null && state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
+      return {
+        ...state,
+        initialProject: id,
+        project: where.project,
+        personalCheck: void 0,
+        recordingAnchors: void 0,
+        awaitingProject: void 0,
+        hadOffGap: true,
+        protectHistory: true
+      };
+    }
+    if (state.destination !== "auto" || state.initialProject !== void 0) return null;
+    return { ...state, initialProject: id, personalCheck: where.personalCheck, recordingAnchors: where.personalCheck };
+  });
+  if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
+  if (saved.state.personalCheck === "blocked") return paused("former_project");
+  const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
+  if (reason && reason !== "outside") return paused(reason);
+  if (Array.isArray(check)) {
+    let result;
+    try {
+      result = await client.recordingCheck(check, signal);
+    } catch (error) {
+      return paused(reason ?? (serviceFailure(error) === "missing" ? "check_unavailable" : "scope"));
+    }
+    if (typeof result?.pause !== "boolean") return paused("scope");
+    if (saved.state.awaitingProject) return paused(result.pending_approval ? "pending_approval" : "unresolved");
+    const verified = mutateState(dataDir, hostSessionId, (state) => {
+      if (!state.upload || state.connKey !== saved.state.connKey || state.privacyGen !== saved.state.privacyGen || state.destination !== "auto" || state.initialProject !== null || state.awaitingProject || state.personalCheck === "blocked" || (state.recordingAnchors ?? state.personalCheck)?.join?.() !== check.join()) return null;
+      if (result.pending_approval) return {
+        ...state,
+        awaitingProject: true,
+        recordingAnchors: check,
+        personalCheck: check,
+        hadOffGap: true,
+        protectHistory: true,
+        privacyFloor: void 0
+      };
+      return { ...state, recordingAnchors: check, personalCheck: result.pause ? "blocked" : "verified" };
+    });
+    if (!verified.written) return paused("changed");
+    if (result.pending_approval) return paused("pending_approval");
+    if (result.pause) return paused("former_project");
+  }
+  if (reason) return paused(reason);
+  if (saved.written && id && saved.state.protectHistory) requestToolRefresh(dataDir);
+  const { personalCheck: _private, retryAnchors: _retry, ...destination2 } = where;
+  return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
+}
+function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
+  const detail = readStateDetail(dataDir, hostSessionId);
+  return detail.ok && authorized(detail.state, expectedPrivacyGen, expectedConnKey);
+}
+function authorized(state, expectedPrivacyGen, expectedConnKey) {
+  if (!state.upload || state.targetPaused) return false;
+  if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
+  if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
+  return true;
+}
+async function addMessages(client, {
+  automatic = false,
+  stillCurrent,
+  replayingHistory = false,
+  expectedSessionId,
+  hostSessionId,
+  dataDir,
+  messages,
+  signal,
+  debug,
+  expectedPrivacyGen,
+  expectedConnKey,
+  onBatchCommitted,
+  onPersistenceFailure
+}) {
+  const id = engineSessionIdFor(dataDir, hostSessionId);
+  if (expectedSessionId && expectedSessionId !== id) throw sessionConflict("destination_changed", "The session changed. Review its history again.");
+  let committed = 0;
+  for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES) {
+    if (stillCurrent?.() === false || !authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+      debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
+      break;
+    }
+    const binding = readState(dataDir, hostSessionId);
+    if (binding.destination === "personal" && !binding.personalConfirmed) {
+      throw sessionConflict("conflict", "personal session destination is unconfirmed");
+    }
+    if ((binding.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) break;
+    const end = Math.min(messages.length, start2 + ADD_MAX_MESSAGES);
+    const batch = messages.slice(start2, end);
+    let observed = false;
+    try {
+      const saved = await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
+      observed = automatic && saved?.session_id === id && Number.isSafeInteger(saved.last_seq) && saved.last_seq > 0;
+    } catch (error) {
+      if (replayingHistory && serviceFailure(error) === "gone") throw error;
+      debug?.(`add failed at offset ${start2}: ${error.message}`);
+      break;
+    }
+    committed += batch.length;
+    if (stillCurrent?.() === false) break;
+    const wroteSave = mutateState(dataDir, hostSessionId, (cur) => {
+      if (!authorized(cur, expectedPrivacyGen, expectedConnKey)) return null;
+      if ((cur.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) return null;
+      return { ...cur, wrote: true, writeRevision: (cur.writeRevision ?? 0) + 1, hasEngineTurns: true, ...observed ? { captured: true } : {} };
+    });
+    if (!wroteSave.ok) {
+      debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
+      onPersistenceFailure?.("wrote_flag");
+      break;
+    }
+    if (!wroteSave.written) break;
+    if (typeof onBatchCommitted === "function") {
+      const keepGoing = onBatchCommitted(start2, end);
+      if (keepGoing === false) {
+        debug?.(`add stopped after batch offset=${start2}: batch commit handler requested stop`);
+        break;
+      }
+    }
+  }
+  return committed;
+}
+async function sealDetail(client, { hostSessionId, dataDir, signal, debug = () => {
+}, stillCurrent }) {
+  const state = readState(dataDir, hostSessionId);
+  if (!state.wrote || stillCurrent?.(state) === false) {
+    debug("nothing written since the last seal; nothing to seal");
+    return false;
+  }
+  const id = state.engineSessionId ?? sessionIdFor(hostSessionId);
+  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
+  mutateState(dataDir, hostSessionId, (cur) => cur.writeRevision === state.writeRevision && cur.engineSessionId === state.engineSessionId && cur.connKey === state.connKey && cur.privacyGen === state.privacyGen && stillCurrent?.(cur) !== false ? { ...cur, wrote: false } : null);
+  debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
+  return data ?? {};
+}
+async function openPersonalReplay(client, id, sourceHost, memory, signal, debug) {
+  const body = { id, project_id: null, agent: { name: sourceHost } };
+  if (memory === "agent_memory") body.mode = "work";
+  const session = await openOrVerifyMode(client, body, signal, debug);
+  if (session?.project_id !== null || session.id !== void 0 && session.id !== id) {
+    throw new Error("the engine did not confirm a personal destination");
+  }
+  return session.last_seq ?? 0;
+}
+
+// clients/plugins/core/history/sync-history.js
+import { createHash as createHash9 } from "node:crypto";
+
+// clients/plugins/core/memory/progress.js
+function summarizeBatch(entries) {
+  let endIndex = -1;
+  const compactionIds = [];
+  const messageIds = [];
+  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
+    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
+    if (compactionId3) compactionIds.push(compactionId3);
+    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
+  }
+  return { endIndex, compactionIds, messageIds };
+}
+function markComplete(next, scan, turnId) {
+  if (!turnId) return;
+  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
+  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
+}
+function advanceCommittedBatch(current, batch, {
+  scan,
+  transcriptPath,
+  compactions,
+  resetEngine = false,
+  sync = false,
+  completedTurn,
+  engineSessionId = null
+}) {
+  const { endIndex, compactionIds, messageIds } = batch;
+  const recorded = recordCommittedCompactions(current, compactionIds, { reset: resetEngine });
+  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
+  const next = { ...applyCompactionReset(recorded, scan, confirmed).next };
+  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
+  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
+  if (resetEngine || !sameFile) {
+    delete next.lastCommittedTurnId;
+    delete next.committedEngineSessionId;
+    delete next.committedMessageIds;
+  }
+  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
+    next.lastCommittedEntryIndex = endIndex;
+    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
+    if (scan.fileId) next.committedFileId = scan.fileId;
+  }
+  if (!late && messageIds.length) {
+    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
+    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS);
+  }
+  if (!late) {
+    markComplete(next, scan, completedTurn);
+    if (engineSessionId) next.committedEngineSessionId = engineSessionId;
+  }
+  if (next.pendingCompactions?.length) {
+    const known = new Set(next.engineCompactions ?? []);
+    const remaining = next.pendingCompactions.filter(
+      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
+    );
+    if (remaining.length) next.pendingCompactions = remaining;
+    else delete next.pendingCompactions;
+  }
+  return next;
+}
+function stillAuthorized(cur, privacyGen, connKey) {
+  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
+}
+function createBatchCommitter({
+  dataDir,
+  sessionId,
+  privacyGen,
+  connKey,
+  scan,
+  transcriptPath,
+  tagged,
+  sync = false,
+  freshEngine = false,
+  onPersistenceFailure,
+  capturedTurn,
+  initialFileId
+}) {
+  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
+  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS } : {};
+  return (start2, end) => {
+    const entries = tagged.slice(start2, end);
+    const batch = summarizeBatch(entries);
+    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
+    const saved = mutateState(dataDir, sessionId, (cur) => {
+      if (!stillAuthorized(cur, privacyGen, connKey)) return null;
+      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
+      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch(cur, batch, {
+        scan,
+        transcriptPath,
+        compactions,
+        sync,
+        completedTurn,
+        resetEngine: freshEngine && start2 === 0,
+        engineSessionId: cur.engineSessionId ?? sessionIdFor(sessionId)
+      });
+      if (capturedTurn && completedTurn) allowContext(next, capturedTurn, transcriptPath);
+      return next;
+    }, options);
+    if (!saved.ok) onPersistenceFailure?.("batch_progress");
+    return saved.ok && saved.written;
+  };
+}
+function allowContext(next, turnId, transcriptPath) {
+  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
+  const base = samePath ? next.allowedTurns ?? [] : [];
+  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
+  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+}
+
+// clients/plugins/ports/transcript.js
+var transcript_exports7 = {};
+__export(transcript_exports7, {
+  lastPromptId: () => unbound,
+  parseTranscript: () => unbound,
+  readConversationBefore: () => unbound,
+  readTurn: () => unbound,
+  scanCompactions: () => unbound,
+  scanCompactionsIncremental: () => unbound,
+  scanToTaggedMessages: () => unbound,
+  transcriptFloor: () => unbound,
+  turnToTaggedMessages: () => unbound
+});
+function unbound() {
+  throw Error("Build the adapter before reading conversations.");
+}
+
+// clients/plugins/core/history/sync-history.js
+function pythonJson(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(pythonJson).join(", ")}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}: ${pythonJson(value[k])}`).join(", ")}}`;
+}
+function ensureMessageId(message) {
+  if (typeof message?.message_id === "string" && message.message_id) return message;
+  const canonical = pythonJson({
+    attachments: (message.attachments ?? []).map((a) => ({
+      content_type: a.content_type,
+      data_base64: a.data_base64,
+      name: a.name
+    })),
+    content: message.content ?? "",
+    role: message.role,
+    sender_id: message.sender_id,
+    sender_name: message.sender_name ?? null,
+    timestamp: message.timestamp,
+    tool_call_id: message.tool_call_id ?? null,
+    tool_calls: (message.tool_calls ?? []).map((tc) => ({
+      function: { arguments: tc.function.arguments, name: tc.function.name },
+      id: tc.id,
+      type: tc.type ?? "function"
+    }))
+  });
+  const message_id = "gen_msg_" + createHash9("md5").update(canonical, "utf8").digest("hex");
+  return { ...message, message_id };
+}
+function forCurrentConnection(rows2, state, key) {
+  const auth = state.turnAuth ?? {};
+  if (state.connKey && state.connKey !== key) return [];
+  const mixed = Object.keys(state.savedConnections ?? {}).length || Object.values(auth).some((turn) => turn.connKey && turn.connKey !== key);
+  if (!mixed && !state.protectHistory) return rows2;
+  let start2 = rows2.length;
+  while (start2 > 0) {
+    const row = rows2[start2 - 1];
+    const turn = row.turnId && auth[row.turnId];
+    if (row.compactionId || !turn || turn.denied || turn.connKey !== key) break;
+    start2--;
+  }
+  return rows2.slice(start2);
+}
+async function syncHistory(client, hostSessionId, input, {
+  config,
+  debug,
+  snapshot,
+  onSynced,
+  messageIds,
+  onPrepared,
+  sourceHost = AGENT_NAME,
+  transcript = transcript_exports7,
+  commandPrefix = COMMAND_PREFIX,
+  sessionControls,
+  retainedPersonalId
+}, signal, syncGen, engineLastSeq) {
+  const { scanCompactions: scanCompactions8, scanToTaggedMessages: scanToTaggedMessages9, transcriptFloor: transcriptFloor8 } = transcript;
+  const SYNC_COMMAND = commandPrefix + "sync";
+  const connKey = connectionKey(config);
+  const state = readStateDetail(config.dataDir, hostSessionId).state;
+  const expectedSessionId = state.engineSessionId ?? sessionIdFor(hostSessionId);
+  const event = sessionEvent(input);
+  const transcriptPath = event.transcript ?? state.transcriptPath;
+  const userId = config.subject ?? "user";
+  const scan = snapshot ?? await scanCompactions8(transcriptPath);
+  const rows2 = scanToTaggedMessages9(scan, {
+    userId,
+    agentId: sourceHost,
+    prompts: state.prompts,
+    includeCompactions: "all",
+    emptyCompactionSummary: false
+  }).filter((t) => t.message.role !== "user" || parseCommand(t.message.content, { sessionControls }) === null);
+  const allTagged = forCurrentConnection(rows2, state, connKey);
+  if (rows2.length && !allTagged.length) {
+    return "EverOS: no messages verified for this connection. Continue in a new session. Earlier messages were not sent.";
+  }
+  const saveEmptyFloor = async () => {
+    if (messageIds || !transcriptFloor8) return;
+    const floor = await transcriptFloor8(transcriptPath);
+    if (!floor) return;
+    mutateState(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+          return null;
+        }
+        return { ...cur, privacyFloor: { ...floor, privacyGen: syncGen } };
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS }
+    );
+  };
+  if (!allTagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+  let confirmedPersonal = false;
+  if (engineLastSeq === null) {
+    const preOpen = readStateDetail(config.dataDir, hostSessionId);
+    if (!preOpen.ok || !preOpen.state.upload || (preOpen.state.privacyGen ?? 0) !== syncGen) {
+      return "EverOS: sync stopped before opening session because upload state changed.";
+    }
+    if (retainedPersonalId) {
+      if (preOpen.state.destination !== "personal" || preOpen.state.engineSessionId !== retainedPersonalId) {
+        throw new Error("Session changed before retrying the personal import.");
+      }
+      engineLastSeq = await openPersonalReplay(client, retainedPersonalId, sourceHost, config.memory, signal, debug);
+      confirmedPersonal = true;
+    } else {
+      const info = await ensureSessionDetail(client, {
+        replayingHistory: true,
+        sourceHost,
+        hostSessionId,
+        dataDir: config.dataDir,
+        cwd: event.cwd ?? process.cwd(),
+        memory: config.memory,
+        signal,
+        debug
+      });
+      engineLastSeq = info.lastSeq;
+    }
+  }
+  if (scan.verifyFirstId && engineLastSeq > 0) {
+    const first = await originalSessionPage(config, expectedSessionId, 1, signal, () => {
+      const current = readStateDetail(config.dataDir, hostSessionId);
+      if (!current.ok || !current.state.upload || (current.state.privacyGen ?? 0) !== syncGen || current.state.connKey !== connKey) throw new Error("Session changed during import.");
+    });
+    if (first?.sessionId !== expectedSessionId || first.turns?.[0]?.message_id !== allTagged[0].message.message_id) {
+      throw new Error("Session already has a different live or imported history.");
+    }
+  }
+  const allowedCompactions = syncCompactionPolicy(scan, state, {
+    engineLastSeq: engineLastSeq ?? 0,
+    transcriptPath
+  });
+  const selected = messageIds ? new Set(messageIds) : null;
+  const tagged = selected ? allTagged.map((t) => ({ ...t, message: ensureMessageId(t.message) })).filter((t) => selected.has(t.message.message_id)) : allTagged.filter((t) => !t.compactionId || allowedCompactions.has(t.compactionId));
+  if (selected && tagged.length !== selected.size) throw new Error("The confirmed history is no longer available; preview this session again.");
+  await onPrepared?.(tagged.map((t) => t.message));
+  if (!tagged.length) {
+    await saveEmptyFloor();
+    onSynced?.(0);
+    return "EverOS: upload is on for this session; no local messages to sync yet.";
+  }
+  const prevIntentMatches = Boolean(
+    state.syncIntent && (state.syncIntent.fileId && scan.fileId && state.syncIntent.fileId === scan.fileId || !state.syncIntent.fileId && state.syncIntent.transcriptPath && state.syncIntent.transcriptPath === transcriptPath)
+  );
+  const plannedCompactions = selected ? new Set(tagged.map((t) => t.compactionId).filter(Boolean)) : allowedCompactions;
+  const syncIntent = prevIntentMatches ? state.syncIntent : {
+    engineLastSeqAtStart: engineLastSeq ?? 0,
+    ...scan.fileId ? { fileId: scan.fileId } : {},
+    ...transcriptPath ? { transcriptPath } : {},
+    ...plannedCompactions.size > 0 ? { plannedCompactions: [...plannedCompactions] } : {},
+    ...hasTrustedFrontier(state, scan, transcriptPath) ? { frontierBefore: frontierIndex(scan, state, transcriptPath) } : {}
+  };
+  let walAborted = false;
+  const walSave = mutateState(
+    config.dataDir,
+    hostSessionId,
+    (cur) => {
+      if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+        walAborted = true;
+        return null;
+      }
+      if (retainedPersonalId && (cur.engineSessionId !== retainedPersonalId || cur.destination !== "personal")) {
+        walAborted = true;
+        return null;
+      }
+      const confirmed = confirmedPersonal && !cur.personalConfirmed;
+      return { ...cur, syncIntent, ...confirmed && { personalConfirmed: true } };
+    },
+    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS }
+  );
+  if (walAborted) {
+    return "EverOS: sync cancelled because upload state changed before sending messages.";
+  }
+  if (!walSave.ok) {
+    return `EverOS: could not save local session state before sync. Please retry ${SYNC_COMMAND}.`;
+  }
+  let persistenceFailed = false;
+  const onPersistenceFailure = () => {
+    persistenceFailed = true;
+  };
+  const onBatchCommitted = createBatchCommitter({
+    dataDir: config.dataDir,
+    sessionId: hostSessionId,
+    privacyGen: syncGen,
+    connKey,
+    scan,
+    transcriptPath,
+    tagged,
+    sync: true,
+    freshEngine: engineLastSeq === 0,
+    onPersistenceFailure
+  });
+  const messages = tagged.map((t) => t.message);
+  const committed = await addMessages(client, {
+    hostSessionId,
+    dataDir: config.dataDir,
+    messages,
+    signal,
+    debug,
+    replayingHistory: true,
+    expectedSessionId,
+    expectedPrivacyGen: syncGen,
+    expectedConnKey: connKey,
+    onBatchCommitted,
+    onPersistenceFailure
+  });
+  if (persistenceFailed) {
+    return `EverOS: synced ${committed} of ${messages.length} messages, but could not save local session state. Please retry ${SYNC_COMMAND}.`;
+  }
+  const fullSync = committed === messages.length;
+  const syncedTurns = fullSync ? [...new Set(tagged.map((t) => t.turnId).filter(Boolean))] : [];
+  if (fullSync) {
+    let abortedBySwitch = false;
+    const finalSave = mutateState(
+      config.dataDir,
+      hostSessionId,
+      (cur) => {
+        if (!cur.upload || (cur.privacyGen ?? 0) !== syncGen || cur.connKey && cur.connKey !== connKey) {
+          abortedBySwitch = true;
+          return null;
+        }
+        const next = { ...cur };
+        if (!selected) {
+          if (!next.protectHistory) delete next.hadOffGap;
+          delete next.pendingCompactions;
+        }
+        const scanCompIds = new Set(scan.compactions.map((c) => c.id));
+        const engineSet = new Set(next.engineCompactions ?? []);
+        const missingPlanned = (next.syncIntent?.plannedCompactions ?? []).filter((cid) => scanCompIds.has(cid) && !engineSet.has(cid));
+        if (missingPlanned.length === 0) delete next.syncIntent;
+        const endIndex = selected ? tagged.reduce((last, t) => Number.isInteger(t.entryIndex) ? Math.max(last, t.entryIndex) : last, -1) : scan.lastEntryIndex;
+        const floor = next.privacyFloor;
+        const laterFloor = selected && floor?.privacyGen === syncGen && floor.path === transcriptPath && (!scan.fileId || floor.fileId === scan.fileId) && floor.entryIndex > endIndex;
+        if (transcriptPath && endIndex >= 0 && !laterFloor) {
+          next.privacyFloor = {
+            path: transcriptPath,
+            entryIndex: endIndex,
+            privacyGen: syncGen,
+            ...Number.isFinite(scan.ino) ? { ino: scan.ino } : {},
+            ...scan.fileId ? { fileId: scan.fileId } : {}
+          };
+        }
+        if (syncedTurns.length > 0) {
+          next.allowedTurns = selected && (!next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath) ? [.../* @__PURE__ */ new Set([...next.allowedTurns ?? [], ...syncedTurns])] : syncedTurns;
+          if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+        }
+        return next;
+      },
+      { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS }
+    );
+    if (abortedBySwitch) {
+      return `EverOS: sync was interrupted by a newer upload switch after ${committed} of ${messages.length} messages.`;
+    }
+    if (!finalSave.ok) {
+      return `EverOS: synced ${committed} of ${messages.length} messages, but could not save final local session state. Please retry ${SYNC_COMMAND}.`;
+    }
+  } else {
+    const latest = readStateDetail(config.dataDir, hostSessionId);
+    if (latest.ok && (!latest.state.upload || (latest.state.privacyGen ?? 0) !== syncGen)) {
+      return `EverOS: sync stopped after ${committed} of ${messages.length} messages because upload state changed.`;
+    }
+  }
+  if (fullSync) onSynced?.(committed);
+  const after = readStateDetail(config.dataDir, hostSessionId).state;
+  const project = after.boundProject ?? after.project;
+  const where = project ? `project ${project.name}` : "your personal memory";
+  const retry = committed < messages.length ? ` Run ${SYNC_COMMAND} again to retry the remaining messages.` : "";
+  return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
+}
+
+// clients/plugins/core/history/import/replay.mjs
+function replayHistory(source, client, id, input, options, signal, generation, lastSequence) {
+  const { sourceHost, commandPrefix, sessionControls } = source;
+  let { transcript } = source;
+  let retainedPersonalId = options.retainedPersonalId;
+  if (source.preserveEngineSession) {
+    const engineSessionId = engineSessionIdFor(options.config.dataDir, id);
+    if (lastSequence === null) retainedPersonalId = engineSessionId;
+    const { aliases } = readControl(options);
+    transcript = {
+      scanToTaggedMessages: (scan, fields) => source.transcript.scanToTaggedMessages(scan, {
+        ...fields,
+        engineSessionId,
+        ...writeControl({ aliases })
+      })
+    };
+  }
+  return syncHistory(client, id, input, {
+    ...options,
+    sourceHost,
+    transcript,
+    commandPrefix,
+    sessionControls,
+    retainedPersonalId
+  }, signal, generation, lastSequence);
 }
 
 // clients/plugins/adapters/hosts/history/readers.mjs
@@ -10314,7 +10287,8 @@ async function uploadTask(context, file, task, lifetime) {
           }
         });
         let sent = 0;
-        const result = await adapters[item.host].syncHistory(
+        const result = await replayHistory(
+          adapters[item.host],
           writer,
           item.id,
           { cwd: item.cwd, transcript_path: item.file },
@@ -10339,7 +10313,13 @@ async function uploadTask(context, file, task, lifetime) {
         if (sent !== item.messages_total) throw new Error(result);
         if (stamp(item) !== snapshotItem.stamp) throw new Error("Session became active; resume after it becomes quiet.");
         check();
-        const closed = await writer.add({ session_id: item.session_id, messages: [], end_of_session: true }, deadline(6e4));
+        const closed = await sealDetail(writer, {
+          hostSessionId: item.id,
+          dataDir: item.dataDir,
+          signal: deadline(6e4),
+          stillCurrent: (cur) => cur.upload && !cur.targetPaused && (cur.privacyGen ?? 0) === generation && cur.connKey === connectionKey(active) && cur.destination === item.destination && (cur.engineSessionId ?? sessionIdFor(item.id)) === item.session_id
+        });
+        if (!closed) throw new Error("Session changed before closing. Check the import and resume.");
         await send("seal", { source_key: item.source_key, task_id: closed.task_id ?? null });
       } catch (error) {
         if (stopped || lifetime.aborted) throw error;

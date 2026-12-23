@@ -99,15 +99,20 @@ async function off(hostSessionId, { config, debug }, pauseOnly = false) {
     return `EverOS: upload is already off for this session. ${typed("on")} turns it back on.`;
   }
   let kept = "What it sent before stays.";
-  if (wasWrote && isConnected(config)) {
+  // The local off switch must work even if the selected identity changed.
+  // Never use that new identity to close an earlier subject's session.
+  if (wasWrote && isConnected(config) && config.isCurrent?.() !== false &&
+      sessionBinding(res.state, connectionKey(config)) !== "pause") {
     try {
-      await seal(createClient(config), {
+      const closed = await seal(createClient(config), {
         hostSessionId,
         dataDir: config.dataDir,
         signal: deadline(COMMAND_DEADLINE_MS),
         debug,
+        stillCurrent: current => config.isCurrent?.() !== false && !current.upload &&
+          current.privacyGen === res.state.privacyGen && current.connKey === res.state.connKey,
       });
-      kept = "What it sent before stays, and is extracted now.";
+      if (closed) kept = "What it sent before stays, and is extracted now.";
     } catch (error) {
       debug(`off: ending the session failed: ${error.message}`);
       kept = "What it sent before stays; the engine extracts it once the session has been quiet a while.";

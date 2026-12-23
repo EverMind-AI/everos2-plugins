@@ -9,15 +9,7 @@ import { scanToTaggedMessages } from "../generic/generic-transcript.js";
 import * as cursorTranscript from "../cursor/transcript.js";
 
 import { hosts, historyReaderFor, historyHosts } from "../../../build/plugin-registry.mjs";
-import { syncHistory } from "../../../core/history/sync-history.js";
-import { lockPersonal, seal } from "../../../core/memory/session.js";
-
-import {
-  hermesTranscript,
-  lockPersonal as hermesLock,
-  seal as hermesSeal,
-  syncHistory as hermesSync,
-} from "./hermes-sync.mjs";
+import { hermesTranscript } from "./hermes-sync.mjs";
 
 // The source of the history determines its format and author. It need not
 // be the assistant that initiated the import. Never accept either as an MCP
@@ -25,12 +17,8 @@ import {
 function historySource(sourceHost, transcript, currentSession) {
   const host = hosts[sourceHost];
   return {
-    transcript, lockPersonal, seal, currentSession,
-    syncHistory(client, id, input, options, ...rest) {
-      return syncHistory(client, id, input, {
-        ...options, sourceHost, transcript, commandPrefix: host.prefix, sessionControls: !!host.controls,
-      }, ...rest);
-    },
+    sourceHost, transcript, currentSession,
+    commandPrefix: host.prefix, sessionControls: !!host.controls,
   };
 }
 
@@ -46,7 +34,10 @@ const activeSessions = {
   codex: env => env.CODEX_THREAD_ID,
 };
 export const adapters = {
-  hermes: { preserveEngineSession: true, transcript: hermesTranscript, syncHistory: hermesSync, lockPersonal: hermesLock, seal: hermesSeal },
+  hermes: {
+    sourceHost: "hermes", transcript: hermesTranscript, preserveEngineSession: true,
+    commandPrefix: "/everos:", sessionControls: true,
+  },
 };
 
 for (const [name, host] of Object.entries(hosts)) {

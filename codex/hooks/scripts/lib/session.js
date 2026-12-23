@@ -279,6 +279,12 @@ export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me,
     (state.awaitingProject || state.protectHistory) && state.personalCheck !== "blocked" &&
     !state.autoConfirmed && !state.hasEngineTurns && !state.wrote;
   if (initialProject !== undefined && !retry) return { project: named(initialProject), writeMode };
+  return workspaceLocation(client, { cwd, me, signal, writeMode, retry, state });
+}
+
+// This lookup deliberately ignores the session pin. A checkout may change
+// while the conversation continues to belong to its original project.
+export async function workspaceLocation(client, { cwd, me, signal, writeMode, retry = false, state }) {
   const anchors = resolveAnchors(cwd);
   const mine = me?.projects;
   if (!Array.isArray(mine) || !anchors.length) return { project: undefined, writeMode };
@@ -299,6 +305,7 @@ export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me,
     const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled(a.kind, a.value))));
   };
+  if (anchors.join("\n") !== resolveAnchors(cwd).join("\n")) return { project: undefined, writeMode };
   const all = hits(anchors);
   if (!all.length) {
     // /me no longer lists a project after removal. Do not send a path, Git
@@ -388,7 +395,7 @@ function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedCo
 }
 
 function authorized(state, expectedPrivacyGen, expectedConnKey) {
-  if (!state.upload) return false;
+  if (!state.upload || state.targetPaused) return false;
   if (expectedPrivacyGen !== undefined && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
   if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
   return true;
@@ -416,9 +423,10 @@ export async function writeTurn(
     config = null,
     scheduleIdleTimer = false,
     skipIfRotated = false,
+    stillCurrent,
   },
 ) {
-  if (!authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+  if (stillCurrent?.() === false || !authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
     debug?.("writeTurn aborted: upload/privacy generation changed before openSession");
     return 0;
   }
@@ -445,6 +453,7 @@ export async function writeTurn(
     dataDir,
     messages: effectiveMessages,
     automatic: true,
+    stillCurrent,
     signal,
     debug,
     expectedPrivacyGen,
@@ -452,9 +461,9 @@ export async function writeTurn(
     onBatchCommitted,
     onPersistenceFailure,
   });
-  if (written > 0 && config && authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+  if (written > 0 && config && stillCurrent?.() !== false && !signal?.aborted && authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
     const engineStatus = readStateDetail(dataDir, hostSessionId).state?.engineStatus ?? null;
-    await maybeConsolidate(client, config, { mode: "capture", engineStatus, debug });
+    await maybeConsolidate(client, config, { mode: "capture", engineStatus, debug, signal });
     if (scheduleIdleTimer) {
       scheduleIdleConsolidation(client, config, { engineStatus, debug });
     }
@@ -472,6 +481,7 @@ export async function addMessages(
   client,
   {
     automatic = false,
+    stillCurrent,
     replayingHistory = false,
     expectedSessionId,
     hostSessionId,
@@ -489,7 +499,7 @@ export async function addMessages(
   if (expectedSessionId && expectedSessionId !== id) throw sessionConflict("destination_changed", "The session changed. Review its history again.");
   let committed = 0;
   for (let start = 0; start < messages.length; start += ADD_MAX_MESSAGES) {
-    if (!authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+    if (stillCurrent?.() === false || !authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
       debug?.(`add aborted before batch offset=${start}: upload/privacy generation changed`);
       break;
     }
@@ -510,10 +520,11 @@ export async function addMessages(
       break;
     }
     committed += batch.length;
+    if (stillCurrent?.() === false) break;
     const wroteSave = mutateState(dataDir, hostSessionId, (cur) => {
       if (!authorized(cur, expectedPrivacyGen, expectedConnKey)) return null;
       if ((cur.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) return null;
-      return { ...cur, wrote: true, hasEngineTurns: true, ...(observed ? { captured: true } : {}) };
+      return { ...cur, wrote: true, writeRevision: (cur.writeRevision ?? 0) + 1, hasEngineTurns: true, ...(observed ? { captured: true } : {}) };
     });
     if (!wroteSave.ok) {
       debug?.(`add stopped after batch offset=${start}: failed to persist wrote flag`);
@@ -536,17 +547,26 @@ export async function addMessages(
  * End the session: closes it and queues its extraction of what it received
  * since the last end.
  */
-export async function seal(client, { hostSessionId, dataDir, signal, debug }) {
+export async function seal(client, options) {
+  return Boolean(await sealDetail(client, options));
+}
+
+// The import worker also needs the extraction task ID for its batch.
+export async function sealDetail(client, { hostSessionId, dataDir, signal, debug = () => {}, stillCurrent }) {
   const state = readState(dataDir, hostSessionId);
-  if (!state.wrote) {
+  if (!state.wrote || stillCurrent?.(state) === false) {
     debug("nothing written since the last seal; nothing to seal");
     return false;
   }
-  const id = engineSessionIdFor(dataDir, hostSessionId);
+  const id = state.engineSessionId ?? sessionIdFor(hostSessionId);
   const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
-  mutateState(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
+  // A delayed response must not consume a newer turn's pending seal.
+  mutateState(dataDir, hostSessionId, cur =>
+    cur.writeRevision === state.writeRevision && cur.engineSessionId === state.engineSessionId &&
+    cur.connKey === state.connKey && cur.privacyGen === state.privacyGen && stillCurrent?.(cur) !== false
+      ? { ...cur, wrote: false } : null);
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
-  return true;
+  return data ?? {};
 }
 
 /** Only an explicit 404 or a confirmed personal session permits a personal lock. */

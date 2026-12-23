@@ -36,6 +36,7 @@ const ENGINE_HISTORY_KEYS = [...ENGINE_SESSION_KEYS, ...LOCAL_FRONTIER_KEYS];
 
 const CONNECTION_SCOPED_KEYS = [
   "wrote",
+  "writeRevision",
   "captured",
   "recalled",
   "recalls",
@@ -224,6 +225,7 @@ function parseConnectionFields(raw) {
     ...(typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId)
       ? { engineSessionId: raw.engineSessionId } : {}),
     wrote: raw?.wrote === true,
+    ...(Number.isSafeInteger(raw?.writeRevision) && raw.writeRevision > 0 ? { writeRevision: raw.writeRevision } : {}),
     ...(raw?.captured === true ? { captured: true } : {}),
     ...(raw?.recalled === true ? { recalled: true } : {}),
     recalls: Number.isInteger(raw?.recalls) && raw.recalls >= 0 ? raw.recalls : 0,
@@ -323,6 +325,7 @@ export function parseState(raw) {
   const savedConnections = parseSavedConnections(raw?.savedConnections);
   return {
     wrote: connFields.wrote,
+    ...(connFields.writeRevision ? { writeRevision: connFields.writeRevision } : {}),
     warned: raw?.warned === true,
     recalls: connFields.recalls,
     prompts: isPlainObject(raw?.prompts) ? raw.prompts : {},

@@ -526,9 +526,12 @@ function firstUserPromptForTurn(scan, turnId) {
 // Only the host understands its prompt envelope. Authorization uses the
 // same verified session, turn, privacy and connection facts as live writes.
 export function isDiskTurnAuthorized(dataDir, sessionId, config, options) {
-  return authorizeDiskTurn(dataDir, sessionId, config, {
-    ...options,
+  return authorizeDiskTurn(dataDir, sessionId, config, { ...options, ...diskPrompts(options) });
+}
+
+export function diskPrompts(options) {
+  return {
     expected: stripInjectedEverosContext(String(options.expectedPrompt ?? "")).trim(),
     actual: firstUserPromptForTurn(options.scan, options.diskTurnId),
-  });
+  };
 }

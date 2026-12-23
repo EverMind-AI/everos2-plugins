@@ -674,6 +674,7 @@ var LOCAL_FRONTIER_KEYS = [
 var ENGINE_HISTORY_KEYS = [...ENGINE_SESSION_KEYS, ...LOCAL_FRONTIER_KEYS];
 var CONNECTION_SCOPED_KEYS = [
   "wrote",
+  "writeRevision",
   "captured",
   "recalled",
   "recalls",
@@ -802,6 +803,7 @@ function parseConnectionFields(raw) {
     ...destination2 === "personal" && raw?.personalConfirmed === true ? { personalConfirmed: true } : {},
     ...typeof raw?.engineSessionId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.engineSessionId) ? { engineSessionId: raw.engineSessionId } : {},
     wrote: raw?.wrote === true,
+    ...Number.isSafeInteger(raw?.writeRevision) && raw.writeRevision > 0 ? { writeRevision: raw.writeRevision } : {},
     ...raw?.captured === true ? { captured: true } : {},
     ...raw?.recalled === true ? { recalled: true } : {},
     recalls: Number.isInteger(raw?.recalls) && raw.recalls >= 0 ? raw.recalls : 0,
@@ -872,6 +874,7 @@ function parseState(raw) {
   const savedConnections = parseSavedConnections(raw?.savedConnections);
   return {
     wrote: connFields.wrote,
+    ...connFields.writeRevision ? { writeRevision: connFields.writeRevision } : {},
     warned: raw?.warned === true,
     recalls: connFields.recalls,
     prompts: isPlainObject(raw?.prompts) ? raw.prompts : {},
@@ -3868,7 +3871,7 @@ __export(transcript_exports3, {
 });
 import crypto2 from "node:crypto";
 var historyBySession = /* @__PURE__ */ new Map();
-var lastTurnSigBySession = /* @__PURE__ */ new Map();
+var lastTurnBySession = /* @__PURE__ */ new Map();
 var turnSeqBySession = /* @__PURE__ */ new Map();
 function replaceHostBranch(sessionId, entries, aliases = /* @__PURE__ */ new Map()) {
   if (!Array.isArray(entries)) throw new Error("Pi session history is unavailable");
@@ -3915,14 +3918,13 @@ function rememberTurn(sessionId, messages, { turnId = null } = {}) {
   }
   const sig = turnSignature(messages);
   const stable = hasStableIdentity(messages);
-  if (stable) {
-    if (lastTurnSigBySession.get(sessionId) === sig) {
-      return { stamped: [], turnKey: `${sessionId}:${sig}`, duplicate: true };
-    }
-    lastTurnSigBySession.set(sessionId, sig);
-  } else {
-    lastTurnSigBySession.delete(sessionId);
+  const previous = lastTurnBySession.get(sessionId);
+  if (stable && previous?.sig === sig) {
+    const history = historyBySession.get(sessionId) ?? [];
+    const stamped2 = previous.turnId === turnId && history.at(-1)?.id === previous.tail ? history.slice(-messages.length) : [];
+    return { stamped: stamped2, turnKey: previous.turnKey, duplicate: true };
   }
+  lastTurnBySession.delete(sessionId);
   const seq = (turnSeqBySession.get(sessionId) ?? 0) + 1;
   turnSeqBySession.set(sessionId, seq);
   const base = Date.now();
@@ -3942,6 +3944,9 @@ function rememberTurn(sessionId, messages, { turnId = null } = {}) {
   list.push(...stamped);
   if (list.length > 500) list.splice(0, list.length - 500);
   historyBySession.set(sessionId, list);
+  if (stable && stamped.length <= list.length) {
+    lastTurnBySession.set(sessionId, { sig, turnKey, turnId, tail: stamped.at(-1).id });
+  }
   return { stamped, turnKey, duplicate: false };
 }
 function recordCompaction(sessionId, { id, ts, summary = "" } = {}) {
@@ -3958,7 +3963,7 @@ function recordCompaction(sessionId, { id, ts, summary = "" } = {}) {
 }
 function clearSessionHistory(sessionId) {
   historyBySession.delete(sessionId);
-  lastTurnSigBySession.delete(sessionId);
+  lastTurnBySession.delete(sessionId);
   turnSeqBySession.delete(sessionId);
 }
 async function scanCompactions4(sessionKey) {
@@ -4121,6 +4126,7 @@ __export(transcript_exports5, {
   scanToTaggedMessages: () => scanToTaggedMessages7,
   sessionEventsToHistory: () => sessionEventsToHistory,
   setSessionHistoryReader: () => setSessionHistoryReader,
+  takeSessionTurn: () => takeSessionTurn,
   transcriptFloor: () => transcriptFloor6,
   turnToTaggedMessages: () => turnToTaggedMessages7
 });
@@ -4198,11 +4204,13 @@ function recordCompaction3(sessionId, { id, entryIndex: hostIndex, ts, summary =
   sessionHistory2.set(sessionId, hist);
   return { id: cmpId, entryIndex, ts: stamp2, summary: record.summary };
 }
-function drainSessionTurn(sessionId, { userId = "user", agentId = "dsh", turnKey = "turn" } = {}) {
+function takeSessionTurn(sessionId) {
   const list = turnBuffers2.get(sessionId) ?? [];
-  if (!list.length) return [];
-  turnBuffers2.set(sessionId, []);
-  return toEverosTurnMessages(list, { userId, agentId, turnKey });
+  turnBuffers2.delete(sessionId);
+  return ({ userId = "user", agentId = "dsh", turnKey = "turn" } = {}) => toEverosTurnMessages(list, { userId, agentId, turnKey });
+}
+function drainSessionTurn(sessionId, options) {
+  return takeSessionTurn(sessionId)(options);
 }
 function clearTurnBuffer2(sessionId) {
   turnBuffers2.delete(sessionId);
@@ -4395,7 +4403,7 @@ var hosts = {
     prefix: "/everos:",
     generic: true,
     hooks: ["capture", "flush", "recall", "session-start", "tool-guard"],
-    local: ["hook-io"]
+    local: ["hook-io", "latest"]
   },
   antigravity: {
     name: "Antigravity",
@@ -4466,6 +4474,116 @@ var assistants = { ...hosts, hermes: { name: "Hermes", prefix: "/everos:" } };
 var historyHosts = Object.keys(assistants).filter((id) => assistants[id].history !== false);
 function historyReaderFor(host) {
   return Object.hasOwn(hosts, host) ? hosts[host].historyReader ?? host : host;
+}
+
+// clients/plugins/adapters/hosts/history/hermes-sync.mjs
+import { createHash as createHash5 } from "node:crypto";
+var AGENT_NAME2 = "hermes";
+var HERMES_MAX_CONTENT_CHARS = 25e4;
+function hermesStableId(prefix, seed) {
+  const digest2 = createHash5("sha256").update(`${prefix}:${seed}`, "utf8").digest("hex").slice(0, 32);
+  return `${prefix}_${digest2}`;
+}
+function hermesContentFingerprint(role, content, calls) {
+  const h = createHash5("sha256");
+  h.update(role, "utf8");
+  h.update("\0", "utf8");
+  h.update(content, "utf8");
+  if (Array.isArray(calls)) {
+    for (const c of calls) {
+      h.update("", "utf8");
+      h.update(String(c?.id ?? ""), "utf8");
+      h.update(":", "utf8");
+      h.update(String(c?.function?.name ?? ""), "utf8");
+    }
+  }
+  return h.digest("hex").slice(0, 24);
+}
+var hermesTranscript = {
+  scanToTaggedMessages(scan, opts = {}) {
+    const tagged = scanToTaggedMessages3(scan, { agentId: AGENT_NAME2, ...opts });
+    const hostIds = scan?.hermesHostIds;
+    if (!hostIds || typeof hostIds !== "object") return tagged;
+    const engineSessionId = opts.engineSessionId || sessionIdFor(scan.hostSessionId ?? "");
+    const aliases = opts.hermesAliases && typeof opts.hermesAliases === "object" ? opts.hermesAliases : null;
+    const applyAlias = (mid) => aliases && typeof aliases[mid] === "string" && aliases[mid] ? aliases[mid] : mid;
+    return tagged.map((entry) => {
+      const msg = entry.message;
+      const hostId = hostIds[msg.message_id];
+      if (!hostId) return entry;
+      const identity2 = `${engineSessionId}:host:${hostId}`;
+      if (msg.role === "user") {
+        const content = truncateMiddle3(msg.content, HERMES_MAX_CONTENT_CHARS);
+        const fp = hermesContentFingerprint("user", content);
+        return { ...entry, message: { ...msg, content, message_id: applyAlias(hermesStableId("u", `${identity2}:${fp}`)) } };
+      }
+      if (msg.role === "assistant") {
+        const content = truncateMiddle3(msg.content, HERMES_MAX_CONTENT_CHARS);
+        const fp = hermesContentFingerprint("assistant", content, msg.tool_calls);
+        return { ...entry, message: { ...msg, content, message_id: applyAlias(hermesStableId("a", `${identity2}:${fp}`)) } };
+      }
+      if (msg.role === "tool") {
+        const callIdStr = String(msg.tool_call_id ?? "").slice(0, 256);
+        return { ...entry, message: { ...msg, message_id: applyAlias(hermesStableId("t", `${identity2}:${callIdStr}`)) } };
+      }
+      return entry;
+    });
+  }
+};
+
+// clients/plugins/adapters/hosts/history/transcripts.mjs
+function historySource(sourceHost, transcript, currentSession) {
+  const host = hosts[sourceHost];
+  return {
+    sourceHost,
+    transcript,
+    currentSession,
+    commandPrefix: host.prefix,
+    sessionControls: !!host.controls
+  };
+}
+var formats = {
+  doubaowork: { scanToTaggedMessages: scanToTaggedMessages3 },
+  workbuddy: { scanToTaggedMessages: scanToTaggedMessages3 },
+  qwenwork: prompt_transcript_exports,
+  "claude-code": prompt_transcript_exports,
+  codex: transcript_exports,
+  antigravity: transcript_exports2,
+  pi: transcript_exports3,
+  opencode: transcript_exports4,
+  dsh: transcript_exports5,
+  cursor: transcript_exports6
+};
+var activeSessions = {
+  "claude-code": (env) => env.CLAUDE_CODE_SESSION_ID,
+  codex: (env) => env.CODEX_THREAD_ID
+};
+var adapters = {
+  hermes: {
+    sourceHost: "hermes",
+    transcript: hermesTranscript,
+    preserveEngineSession: true,
+    commandPrefix: "/everos:",
+    sessionControls: true
+  }
+};
+for (const [name, host] of Object.entries(hosts)) {
+  const reader = historyReaderFor(name);
+  if (host.history === false) continue;
+  if (!Object.hasOwn(formats, reader)) throw new Error("Invalid history reader registration: " + name);
+  adapters[name] = historySource(name, formats[reader], activeSessions[name]);
+}
+var pluginHosts = historyHosts;
+
+// clients/plugins/compat/history-fields.mjs
+function readControl(record) {
+  return { controlStamp: record.hermesControlStamp, aliases: record.hermesAliases };
+}
+function writeControl({ controlStamp, aliases }) {
+  return {
+    ...controlStamp != null ? { hermesControlStamp: controlStamp } : {},
+    ...aliases ? { hermesAliases: aliases } : {}
+  };
 }
 
 // clients/plugins/infra/http.js
@@ -4737,194 +4855,6 @@ async function originalSessionPage(config, id, from, signal, guard) {
   return { turns: body?.data?.turns, sessionId: body?.data?.session_id };
 }
 
-// clients/plugins/adapters/services/results.js
-var receipt = ["status", "kind", "request_id", "project_id", "project_name", "subject_id", "space_id", "access"];
-var details = [
-  ...receipt,
-  "legacy",
-  "require_approval",
-  "requires_sign_in",
-  "needs_name",
-  "supports_application_status",
-  "supports_all_writable_projects"
-];
-var grant = [...receipt, "key", "key_reused", "switched"];
-function pick(record, fields) {
-  if (!record || typeof record !== "object") return record;
-  return Object.fromEntries(fields.filter((key) => Object.hasOwn(record, key)).map((key) => [key, record[key]]));
-}
-function identityResult(value) {
-  const result = pick(value, ["management", "is_owner", "is_team_admin", "subject", "projects", "space_id", "has_more", "next_cursor"]);
-  if (result?.subject) result.subject = pick(result.subject, ["id", "name", "role", "created_at"]);
-  if (Array.isArray(result?.projects)) {
-    result.projects = result.projects.map((row) => pick(row, ["id", "name", "access", "archived_at"]));
-  }
-  return result;
-}
-var scopeResult = (data) => pick(data, ["outside_projects", "project_ids", "space_id", "supports_all_writable_projects"]);
-var recordingOffer = (data) => pick(data, ["offer"]);
-var recordingDecision = (data) => pick(data, ["pause", "pending_approval"]);
-function ownApplications(data) {
-  if (!Array.isArray(data?.items)) return {};
-  return { items: data.items.map((row) => pick(row, ["id", "project_id", "status", "created_at", "decided_at"])) };
-}
-
-// clients/plugins/adapters/services/client-view.js
-var requests = /* @__PURE__ */ new WeakMap();
-var operations = [
-  "status",
-  "openSession",
-  "getSession",
-  "getProject",
-  "add",
-  "consolidate",
-  "getTask",
-  "createImport",
-  "getImport",
-  "listImports",
-  "updateImport",
-  "reportActivity",
-  "endActivity",
-  "navigation",
-  "search",
-  "listMemories",
-  "getProfile",
-  "putDocument"
-];
-function memoryOperations(client) {
-  const view = Object.fromEntries(operations.map((name) => [name, client[name]]));
-  view.identity = async (signal) => identityResult(await client.identity(signal));
-  view.me = async (signal) => identityResult(await client.me(signal));
-  view.listJoinRequests = async (signal) => ownApplications(await client.listJoinRequests(signal));
-  view.assistantScope = async (signal) => scopeResult(await client.assistantScope(signal));
-  view.changeRecording = async (update2, signal) => scopeResult(await client.changeRecording(update2, signal));
-  view.claimRecordingOffer = async (signal) => recordingOffer(await client.claimRecordingOffer(signal));
-  view.recordingCheck = async (hashes, signal) => recordingDecision(await client.recordingCheck(hashes, signal));
-  requests.set(view, client.workspace);
-  return Object.freeze(view);
-}
-function workspaceRequest(client, ...args) {
-  const send = requests.get(client);
-  return send ? send(...args) : client.workspace(...args);
-}
-
-// clients/plugins/adapters/services/memory-api.js
-function createClient2(config) {
-  return memoryOperations(createClient(config));
-}
-
-// clients/plugins/core/history/sync-history.js
-import { createHash as createHash6 } from "node:crypto";
-
-// clients/plugins/core/memory/progress.js
-function summarizeBatch(entries) {
-  let endIndex = -1;
-  const compactionIds = [];
-  const messageIds = [];
-  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
-    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
-    if (compactionId3) compactionIds.push(compactionId3);
-    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
-  }
-  return { endIndex, compactionIds, messageIds };
-}
-function markComplete(next, scan, turnId) {
-  if (!turnId) return;
-  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
-  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
-}
-function advanceCommittedBatch(current, batch, {
-  scan,
-  transcriptPath,
-  compactions,
-  resetEngine = false,
-  sync = false,
-  completedTurn,
-  engineSessionId = null
-}) {
-  const { endIndex, compactionIds, messageIds } = batch;
-  const recorded = recordCommittedCompactions(current, compactionIds, { reset: resetEngine });
-  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
-  const next = { ...applyCompactionReset(recorded, scan, confirmed).next };
-  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
-  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
-  if (resetEngine || !sameFile) {
-    delete next.lastCommittedTurnId;
-    delete next.committedEngineSessionId;
-    delete next.committedMessageIds;
-  }
-  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
-    next.lastCommittedEntryIndex = endIndex;
-    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
-    if (scan.fileId) next.committedFileId = scan.fileId;
-  }
-  if (!late && messageIds.length) {
-    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
-    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS);
-  }
-  if (!late) {
-    markComplete(next, scan, completedTurn);
-    if (engineSessionId) next.committedEngineSessionId = engineSessionId;
-  }
-  if (next.pendingCompactions?.length) {
-    const known = new Set(next.engineCompactions ?? []);
-    const remaining = next.pendingCompactions.filter(
-      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
-    );
-    if (remaining.length) next.pendingCompactions = remaining;
-    else delete next.pendingCompactions;
-  }
-  return next;
-}
-function stillAuthorized(cur, privacyGen, connKey) {
-  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
-}
-function createBatchCommitter({
-  dataDir,
-  sessionId,
-  privacyGen,
-  connKey,
-  scan,
-  transcriptPath,
-  tagged,
-  sync = false,
-  freshEngine = false,
-  onPersistenceFailure,
-  capturedTurn,
-  initialFileId
-}) {
-  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
-  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS } : {};
-  return (start2, end) => {
-    const entries = tagged.slice(start2, end);
-    const batch = summarizeBatch(entries);
-    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
-    const saved = mutateState(dataDir, sessionId, (cur) => {
-      if (!stillAuthorized(cur, privacyGen, connKey)) return null;
-      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
-      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch(cur, batch, {
-        scan,
-        transcriptPath,
-        compactions,
-        sync,
-        completedTurn,
-        resetEngine: freshEngine && start2 === 0,
-        engineSessionId: cur.engineSessionId ?? sessionIdFor(sessionId)
-      });
-      if (capturedTurn && completedTurn) allowContext(next, capturedTurn, transcriptPath);
-      return next;
-    }, options);
-    if (!saved.ok) onPersistenceFailure?.("batch_progress");
-    return saved.ok && saved.written;
-  };
-}
-function allowContext(next, turnId, transcriptPath) {
-  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
-  const base = samePath ? next.allowedTurns ?? [] : [];
-  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
-  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
-}
-
 // clients/plugins/adapters/services/service-errors.js
 var failures = /* @__PURE__ */ new Map([
   [401, "unauthenticated"],
@@ -4948,7 +4878,7 @@ var sessionConflict = (reason, message) => new EverosError(409, publicCodes.get(
 var recordingDenied = (reason, message) => new EverosError(403, publicCodes.get(reason) ?? reason, message);
 
 // clients/plugins/core/memory/session.js
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 
 // clients/plugins/infra/git.js
 import fs7 from "node:fs";
@@ -5039,6 +4969,82 @@ function resolveAnchors(cwd, gitRunner) {
 
 // clients/plugins/infra/consolidation-store.js
 var SLEEP_BUFFER2 = new Int32Array(new SharedArrayBuffer(4));
+
+// clients/plugins/adapters/services/results.js
+var receipt = ["status", "kind", "request_id", "project_id", "project_name", "subject_id", "space_id", "access"];
+var details = [
+  ...receipt,
+  "legacy",
+  "require_approval",
+  "requires_sign_in",
+  "needs_name",
+  "supports_application_status",
+  "supports_all_writable_projects"
+];
+var grant = [...receipt, "key", "key_reused", "switched"];
+function pick(record, fields) {
+  if (!record || typeof record !== "object") return record;
+  return Object.fromEntries(fields.filter((key) => Object.hasOwn(record, key)).map((key) => [key, record[key]]));
+}
+function identityResult(value) {
+  const result = pick(value, ["management", "is_owner", "is_team_admin", "subject", "projects", "space_id", "has_more", "next_cursor"]);
+  if (result?.subject) result.subject = pick(result.subject, ["id", "name", "role", "created_at"]);
+  if (Array.isArray(result?.projects)) {
+    result.projects = result.projects.map((row) => pick(row, ["id", "name", "access", "archived_at"]));
+  }
+  return result;
+}
+var scopeResult = (data) => pick(data, ["outside_projects", "project_ids", "space_id", "supports_all_writable_projects"]);
+var recordingOffer = (data) => pick(data, ["offer"]);
+var recordingDecision = (data) => pick(data, ["pause", "pending_approval"]);
+function ownApplications(data) {
+  if (!Array.isArray(data?.items)) return {};
+  return { items: data.items.map((row) => pick(row, ["id", "project_id", "status", "created_at", "decided_at"])) };
+}
+
+// clients/plugins/adapters/services/client-view.js
+var requests = /* @__PURE__ */ new WeakMap();
+var operations = [
+  "status",
+  "openSession",
+  "getSession",
+  "getProject",
+  "add",
+  "consolidate",
+  "getTask",
+  "createImport",
+  "getImport",
+  "listImports",
+  "updateImport",
+  "reportActivity",
+  "endActivity",
+  "navigation",
+  "search",
+  "listMemories",
+  "getProfile",
+  "putDocument"
+];
+function memoryOperations(client) {
+  const view = Object.fromEntries(operations.map((name) => [name, client[name]]));
+  view.identity = async (signal) => identityResult(await client.identity(signal));
+  view.me = async (signal) => identityResult(await client.me(signal));
+  view.listJoinRequests = async (signal) => ownApplications(await client.listJoinRequests(signal));
+  view.assistantScope = async (signal) => scopeResult(await client.assistantScope(signal));
+  view.changeRecording = async (update2, signal) => scopeResult(await client.changeRecording(update2, signal));
+  view.claimRecordingOffer = async (signal) => recordingOffer(await client.claimRecordingOffer(signal));
+  view.recordingCheck = async (hashes, signal) => recordingDecision(await client.recordingCheck(hashes, signal));
+  requests.set(view, client.workspace);
+  return Object.freeze(view);
+}
+function workspaceRequest(client, ...args) {
+  const send = requests.get(client);
+  return send ? send(...args) : client.workspace(...args);
+}
+
+// clients/plugins/adapters/services/memory-api.js
+function createClient2(config) {
+  return memoryOperations(createClient(config));
+}
 
 // clients/plugins/core/memory/consolidate.js
 var LEAF_TYPE_SET = new Set(AGENT_LEAF_TYPES);
@@ -5245,6 +5251,9 @@ async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal
   }
   const retry = initialProject === null && missing && state.recordingAnchors && (state.awaitingProject || state.protectHistory) && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote;
   if (initialProject !== void 0 && !retry) return { project: named(initialProject), writeMode };
+  return workspaceLocation(client, { cwd, me, signal, writeMode, retry, state });
+}
+async function workspaceLocation(client, { cwd, me, signal, writeMode, retry = false, state }) {
   const anchors = resolveAnchors(cwd);
   const mine = me?.projects;
   if (!Array.isArray(mine) || !anchors.length) return { project: void 0, writeMode };
@@ -5258,12 +5267,13 @@ async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal
     return { project: void 0, writeMode };
   }
   const hitsFor = (attempt) => new Set(attempt.map((a) => spelled(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
-  const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash5("sha256").update(anchor).digest("hex"));
+  const personalCheck = [...hitsFor(anchors)].map((anchor) => createHash6("sha256").update(anchor).digest("hex"));
   if (retry && state.recordingAnchors.join() !== personalCheck.join()) return { project: void 0, writeMode };
   const hits = (attempt) => {
     const wanted = hitsFor(attempt);
     return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled(a.kind, a.value))));
   };
+  if (anchors.join("\n") !== resolveAnchors(cwd).join("\n")) return { project: void 0, writeMode };
   const all = hits(anchors);
   if (!all.length) {
     return { project: null, writeMode, personalCheck };
@@ -5349,13 +5359,14 @@ function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedCo
   return detail.ok && authorized(detail.state, expectedPrivacyGen, expectedConnKey);
 }
 function authorized(state, expectedPrivacyGen, expectedConnKey) {
-  if (!state.upload) return false;
+  if (!state.upload || state.targetPaused) return false;
   if (expectedPrivacyGen !== void 0 && (state.privacyGen ?? 0) !== expectedPrivacyGen) return false;
   if (expectedConnKey && state.connKey && state.connKey !== expectedConnKey) return false;
   return true;
 }
 async function addMessages(client, {
   automatic = false,
+  stillCurrent,
   replayingHistory = false,
   expectedSessionId,
   hostSessionId,
@@ -5372,7 +5383,7 @@ async function addMessages(client, {
   if (expectedSessionId && expectedSessionId !== id) throw sessionConflict("destination_changed", "The session changed. Review its history again.");
   let committed = 0;
   for (let start2 = 0; start2 < messages.length; start2 += ADD_MAX_MESSAGES) {
-    if (!authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+    if (stillCurrent?.() === false || !authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
       debug?.(`add aborted before batch offset=${start2}: upload/privacy generation changed`);
       break;
     }
@@ -5393,10 +5404,11 @@ async function addMessages(client, {
       break;
     }
     committed += batch.length;
+    if (stillCurrent?.() === false) break;
     const wroteSave = mutateState(dataDir, hostSessionId, (cur) => {
       if (!authorized(cur, expectedPrivacyGen, expectedConnKey)) return null;
       if ((cur.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) return null;
-      return { ...cur, wrote: true, hasEngineTurns: true, ...observed ? { captured: true } : {} };
+      return { ...cur, wrote: true, writeRevision: (cur.writeRevision ?? 0) + 1, hasEngineTurns: true, ...observed ? { captured: true } : {} };
     });
     if (!wroteSave.ok) {
       debug?.(`add stopped after batch offset=${start2}: failed to persist wrote flag`);
@@ -5414,17 +5426,21 @@ async function addMessages(client, {
   }
   return committed;
 }
-async function seal(client, { hostSessionId, dataDir, signal, debug }) {
+async function seal(client, options) {
+  return Boolean(await sealDetail(client, options));
+}
+async function sealDetail(client, { hostSessionId, dataDir, signal, debug = () => {
+}, stillCurrent }) {
   const state = readState(dataDir, hostSessionId);
-  if (!state.wrote) {
+  if (!state.wrote || stillCurrent?.(state) === false) {
     debug("nothing written since the last seal; nothing to seal");
     return false;
   }
-  const id = engineSessionIdFor(dataDir, hostSessionId);
+  const id = state.engineSessionId ?? sessionIdFor(hostSessionId);
   const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
-  mutateState(dataDir, hostSessionId, (cur) => ({ ...cur, wrote: false }));
+  mutateState(dataDir, hostSessionId, (cur) => cur.writeRevision === state.writeRevision && cur.engineSessionId === state.engineSessionId && cur.connKey === state.connKey && cur.privacyGen === state.privacyGen && stillCurrent?.(cur) !== false ? { ...cur, wrote: false } : null);
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
-  return true;
+  return data ?? {};
 }
 async function lockPersonal(client, hostSessionId, config, signal, expectedGen, floor = null, retainedId = null, { replayingHistory = false } = {}) {
   const key = connectionKey(config);
@@ -5488,6 +5504,118 @@ async function openPersonalReplay(client, id, sourceHost, memory, signal, debug)
   return session.last_seq ?? 0;
 }
 
+// clients/plugins/core/history/sync-history.js
+import { createHash as createHash7 } from "node:crypto";
+
+// clients/plugins/core/memory/progress.js
+function summarizeBatch(entries) {
+  let endIndex = -1;
+  const compactionIds = [];
+  const messageIds = [];
+  for (const { entryIndex, compactionId: compactionId3, message } of entries) {
+    if (Number.isInteger(entryIndex)) endIndex = Math.max(endIndex, entryIndex);
+    if (compactionId3) compactionIds.push(compactionId3);
+    else if (typeof message?.message_id === "string" && message.message_id) messageIds.push(message.message_id);
+  }
+  return { endIndex, compactionIds, messageIds };
+}
+function markComplete(next, scan, turnId) {
+  if (!turnId) return;
+  const previous = scan.turnEnd?.get(next.lastCommittedTurnId) ?? -1;
+  if ((scan.turnEnd?.get(turnId) ?? -1) >= previous) next.lastCommittedTurnId = turnId;
+}
+function advanceCommittedBatch(current, batch, {
+  scan,
+  transcriptPath,
+  compactions,
+  resetEngine = false,
+  sync = false,
+  completedTurn,
+  engineSessionId = null
+}) {
+  const { endIndex, compactionIds, messageIds } = batch;
+  const recorded = recordCommittedCompactions(current, compactionIds, { reset: resetEngine });
+  const confirmed = compactionIds.map((id) => compactions.get(id)).filter(Boolean);
+  const next = { ...applyCompactionReset(recorded, scan, confirmed).next };
+  const sameFile = scan.fileId ? current.committedFileId === scan.fileId : current.committedTranscriptPath === transcriptPath;
+  const late = sameFile && !resetEngine && endIndex < (current.lastCommittedEntryIndex ?? -1);
+  if (resetEngine || !sameFile) {
+    delete next.lastCommittedTurnId;
+    delete next.committedEngineSessionId;
+    delete next.committedMessageIds;
+  }
+  if (resetEngine || !sameFile || endIndex > (current.lastCommittedEntryIndex ?? -1)) {
+    next.lastCommittedEntryIndex = endIndex;
+    if (transcriptPath) next.committedTranscriptPath = transcriptPath;
+    if (scan.fileId) next.committedFileId = scan.fileId;
+  }
+  if (!late && messageIds.length) {
+    const ids = /* @__PURE__ */ new Set([...next.committedMessageIds ?? [], ...messageIds]);
+    next.committedMessageIds = [...ids].slice(-STATE_MAX_COMMITTED_IDS);
+  }
+  if (!late) {
+    markComplete(next, scan, completedTurn);
+    if (engineSessionId) next.committedEngineSessionId = engineSessionId;
+  }
+  if (next.pendingCompactions?.length) {
+    const known = new Set(next.engineCompactions ?? []);
+    const remaining = next.pendingCompactions.filter(
+      (id) => !known.has(id) && (sync || compactions.get(id)?.entryIndex > endIndex)
+    );
+    if (remaining.length) next.pendingCompactions = remaining;
+    else delete next.pendingCompactions;
+  }
+  return next;
+}
+function stillAuthorized(cur, privacyGen, connKey) {
+  return cur.upload && (cur.privacyGen ?? 0) === privacyGen && (!cur.connKey || cur.connKey === connKey);
+}
+function createBatchCommitter({
+  dataDir,
+  sessionId,
+  privacyGen,
+  connKey,
+  scan,
+  transcriptPath,
+  tagged,
+  sync = false,
+  freshEngine = false,
+  onPersistenceFailure,
+  capturedTurn,
+  initialFileId
+}) {
+  const compactions = new Map((scan?.compactions ?? []).map((c) => [c.id, c]));
+  const options = sync ? { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS } : {};
+  return (start2, end) => {
+    const entries = tagged.slice(start2, end);
+    const batch = summarizeBatch(entries);
+    const completedTurn = sync ? entries.findLast((t) => t.turnId && batch.endIndex >= (scan.turnEnd.get(t.turnId) ?? Infinity))?.turnId : end === tagged.length && capturedTurn;
+    const saved = mutateState(dataDir, sessionId, (cur) => {
+      if (!stillAuthorized(cur, privacyGen, connKey)) return null;
+      if (!sync && scan?.fileId && cur.committedFileId && cur.committedFileId !== scan.fileId && cur.committedFileId !== initialFileId) return null;
+      const next = batch.endIndex < 0 ? { ...cur } : advanceCommittedBatch(cur, batch, {
+        scan,
+        transcriptPath,
+        compactions,
+        sync,
+        completedTurn,
+        resetEngine: freshEngine && start2 === 0,
+        engineSessionId: cur.engineSessionId ?? sessionIdFor(sessionId)
+      });
+      if (capturedTurn && completedTurn) allowContext(next, capturedTurn, transcriptPath);
+      return next;
+    }, options);
+    if (!saved.ok) onPersistenceFailure?.("batch_progress");
+    return saved.ok && saved.written;
+  };
+}
+function allowContext(next, turnId, transcriptPath) {
+  const samePath = !next.allowedTurnsPath || next.allowedTurnsPath === transcriptPath;
+  const base = samePath ? next.allowedTurns ?? [] : [];
+  next.allowedTurns = [.../* @__PURE__ */ new Set([...base, turnId])];
+  if (transcriptPath) next.allowedTurnsPath = transcriptPath;
+}
+
 // clients/plugins/ports/transcript.js
 var transcript_exports7 = {};
 __export(transcript_exports7, {
@@ -5532,7 +5660,7 @@ function ensureMessageId(message) {
       type: tc.type ?? "function"
     }))
   });
-  const message_id = "gen_msg_" + createHash6("md5").update(canonical, "utf8").digest("hex");
+  const message_id = "gen_msg_" + createHash7("md5").update(canonical, "utf8").digest("hex");
   return { ...message, message_id };
 }
 function forCurrentConnection(rows2, state, key) {
@@ -5780,128 +5908,46 @@ async function syncHistory(client, hostSessionId, input, {
   return `EverOS: synced ${committed} of ${messages.length} local messages to ${where}; repeats are deduplicated. Upload is on for subsequent messages.${retry}`;
 }
 
-// clients/plugins/adapters/hosts/history/hermes-sync.mjs
-import { createHash as createHash7 } from "node:crypto";
-var AGENT_NAME2 = "hermes";
-var HERMES_MAX_CONTENT_CHARS = 25e4;
-function hermesStableId(prefix, seed) {
-  const digest2 = createHash7("sha256").update(`${prefix}:${seed}`, "utf8").digest("hex").slice(0, 32);
-  return `${prefix}_${digest2}`;
-}
-function hermesContentFingerprint(role, content, calls) {
-  const h = createHash7("sha256");
-  h.update(role, "utf8");
-  h.update("\0", "utf8");
-  h.update(content, "utf8");
-  if (Array.isArray(calls)) {
-    for (const c of calls) {
-      h.update("", "utf8");
-      h.update(String(c?.id ?? ""), "utf8");
-      h.update(":", "utf8");
-      h.update(String(c?.function?.name ?? ""), "utf8");
-    }
-  }
-  return h.digest("hex").slice(0, 24);
-}
-var hermesTranscript = {
-  scanToTaggedMessages(scan, opts = {}) {
-    const tagged = scanToTaggedMessages3(scan, { agentId: AGENT_NAME2, ...opts });
-    const hostIds = scan?.hermesHostIds;
-    if (!hostIds || typeof hostIds !== "object") return tagged;
-    const engineSessionId = opts.engineSessionId || sessionIdFor(scan.hostSessionId ?? "");
-    const aliases = opts.hermesAliases && typeof opts.hermesAliases === "object" ? opts.hermesAliases : null;
-    const applyAlias = (mid) => aliases && typeof aliases[mid] === "string" && aliases[mid] ? aliases[mid] : mid;
-    return tagged.map((entry) => {
-      const msg = entry.message;
-      const hostId = hostIds[msg.message_id];
-      if (!hostId) return entry;
-      const identity2 = `${engineSessionId}:host:${hostId}`;
-      if (msg.role === "user") {
-        const content = truncateMiddle3(msg.content, HERMES_MAX_CONTENT_CHARS);
-        const fp = hermesContentFingerprint("user", content);
-        return { ...entry, message: { ...msg, content, message_id: applyAlias(hermesStableId("u", `${identity2}:${fp}`)) } };
-      }
-      if (msg.role === "assistant") {
-        const content = truncateMiddle3(msg.content, HERMES_MAX_CONTENT_CHARS);
-        const fp = hermesContentFingerprint("assistant", content, msg.tool_calls);
-        return { ...entry, message: { ...msg, content, message_id: applyAlias(hermesStableId("a", `${identity2}:${fp}`)) } };
-      }
-      if (msg.role === "tool") {
-        const callIdStr = String(msg.tool_call_id ?? "").slice(0, 256);
-        return { ...entry, message: { ...msg, message_id: applyAlias(hermesStableId("t", `${identity2}:${callIdStr}`)) } };
-      }
-      return entry;
-    });
-  }
-};
-function lockPersonal2(client, id, config, signal, generation) {
-  const retained = config.engineSessionId ?? engineSessionIdFor(config.dataDir, id);
+// clients/plugins/core/history/import/replay.mjs
+function bindHistory(source, client, id, config, signal, generation) {
+  const retained = source.preserveEngineSession ? config.engineSessionId ?? engineSessionIdFor(config.dataDir, id) : void 0;
   return lockPersonal(client, id, config, signal, generation, null, retained);
 }
-function syncHistory2(client, id, input, options, signal, generation, lastSequence) {
-  const retained = engineSessionIdFor(options.config.dataDir, id);
-  const transcript = {
-    scanToTaggedMessages: (scan, fields) => hermesTranscript.scanToTaggedMessages(scan, {
-      ...fields,
-      engineSessionId: retained,
-      hermesAliases: options.hermesAliases
-    })
-  };
+function replayHistory(source, client, id, input, options, signal, generation, lastSequence) {
+  const { sourceHost, commandPrefix, sessionControls } = source;
+  let { transcript } = source;
+  let retainedPersonalId = options.retainedPersonalId;
+  if (source.preserveEngineSession) {
+    const engineSessionId = engineSessionIdFor(options.config.dataDir, id);
+    if (lastSequence === null) retainedPersonalId = engineSessionId;
+    const { aliases } = readControl(options);
+    transcript = {
+      scanToTaggedMessages: (scan, fields) => source.transcript.scanToTaggedMessages(scan, {
+        ...fields,
+        engineSessionId,
+        ...writeControl({ aliases })
+      })
+    };
+  }
   return syncHistory(client, id, input, {
     ...options,
-    sourceHost: AGENT_NAME2,
+    sourceHost,
     transcript,
-    commandPrefix: "/everos:",
-    sessionControls: true,
-    retainedPersonalId: lastSequence === null ? retained : void 0
+    commandPrefix,
+    sessionControls,
+    retainedPersonalId
   }, signal, generation, lastSequence);
 }
 
-// clients/plugins/adapters/hosts/history/transcripts.mjs
-function historySource(sourceHost, transcript, currentSession) {
-  const host = hosts[sourceHost];
-  return {
-    transcript,
-    lockPersonal,
-    seal,
-    currentSession,
-    syncHistory(client, id, input, options, ...rest) {
-      return syncHistory(client, id, input, {
-        ...options,
-        sourceHost,
-        transcript,
-        commandPrefix: host.prefix,
-        sessionControls: !!host.controls
-      }, ...rest);
-    }
-  };
-}
-var formats = {
-  doubaowork: { scanToTaggedMessages: scanToTaggedMessages3 },
-  workbuddy: { scanToTaggedMessages: scanToTaggedMessages3 },
-  qwenwork: prompt_transcript_exports,
-  "claude-code": prompt_transcript_exports,
-  codex: transcript_exports,
-  antigravity: transcript_exports2,
-  pi: transcript_exports3,
-  opencode: transcript_exports4,
-  dsh: transcript_exports5,
-  cursor: transcript_exports6
-};
-var activeSessions = {
-  "claude-code": (env) => env.CLAUDE_CODE_SESSION_ID,
-  codex: (env) => env.CODEX_THREAD_ID
-};
-var adapters = {
-  hermes: { preserveEngineSession: true, transcript: hermesTranscript, syncHistory: syncHistory2, lockPersonal: lockPersonal2, seal }
-};
-for (const [name, host] of Object.entries(hosts)) {
-  const reader = historyReaderFor(name);
-  if (host.history === false) continue;
-  if (!Object.hasOwn(formats, reader)) throw new Error("Invalid history reader registration: " + name);
-  adapters[name] = historySource(name, formats[reader], activeSessions[name]);
-}
-var pluginHosts = historyHosts;
+// clients/plugins/compat/history-commands.mjs
+var adapters2 = Object.fromEntries(Object.entries(adapters).map(([id, source]) => [id, {
+  transcript: source.transcript,
+  ...source.preserveEngineSession ? { preserveEngineSession: true } : { currentSession: source.currentSession },
+  syncHistory: (...args) => replayHistory(source, ...args),
+  lockPersonal: source.preserveEngineSession ? (...args) => bindHistory(source, ...args) : lockPersonal,
+  seal
+}]));
+var { syncHistory: syncHistory2, lockPersonal: lockPersonal2 } = adapters2.hermes;
 
 // clients/plugins/adapters/services/history-api.mjs
 var historyClient = (config) => createClient2({ ...config, fetchImpl: void 0 });
@@ -7763,6 +7809,9 @@ function sessionFiles(root, id) {
   const trace = loadTraceFile(join(folder, "trajectory.jsonl"), 16 * 1024 * 1024);
   return { file, prompts, data: trace.data, stat, traceStat: trace.stat };
 }
+function visibleReply(text) {
+  return typeof text === "string" && Boolean(text.trim()) && !/<(?:thinking|reasoning|system-reminder|host_context)\b/i.test(text) && !includesCredential(text);
+}
 function parseTrace(data, key, at) {
   const tools = [], pending = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set();
   let answer;
@@ -7800,9 +7849,9 @@ function parseTrace(data, key, at) {
         toolCallId: call.id,
         content: restricted ? "[output omitted]" : toolOutput({ output: row.content }, call)
       });
-    } else if (row.role === "assistant" && typeof row.content === "string" && row.content.trim() && !/<(?:thinking|reasoning|system-reminder|host_context)\b/i.test(row.content)) {
+    } else if (row.role === "assistant" && typeof row.content === "string") {
       if (includesCredential(row.content)) return { tools: null };
-      answer = row.content;
+      if (visibleReply(row.content)) answer = row.content;
     }
   }
   return { tools, answer };
@@ -8637,17 +8686,6 @@ function historyOwner(url, me) {
   return digest(JSON.stringify([url, me.space_id ?? null, me.subject.id]));
 }
 
-// clients/plugins/compat/history-fields.mjs
-function readControl(record) {
-  return { controlStamp: record.hermesControlStamp, aliases: record.hermesAliases };
-}
-function writeControl({ controlStamp, aliases }) {
-  return {
-    ...controlStamp != null ? { hermesControlStamp: controlStamp } : {},
-    ...aliases ? { hermesAliases: aliases } : {}
-  };
-}
-
 // clients/plugins/adapters/hosts/history/readers.mjs
 import fs12 from "node:fs";
 import os3 from "node:os";
@@ -9014,7 +9052,7 @@ async function transfer(item, workspace, config) {
   const { host, id } = item;
   const adapter = adapters[host];
   if (!adapter) throw new Error(`Unsupported host: ${host}`);
-  const { transcript, lockPersonal: lockPersonal3, syncHistory: syncHistory3, seal: seal2 } = adapter;
+  const { transcript } = adapter;
   const local = localState(item, config);
   const { dataDir, state, blocked } = local;
   const { controlStamp, aliases } = readControl(local);
@@ -9040,10 +9078,10 @@ async function transfer(item, workspace, config) {
   };
   try {
     const lockConfig = adapter.preserveEngineSession && state.engineSessionId ? { ...active, engineSessionId: state.engineSessionId } : active;
-    const refused = await lockPersonal3(client, id, lockConfig, void 0, generation);
+    const refused = await bindHistory(adapter, client, id, lockConfig, void 0, generation);
     if (refused) return { skipped: refused };
     let sent;
-    const result = await syncHistory3(client, id, { cwd: item.cwd, transcript_path: item.file }, {
+    const result = await replayHistory(adapter, client, id, { cwd: item.cwd, transcript_path: item.file }, {
       config: active,
       debug,
       snapshot: scan,
@@ -9058,7 +9096,7 @@ async function transfer(item, workspace, config) {
     if (!latest.ok || !latest.state.upload || latest.state.privacyGen !== generation + 1 || latest.state.connKey !== connectionKey(active) || latest.state.destination !== "personal") {
       throw new Error("Session changed before closing. Retry the sync.");
     }
-    if (!await seal2(client, { hostSessionId: id, dataDir, debug })) {
+    if (!await seal(client, { hostSessionId: id, dataDir, debug })) {
       throw new Error("Could not confirm session closure. Retry the sync.");
     }
     return { sent };
@@ -10468,7 +10506,8 @@ async function uploadTask(context, file, task, lifetime) {
           }
         });
         let sent = 0;
-        const result = await adapters[item.host].syncHistory(
+        const result = await replayHistory(
+          adapters[item.host],
           writer,
           item.id,
           { cwd: item.cwd, transcript_path: item.file },
@@ -10493,7 +10532,13 @@ async function uploadTask(context, file, task, lifetime) {
         if (sent !== item.messages_total) throw new Error(result);
         if (stamp(item) !== snapshotItem.stamp) throw new Error("Session became active; resume after it becomes quiet.");
         check();
-        const closed = await writer.add({ session_id: item.session_id, messages: [], end_of_session: true }, deadline(6e4));
+        const closed = await sealDetail(writer, {
+          hostSessionId: item.id,
+          dataDir: item.dataDir,
+          signal: deadline(6e4),
+          stillCurrent: (cur) => cur.upload && !cur.targetPaused && (cur.privacyGen ?? 0) === generation && cur.connKey === connectionKey(active) && cur.destination === item.destination && (cur.engineSessionId ?? sessionIdFor(item.id)) === item.session_id
+        });
+        if (!closed) throw new Error("Session changed before closing. Check the import and resume.");
         await send("seal", { source_key: item.source_key, task_id: closed.task_id ?? null });
       } catch (error) {
         if (stopped || lifetime.aborted) throw error;
@@ -10720,7 +10765,7 @@ if (process.argv[1] && fs14.existsSync(process.argv[1]) && fs14.realpathSync(pro
 }
 export {
   activityMtime,
-  adapters,
+  adapters2 as adapters,
   agentEvidence,
   agentOmission,
   agentPacket,

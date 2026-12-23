@@ -1,24 +1,23 @@
 import { isConnected } from "#everos/configuration";
-import { reportActivity } from "../project/activity.js";
+import { writeCapturedTurn } from "./generic-capture.js";
 import {
   compactionsForTurn,
   hasPendingSyncIntent,
   hasTrustedFrontier,
   isTurnAuthorizedForCapture,
 } from "./compaction.js";
-import { createBatchCommitter, isAlreadyCommittedTurn, recordCapturedContext } from "./progress.js";
-import { createClient, deadline } from "#everos/memory-client";
-import { ensureSessionDetail, writeTurn } from "./session.js";
+import { isAlreadyCommittedTurn, recordCapturedContext } from "./progress.js";
+import { beginLiveRead } from "./recording.js";
+import { deadline } from "#everos/memory-client";
+import { ensureSessionDetail } from "./session.js";
 import {
-  connectionKey,
   engineSessionIdFor,
-  ensureConnectionScope,
   mutateState,
   readStateDetail,
   sessionIdFor,
   updateState,
 } from "#everos/session-store";
-import { ACTIVITY_DEADLINE_MS, AGENT_NAME, CAPTURE_DEADLINE_MS } from "../../ports/constants.js";
+import { AGENT_NAME, CAPTURE_DEADLINE_MS } from "../../ports/constants.js";
 
 // The host supplies the turn reader. Check recording before invoking it,
 // after reading the transcript and again before committing each batch.
@@ -45,11 +44,19 @@ export async function captureTurn({ id: sessionId, transcript: transcriptPath, c
     return undefined;
   }
 
-  if (!ensureConnectionScope(config.dataDir, sessionId, config).ok) return undefined;
-  const connKey = connectionKey(config);
+  const captureSignal = deadline(CAPTURE_DEADLINE_MS);
+  const start = await beginLiveRead({
+    config, hostSessionId: sessionId, cwd, turnId: requestedTurn, signal: captureSignal, debug,
+    reportDenied: true, resolveWorkspace: reader.resolveWorkspace,
+  });
+  if (!start) return undefined;
+  const { client, connKey, stillCurrent } = start;
+  cwd = start.cwd;
 
   const turnId = await reader.resolveTurn(transcriptPath);
-  if (!turnId) return;
+  if (!turnId || !stillCurrent()) return;
+  if (start.state.turnAuth?.[turnId] && !isTurnAuthorizedForCapture(start.state,
+    { turnId, captureGen: start.privacyGen, connKey })) return;
   const { readTurn, scanCompactions, turnToTaggedMessages } = reader;
   const turn = await readTurn(transcriptPath, turnId);
   if (turn.length === 0) {
@@ -58,7 +65,7 @@ export async function captureTurn({ id: sessionId, transcript: transcriptPath, c
   }
 
   const beforeDetail = readStateDetail(config.dataDir, sessionId);
-  if (!beforeDetail.ok || !beforeDetail.state.upload) {
+  if (!beforeDetail.ok || !stillCurrent(beforeDetail.state)) {
     debug("upload turned off or state unreadable before send; aborting capture");
     return undefined;
   }
@@ -90,13 +97,11 @@ export async function captureTurn({ id: sessionId, transcript: transcriptPath, c
     return undefined;
   }
 
-  const client = createClient(config);
-  const captureSignal = deadline(CAPTURE_DEADLINE_MS);
   let onlyMidTurnComps = false;
   const trustedBeforeOpen = hasTrustedFrontier(stateBefore, scan, transcriptPath);
 
   const recheckBeforeOpen = readStateDetail(config.dataDir, sessionId);
-  if (!recheckBeforeOpen.ok || !recheckBeforeOpen.state.upload || (recheckBeforeOpen.state.privacyGen ?? 0) !== captureGen) {
+  if (!recheckBeforeOpen.ok || !stillCurrent(recheckBeforeOpen.state)) {
     debug("upload/privacy changed before verifying engine session; aborting capture");
     return undefined;
   }
@@ -124,7 +129,6 @@ export async function captureTurn({ id: sessionId, transcript: transcriptPath, c
     debug(`capture skipped for ${turnId}: already-committed turn will not be re-uploaded into 410-rotated session`);
     return undefined;
   }
-  const sessionOpened = true;
   if (!trustedBeforeOpen && info.lastSeq > 0) {
     onlyMidTurnComps = true;
     mutateState(config.dataDir, sessionId, (cur) => {
@@ -138,7 +142,7 @@ export async function captureTurn({ id: sessionId, transcript: transcriptPath, c
   }
 
   const afterDetail = readStateDetail(config.dataDir, sessionId);
-  if (!afterDetail.ok || !afterDetail.state.upload || (afterDetail.state.privacyGen ?? 0) !== captureGen) {
+  if (!afterDetail.ok || !stillCurrent(afterDetail.state)) {
     debug("upload/privacy changed while opening engine session; aborting capture");
     return undefined;
   }
@@ -162,47 +166,17 @@ export async function captureTurn({ id: sessionId, transcript: transcriptPath, c
     return undefined;
   }
 
-  const messages = tagged.map((t) => t.message);
-  const progress = { dataDir: config.dataDir, sessionId, privacyGen: captureGen, connKey, scan, transcriptPath };
-  let persistenceFailed = false;
-  const onPersistenceFailure = () => { persistenceFailed = true; };
-
-  const committed = await writeTurn(client, {
-    hostSessionId: sessionId,
-    dataDir: config.dataDir,
-    cwd: cwd ?? process.cwd(),
-    memory: config.memory,
-    messages,
-    signal: captureSignal,
-    debug,
-    expectedPrivacyGen: captureGen,
-    expectedConnKey: connKey,
-    skipIfRotated: alreadyCommitted,
-    onBatchCommitted: createBatchCommitter({
-      ...progress, tagged, capturedTurn: turnId, initialFileId: stateBefore.committedFileId, onPersistenceFailure,
-    }),
-    onPersistenceFailure,
-    sessionOpened,
-    config,
+  const committed = await writeCapturedTurn(client, {
+    config, hostSessionId: sessionId, cwd: cwd ?? process.cwd(),
+    guard: { ok: true, state: stateBefore, privacyGen: captureGen, connKey },
+    scan, turnId, transcriptPath, tagged, signal: captureSignal, debug, sessionOpened: true, stillCurrent,
   });
-
-  if (committed > 0 && !persistenceFailed) {
-    recordCapturedContext({ ...progress, turnId, complete: committed === messages.length });
+  if (committed > 0) {
+    recordCapturedContext({
+      dataDir: config.dataDir, sessionId, privacyGen: captureGen, connKey,
+      scan, transcriptPath, turnId, complete: committed === tagged.length,
+    });
   }
-
-  if (committed > 0 && config.memory !== "agent_memory") {
-    const recheck = readStateDetail(config.dataDir, sessionId);
-    if (recheck.ok && recheck.state.upload && (recheck.state.privacyGen ?? 0) === captureGen) {
-      await reportActivity(client, {
-        hostSessionId: sessionId,
-        dataDir: config.dataDir,
-        cwd: cwd ?? process.cwd(),
-        prompt: userPrompt ?? messages.find((m) => m.role === "user")?.content,
-        signal: deadline(ACTIVITY_DEADLINE_MS),
-        debug,
-      });
-    }
-  }
-  debug(`stored ${committed} of ${messages.length} messages for ${turnId}`);
+  debug(`stored ${committed} of ${tagged.length} messages for ${turnId}`);
   return committed;
 }

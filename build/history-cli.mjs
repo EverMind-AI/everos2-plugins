@@ -1,6 +1,7 @@
 // The OSS service and wheels ship scripts/history without the source tree.
 // Retain historical named exports as well as the direct worker entry point.
-export * from "../adapters/hosts/history/transcripts.mjs";
+export { pluginHosts } from "../adapters/hosts/history/transcripts.mjs";
+export * from "../compat/history-commands.mjs";
 export * from "../core/history/import/agent-review.mjs";
 export * from "../adapters/hosts/history/catalog.mjs";
 export * from "../adapters/hosts/interaction/choice.mjs";

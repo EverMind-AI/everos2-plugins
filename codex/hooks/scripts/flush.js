@@ -1,12 +1,7 @@
 #!/usr/bin/env node
-import { captureEnabled } from "./lib/session-policy.js";
 import { runHook } from "./lib/hook-io.js";
-import { isConnected } from "./lib/config.js";
-import { endActivity } from "./lib/activity.js";
-import { createClient, deadline } from "./lib/memory-api.js";
-import { seal } from "./lib/session.js";
-import { ensureConnectionScope, pruneState, readStateDetail } from "./lib/state.js";
-import { FLUSH_DISPATCH_MS } from "./lib/constants.js";
+import { finishRecording } from "./lib/recording.js";
+import { pruneState } from "./lib/state.js";
 
 // Registered for both SessionEnd and PreCompact: end the session, so its
 // extraction runs now rather than after the engine's idle timeout. The host
@@ -22,25 +17,7 @@ runHook("SessionEnd", async (input, ctx) => {
     debug(`${event}: no session_id`);
     return undefined;
   }
-  const detail = readStateDetail(config.dataDir, input.session_id);
-  if (isConnected(config) && captureEnabled(detail)) {
-    if (!ensureConnectionScope(config.dataDir, input.session_id, config).ok) return undefined;
-    const client = createClient(config);
-    // the session's live activity ends with it, rather than thirty minutes on
-    if (event === "SessionEnd" && config.memory !== "agent_memory") {
-      await endActivity(client, { hostSessionId: input.session_id, dataDir: config.dataDir, signal: deadline(FLUSH_DISPATCH_MS), debug });
-    }
-    try {
-      await seal(client, {
-        hostSessionId: input.session_id,
-        dataDir: config.dataDir,
-        signal: deadline(FLUSH_DISPATCH_MS),
-        debug,
-      });
-    } catch (error) {
-      debug(`${event}: seal failed: ${error.message}`);
-    }
-  }
+  await finishRecording({ config, hostSessionId: input.session_id, ending: event === "SessionEnd", debug });
   // The session is over, so this is the one moment nobody is waiting on us.
   if (event === "SessionEnd") {
     const removed = pruneState(config.dataDir);

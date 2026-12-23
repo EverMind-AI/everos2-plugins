@@ -1,5 +1,4 @@
-// Preserve the former snapshot entry point. The registered reader owns
-// the transcript format, identity and shared history upload implementation.
+// The compatibility facade keeps the former entry point while the core replays the registered source.
 import { adapters } from "./worker.mjs";
 
 export async function syncSnapshot(host, _transcript, ...args) {

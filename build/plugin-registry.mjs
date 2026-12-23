@@ -11,7 +11,7 @@ export const hosts = {
   },
   cursor: {
     name: "Cursor", prefix: "/everos:", generic: true,
-    hooks: ["capture", "flush", "recall", "session-start", "tool-guard"], local: ["hook-io"],
+    hooks: ["capture", "flush", "recall", "session-start", "tool-guard"], local: ["hook-io", "latest"],
   },
   antigravity: {
     name: "Antigravity", prefix: "/everos-", generic: true,
@@ -56,7 +56,7 @@ export const modules = {
   "core/connection": ["profile-policy.cjs", "switch-connection", "connection-policy", "connect", "connection-summary", "profile-menu", "profiles"],
   "core/onboarding": ["browser-login", "browser-claim", "submit-review", "start-pairing", "redeem-invite", "join-transaction", "complete-invitation", "review-invitation", "handle-invitation", "claim-credential", "onboarding-outcome", "onboarding-tools", "private-input", "pending-join"],
   "core/project": ["anchors", "project-init", "project-tools", "activity", "connectors", "introduction"],
-  "core/memory": ["capture-policy", "agent-memory", "agent-query", "compaction", "consolidate", "progress", "query", "recall", "session", "session-policy"],
+  "core/memory": ["capture-policy", "agent-memory", "agent-query", "compaction", "consolidate", "generic-capture", "progress", "query", "recall", "recording", "session", "session-policy"],
   "core/history": ["history-owner", "sync-history"],
   "core/tools": ["invoke", "tool-access", "command-input", "commands", "session-project", "notice", "search", "workspace"],
   "ports": ["constants"],
@@ -99,7 +99,6 @@ function bindHost(items, host) {
     for (const name of ["generic-turn", "generic-transcript"]) add(lib, name, "adapters/hosts/generic");
   }
   if (baseTranscript) items.set(lib + "base-transcript.js", "adapters/hosts/" + baseTranscript + ".js");
-  if (hosts[host].generic) add(lib, "generic-capture", "core/memory");
   for (const name of root) add("", name);
   for (const name of hooks) add("hooks/scripts/", name);
   items.set(lib + "transcript.js", "adapters/hosts/" + (transcript ?? host + "/transcript") + ".js");

@@ -1,5 +1,7 @@
-import { readControl, writeControl } from "#everos/history-fields";
 /** Deliver only previously approved snapshots. Revalidate ownership on every resume. */
+import { replayHistory } from "./replay.mjs";
+import { sealDetail } from "../../memory/session.js";
+import { readControl, writeControl } from "#everos/history-fields";
 import { randomUUID } from "node:crypto";
 import { importClient } from "#everos/history-api";
 import { serviceFailure } from "#everos/errors";
@@ -173,7 +175,7 @@ export async function uploadTask(context, file, task, lifetime) {
           },
         });
         let sent = 0;
-        const result = await adapters[item.host].syncHistory(writer, item.id,
+        const result = await replayHistory(adapters[item.host], writer, item.id,
           { cwd: item.cwd, transcript_path: item.file }, {
             config: active, debug: () => {}, snapshot: scan, messageIds: item.message_ids,
             ...writeControl(readControl(item)),
@@ -184,7 +186,13 @@ export async function uploadTask(context, file, task, lifetime) {
         if (sent !== item.messages_total) throw new Error(result);
         if (stamp(item) !== snapshotItem.stamp) throw new Error("Session became active; resume after it becomes quiet.");
         check();
-        const closed = await writer.add({ session_id: item.session_id, messages: [], end_of_session: true }, deadline(60000));
+        const closed = await sealDetail(writer, {
+          hostSessionId: item.id, dataDir: item.dataDir, signal: deadline(60000),
+          stillCurrent: cur => cur.upload && !cur.targetPaused && (cur.privacyGen ?? 0) === generation &&
+            cur.connKey === connectionKey(active) && cur.destination === item.destination &&
+            (cur.engineSessionId ?? sessionIdFor(item.id)) === item.session_id,
+        });
+        if (!closed) throw new Error("Session changed before closing. Check the import and resume.");
         await send("seal", { source_key: item.source_key, task_id: closed.task_id ?? null });
       } catch (error) {
         if (stopped || lifetime.aborted) throw error;

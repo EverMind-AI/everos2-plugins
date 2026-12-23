@@ -93,11 +93,15 @@ export function recordCompaction(sessionId, { id, entryIndex: hostIndex, ts, sum
   return { id: cmpId, entryIndex, ts: stamp, summary: record.summary };
 }
 
-export function drainSessionTurn(sessionId, { userId = "user", agentId = "dsh", turnKey = "turn" } = {}) {
+export function takeSessionTurn(sessionId) {
   const list = turnBuffers.get(sessionId) ?? [];
-  if (!list.length) return [];
-  turnBuffers.set(sessionId, []);
-  return toEverosTurnMessages(list, { userId, agentId, turnKey });
+  turnBuffers.delete(sessionId);
+  return ({ userId = "user", agentId = "dsh", turnKey = "turn" } = {}) =>
+    toEverosTurnMessages(list, { userId, agentId, turnKey });
+}
+
+export function drainSessionTurn(sessionId, options) {
+  return takeSessionTurn(sessionId)(options);
 }
 
 export function clearTurnBuffer(sessionId) {

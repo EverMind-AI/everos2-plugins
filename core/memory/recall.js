@@ -303,7 +303,7 @@ function takeLiveWork({ config, sessionId, connKey }) {
  * AgentMemory version keys inside the state lock after verifying upload,
  * privacy, compaction, and connection generations did not change.
  */
-export async function recall(input, { config, debug, injectContext = true }) {
+export async function recall(input, { config, debug, injectContext = true, prepareContext }) {
   const startedAt = Date.now();
   const event = sessionEvent(input);
   const prompt = event.prompt;
@@ -399,6 +399,14 @@ export async function recall(input, { config, debug, injectContext = true }) {
     }
     debug("Automatic memory paused: no permitted destination");
     return undefined;
+  }
+
+  if (prepareContext) {
+    const current = readStateDetail(config.dataDir, sessionId);
+    if (!current.ok || !current.state.upload || current.state.targetPaused ||
+        current.state.connKey !== connKey || (current.state.privacyGen ?? 0) !== initialPrivacyGen ||
+        current.state.turnAuth?.[turnId]?.denied || config.isCurrent?.() === false) return undefined;
+    await prepareContext();
   }
 
   // Stamp turn authorization before short-prompt filtering so Stop

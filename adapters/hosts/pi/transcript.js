@@ -10,7 +10,7 @@ import {
 import { parseTimestampMs, stableMessageId } from "../generic/generic-turn.js";
 
 const historyBySession = new Map();
-const lastTurnSigBySession = new Map();
+const lastTurnBySession = new Map();
 const turnSeqBySession = new Map();
 
 /** Replace the live cache with Pi's complete current branch, including off periods. */
@@ -68,14 +68,17 @@ export function rememberTurn(sessionId, messages, { turnId = null } = {}) {
   }
   const sig = turnSignature(messages);
   const stable = hasStableIdentity(messages);
-  if (stable) {
-    if (lastTurnSigBySession.get(sessionId) === sig) {
-      return { stamped: [], turnKey: `${sessionId}:${sig}`, duplicate: true };
-    }
-    lastTurnSigBySession.set(sessionId, sig);
-  } else {
-    lastTurnSigBySession.delete(sessionId);
+  const previous = lastTurnBySession.get(sessionId);
+  if (stable && previous?.sig === sig) {
+    // The callback can repeat after an unsuccessful write. Keep the original
+    // IDs and timestamps without duplicating the local history. Only the core
+    // knows how much of this turn reached the engine.
+    const history = historyBySession.get(sessionId) ?? [];
+    const stamped = previous.turnId === turnId && history.at(-1)?.id === previous.tail
+      ? history.slice(-messages.length) : [];
+    return { stamped, turnKey: previous.turnKey, duplicate: true };
   }
+  lastTurnBySession.delete(sessionId);
   const seq = (turnSeqBySession.get(sessionId) ?? 0) + 1;
   turnSeqBySession.set(sessionId, seq);
   const base = Date.now();
@@ -99,6 +102,9 @@ export function rememberTurn(sessionId, messages, { turnId = null } = {}) {
   list.push(...stamped);
   if (list.length > 500) list.splice(0, list.length - 500);
   historyBySession.set(sessionId, list);
+  if (stable && stamped.length <= list.length) {
+    lastTurnBySession.set(sessionId, { sig, turnKey, turnId, tail: stamped.at(-1).id });
+  }
   return { stamped, turnKey, duplicate: false };
 }
 
@@ -118,7 +124,7 @@ export function recordCompaction(sessionId, { id, ts, summary = "" } = {}) {
 
 export function clearSessionHistory(sessionId) {
   historyBySession.delete(sessionId);
-  lastTurnSigBySession.delete(sessionId);
+  lastTurnBySession.delete(sessionId);
   turnSeqBySession.delete(sessionId);
 }
 

@@ -1,6 +1,7 @@
 // One parse supplies the dependency checks, cycle tests and package rewrites.
 // Comments, strings and the whitespace around "from" cannot change the graph.
 import { createRequire } from "node:module";
+import { captureBoundary } from "./capture-boundary.mjs";
 import { checkHostDecision } from "./host-decisions.mjs";
 
 const { parse } = createRequire(new URL("../scripts/package.json", import.meta.url))("acorn");
@@ -15,6 +16,8 @@ function operations(node, parent, grandparent) {
 
 export function moduleImports(file, source) {
   const core = file.startsWith("core/");
+  const capture = file.startsWith("adapters/hosts/")
+    ? captureBoundary(file) : null;
   const tree = parse(source, { ecmaVersion: "latest", sourceType: file.endsWith(".cjs") ? "script" : "module" });
   const imports = [];
   function visit(node, parent, grandparent) {
@@ -24,6 +27,7 @@ export function moduleImports(file, source) {
       return;
     }
     if (core) checkHostDecision(file, node);
+    capture?.inspect(node, parent);
     const requireCall = node.type === "CallExpression" && node.callee.name === "require";
     const dynamic = node.type === "ImportExpression";
     const specifier = requireCall ? node.arguments[0] : node.source;
@@ -42,13 +46,14 @@ export function moduleImports(file, source) {
       throw Error("Dynamic dependency must use a port: " + file);
     }
     if (typeof target === "string") {
-      imports.push({
-        target, start: specifier.start, end: specifier.end, dynamic,
-        operations: operations(node, parent, grandparent),
-      });
+      const names = operations(node, parent, grandparent);
+      const edge = { target, start: specifier.start, end: specifier.end, dynamic, operations: names };
+      capture?.dependency(node, edge);
+      imports.push(edge);
     }
     for (const child of Object.values(node)) visit(child, node, parent);
   }
   visit(tree);
+  capture?.verify();
   return imports;
 }

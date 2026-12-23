@@ -6,7 +6,18 @@ import {
   isTurnAuthorizedForCapture,
 } from "./compaction.js";
 import { connectionKey, mutateState, readStateDetail } from "#everos/session-store";
-import { captureEnabled } from "./session-policy.js";
+import { captureEnabled, recordingEnabled } from "./session-policy.js";
+
+// Without a transcript, use the recording decision saved for this prompt.
+// A later reply cannot inherit permission from a new connection or turn.
+export function pairedTurnGuard(state, turnId, config) {
+  const connKey = connectionKey(config);
+  const privacyGen = state.privacyGen ?? 0;
+  if (!recordingEnabled(state) || state.targetPaused || !connKey || state.connKey !== connKey ||
+      state.turnAuth?.[turnId]?.connKey !== connKey ||
+      !isTurnAuthorizedForCapture(state, { turnId, captureGen: privacyGen, connKey })) return null;
+  return { ok: true, state, connKey, privacyGen };
+}
 
 /**
  * Check whether an automatic capture is authorized under current state (upload,
@@ -25,7 +36,9 @@ export function prepareCaptureGuard(dataDir, sessionId, config, { turnId = null,
     return { ok: false, reason: "pending_sync_intent" };
   }
   const captureGen = state.privacyGen ?? 0;
-  if (turnId && scan) {
+  // Without a transcript a saved decision is the only proof after a
+  // privacy change. A missing scan cannot waive the turn check.
+  if (turnId) {
     const allowed = isTurnAuthorizedForCapture(state, { turnId, captureGen, connKey, transcriptPath, scan });
     if (!allowed) return { ok: false, reason: "turn_not_authorized" };
   }

@@ -74,6 +74,11 @@ export function checkpoint(session, prompt) {
   }
 }
 
+export function visibleReply(text) {
+  return typeof text === "string" && Boolean(text.trim()) &&
+    !/<(?:thinking|reasoning|system-reminder|host_context)\b/i.test(text) && !includesCredential(text);
+}
+
 export function liveTools(session, saved, key) {
   if (!saved.trace) return [];
   try {
@@ -122,10 +127,9 @@ export function parseTrace(data, key, at) {
         toolCalls: [{ id: call.id, name: call.name, arguments: restricted ? '{"omitted":true}' : call.arguments }] });
       tools.push({ role: "tool", id: id + "-r", ts: at + tools.length + 1, toolCallId: call.id,
         content: restricted ? "[output omitted]" : toolOutput({ output: row.content }, call) });
-    } else if (row.role === "assistant" && typeof row.content === "string" &&
-               row.content.trim() && !/<(?:thinking|reasoning|system-reminder|host_context)\b/i.test(row.content)) {
+    } else if (row.role === "assistant" && typeof row.content === "string") {
       if (includesCredential(row.content)) return { tools: null };
-      answer = row.content;
+      if (visibleReply(row.content)) answer = row.content;
     }
   }
   return { tools, answer };

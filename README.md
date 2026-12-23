@@ -68,13 +68,16 @@ verified loading route; it does not fix the native-plugin route. Cursor IDE
 
 > **Private / intranet fallback (Claude Code HTTPS only)**: a running engine also serves `/plugins/marketplace.json` (native HTTPS Claude Code marketplace) directly from this directory.
 
-Each gives its host memory backed by an EverOS 2.0 engine:
+The table describes Claude Code and Codex. Other assistants use the same
+recording rules through the events they support. For example,
+[Doubao Work](doubaowork/INSTALL.md) records eligible turns and supports
+explicit lookups. Its prompt hook cannot inject search results.
 
 | When | What the plugin does | Engine call |
 |---|---|---|
 | Session start | reports the upload switch, destination, configured memory mode/language, and engine AgentMemory strategy readiness. Project sessions receive team guidance when enabled (`all` mode). | `GET /api/v3/me`, `GET /api/v3/status`, `GET /sessions/{id}`, `GET /projects/{id}` |
 | Every prompt | searches with the configured tier and track (by default `medium` and `work`), sending a structured context envelope with `before`, `cwd`, `compactions`, and `at` when AgentMemory is active, and injects relevant items in `<everos_memory>`. The adapters render and deduplicate structured AgentMemory XML items across turns (cleared on compaction). In default `all` mode, personal and team items share the 6,000-token budget, and the profile is fetched on the first prompt and every tenth thereafter. Team activity uses a separate `<everos_live_work>` block. | `POST /memories/search`, `GET /memories?type=profile_item` |
-| Every finished turn | opens the session (agent `claude-code` / `codex`, anchors from the repository) and saves the turn with its tool calls; then, for a session in a project, reports what it works on: its branch, the files changed since the branch left its upstream (untracked included), and its first request; the engine answers with the live sessions changing the same files and, while the session holds no board task, the tasks it looks like | `POST /sessions`, `POST /memories/add`, `POST /collab/projects/{id}/activity` |
+| Finished turn | Checks the session's destination and records eligible messages and tool calls. After a successful write, checks whether automatic consolidation is due. Project sessions in `all` mode can also report activity. | `POST /sessions`, `POST /memories/add`, `POST /memories/consolidate`, `POST /collab/projects/{id}/activity` |
 | Session end, before a compaction | ends the session so it is extracted now, and, at session end, its live activity | `POST /memories/add {messages: [], end_of_session: true}`, `POST /collab/projects/{id}/activity/end` |
 | A command (below) | switches upload, reports status, or explicitly syncs local history for the current connection; answered by the hook, never by the model | none (on/status), `POST /memories/add {end_of_session: true}` (off); `GET /me`, `GET /sessions/{id}`, `POST /sessions`, `POST /memories/add` (sync) |
 | Any time, by the agent | the engine's consolidated MCP tools (`memory_search`, `memory_audit`, `read`, `memory_correct`, `memory_purge`, `memory_rule`), but not `session_open` and `session_append`: they are for hosts without hooks, and here the hooks save the conversation already; `mcp.js` leaves them out of `tools/list` and answers a call of either with an error saying so (OpenCode, Pi, DSH, and Hermes expose the matching `everos_*` native tools directly) | `POST /mcp` through `mcp.js` (or native tool calls) |
@@ -96,17 +99,18 @@ Each gives its host memory backed by an EverOS 2.0 engine:
   If the two anchors hit two projects (422), the remote alone decides. The
   engine normalises anchors too; the plugin normalises the remote first so that
   credentials in an https remote never leave the machine.
-- **Repeats are harmless.** Every message carries a `message_id` from its
-  transcript entry, so a hook that fires twice stores nothing twice.
-- **One host session, one engine session.** The engine session id is the
-  host's session id. Ending it (session end, compaction) queues its extraction;
-  the host goes on after a compaction or a resume, and the next turn reopens the
-  same session, to be extracted at the next end or when it goes quiet.
-- **What the team sees of a session.** In a project, the session's branch,
-  changed file names and first request (up to 300 characters) are shown to its
-  members as live work for thirty minutes after its last turn; its transcript
-  went to the project already. Nothing is locked: another session on the same
-  files or task is told, not stopped. Switching upload off stops the reports too.
+- **Repeated events.** The plugin uses stable message IDs to avoid duplicate
+  writes. If the same transcript still matches a saved checkpoint, a retry
+  resumes after the last committed batch.
+- **Session lifetime.** The plugin maps a host session to an engine session.
+  Some hosts namespace the ID. A session end or compaction can queue extraction.
+  A later turn can reopen the session. Pending raw messages require an explicit
+  search with `types=["message"]`. Automatic recall omits them.
+- **What project activity shares.** Members can see the assistant, branch,
+  changed paths (including untracked files) and relevant task information.
+  The activity report excludes prompt text. Recording the conversation is a
+  separate write. Overlaps are advisory. Reporting stops when upload is off.
+  Activity ends on session end or after thirty minutes without a report.
 - **Recall deadlines.** If the engine runs out of time, the plugin reports a
   timeout even when the search returns HTTP 200. It still delivers available
   results and marks them as potentially incomplete. A completed search with no

@@ -1,5 +1,7 @@
-import { readControl, writeControl } from "#everos/history-fields";
 /** Replay an approved, unchanged snapshot through the same writer as the live sync command. */
+import { bindHistory, replayHistory } from "./replay.mjs";
+import { seal } from "../../memory/session.js";
+import { readControl, writeControl } from "#everos/history-fields";
 import { adapters } from "#everos/history-inputs";
 import { sourceState, readSnapshot } from "#everos/history-readers";
 import { importClient, historyClient } from "#everos/history-api";
@@ -100,7 +102,7 @@ export async function transfer(item, workspace, config) {
   const { host, id } = item;
   const adapter = adapters[host];
   if (!adapter) throw new Error(`Unsupported host: ${host}`);
-  const { transcript, lockPersonal, syncHistory, seal } = adapter;
+  const { transcript } = adapter;
   const local = localState(item, config);
   const { dataDir, state, blocked } = local;
   const { controlStamp, aliases } = readControl(local);
@@ -129,10 +131,10 @@ export async function transfer(item, workspace, config) {
     const lockConfig = adapter.preserveEngineSession && state.engineSessionId
       ? { ...active, engineSessionId: state.engineSessionId }
       : active;
-    const refused = await lockPersonal(client, id, lockConfig, undefined, generation);
+    const refused = await bindHistory(adapter, client, id, lockConfig, undefined, generation);
     if (refused) return { skipped: refused };
     let sent;
-    const result = await syncHistory(client, id, { cwd: item.cwd, transcript_path: item.file }, {
+    const result = await replayHistory(adapter, client, id, { cwd: item.cwd, transcript_path: item.file }, {
       config: active, debug, snapshot: scan, ...writeControl({ aliases }), onSynced: n => { sent = n; },
     }, undefined, generation + 1, null);
     if (sent === 0) return { skipped: "no messages to sync" };

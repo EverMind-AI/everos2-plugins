@@ -1,9 +1,6 @@
-/** Offline history upload adapter for Hermes (whose live plugin is Python). */
+/** Offline transcript conversion for Hermes (whose live plugin is Python). */
 import { createHash } from "node:crypto";
-import { engineSessionIdFor, sessionIdFor } from "#everos/session-store";
-import { syncHistory as replay } from "../../../core/history/sync-history.js";
-import { lockPersonal as bindPersonal, seal } from "../../../core/memory/session.js";
-export { seal };
+import { sessionIdFor } from "#everos/session-store";
 import { scanToTaggedMessages as genericScanToTagged } from "../generic/generic-transcript.js";
 import { truncateMiddle } from "../generic/generic-turn.js";
 
@@ -67,23 +64,3 @@ export const hermesTranscript = {
     });
   },
 };
-
-// Keep the old offline CLI exports, but let the shared writer own the
-// destination, approved selection, progress and retry rules.
-export function lockPersonal(client, id, config, signal, generation) {
-  const retained = config.engineSessionId ?? engineSessionIdFor(config.dataDir, id);
-  return bindPersonal(client, id, config, signal, generation, null, retained);
-}
-
-export function syncHistory(client, id, input, options, signal, generation, lastSequence) {
-  const retained = engineSessionIdFor(options.config.dataDir, id);
-  const transcript = {
-    scanToTaggedMessages: (scan, fields) => hermesTranscript.scanToTaggedMessages(scan, {
-      ...fields, engineSessionId: retained, hermesAliases: options.hermesAliases,
-    }),
-  };
-  return replay(client, id, input, {
-    ...options, sourceHost: AGENT_NAME, transcript, commandPrefix: "/everos:", sessionControls: true,
-    retainedPersonalId: lastSequence === null ? retained : undefined,
-  }, signal, generation, lastSequence);
-}

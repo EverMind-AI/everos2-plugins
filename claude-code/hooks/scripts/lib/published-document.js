@@ -1,9 +1,10 @@
 // Publishing a document is a separate channel from automatic turn uploads.
 // Check before reading, before resolving the destination, and on every retry.
 import { isConnected } from "./config.js";
-import { createClient, deadline } from "./memory-api.js";
+import { beginLiveRead } from "./recording.js";
+import { deadline } from "./memory-api.js";
 import { serviceFailure } from "./service-errors.js";
-import { connectionKey, ensureConnectionScope, readStateDetail } from "./state.js";
+import { readStateDetail } from "./state.js";
 import { ARTIFACT_DEADLINE_MS, ARTIFACT_RETRY_DELAY_MS } from "./constants.js";
 import { captureEnabled } from "./session-policy.js";
 import { sessionProject } from "./session.js";
@@ -13,19 +14,17 @@ export async function savePublishedDocument({ config, debug, sessionId, cwd, rea
   const current = () => readStateDetail(config.dataDir, sessionId);
   const initial = current();
   if (!captureEnabled(initial) || initial.state.destination === "personal") return;
-  if (!ensureConnectionScope(config.dataDir, sessionId, config).ok) return;
-  const key = connectionKey(config);
+  const signal = deadline(ARTIFACT_DEADLINE_MS);
+  const start = await beginLiveRead({ config, hostSessionId: sessionId, cwd, signal, debug });
+  if (!start) return;
+  const { client } = start;
   const permitted = () => {
     const detail = current();
-    return captureEnabled(detail) && detail.state.destination !== "personal" &&
-      !detail.state.targetPaused && (detail.state.privacyGen ?? 0) === (initial.state.privacyGen ?? 0) &&
-      (!key || !detail.state.connKey || detail.state.connKey === key) && config.isCurrent?.() !== false;
+    return captureEnabled(detail) && detail.state.destination !== "personal" && start.stillCurrent(detail.state);
   };
   if (!permitted()) return;
   const page = await readPage();
   if (!page || !permitted()) return;
-  const client = createClient(config);
-  const signal = deadline(ARTIFACT_DEADLINE_MS);
   const project = await sessionProject(client, { hostSessionId: sessionId, dataDir: config.dataDir,
     cwd, memory: config.memory, signal, debug });
   if (project === undefined) return;

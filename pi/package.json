@@ -1,6 +1,6 @@
 {
   "name": "@everos/pi-everos",
-  "version": "2.0.0-dev.1",
+  "version": "2.0.0-dev.2",
   "description": "EverOS 2.0 team and personal memory extension for Pi Coding Agent: automatic recall, turn capture, session seal, /everos commands, and memory tools.",
   "license": "Apache-2.0",
   "type": "module",

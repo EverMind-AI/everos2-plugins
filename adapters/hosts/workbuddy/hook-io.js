@@ -29,8 +29,8 @@ export function runHook(event, handler) {
       return handler(input, ctx);
     }
     if (event === "Stop") {
-      const cwd = await turnWorkspace(input);
-      if (cwd) return handler({ ...input, cwd }, ctx);
+      // Defer even the routing metadata until the core has checked eligibility.
+      return handler(input, { ...ctx, resolveWorkspace: () => turnWorkspace(input) });
     }
     if (event === "UserPromptSubmit") {
       const prompt = userText(input.prompt ?? "");
