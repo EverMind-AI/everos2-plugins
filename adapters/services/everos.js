@@ -58,7 +58,6 @@ export function createClient(config) {
         headers: {
           authorization: `Bearer ${key}`,
           ...(path === "/memories/search" ? { "x-source": "hook" } : {}),
-          ...(path === "/me/assistant-scope" && method === "GET" ? { "X-EverOS-Recording-Check": "1" } : {}),
           // a form sets its own type, with the boundary
           ...(body === undefined || form ? {} : { "content-type": "application/json" }),
         },
@@ -98,8 +97,7 @@ export function createClient(config) {
     // Only local, typed tools construct routes. No raw HTTP operation is exposed to a host.
     workspace(method, path, body, signal) { return call(method, path, body, signal); },
     listJoinRequests(signal) { return call("GET", "/me/join-requests", undefined, signal); },
-    changeRecording(update, signal) { return call("PATCH", "/me/assistant-scope", update, signal); },
-    claimRecordingOffer(signal) { return call("POST", "/me/assistant-scope/prompt", {}, signal); },
+    changeRecording(update, signal) { return call("POST", "/me/assistant-scope", update, signal); },
     assistantScope(signal) { return call("GET", "/me/assistant-scope", undefined, signal, true); },
     async recordingCheck(hashes, signal) {
       const result = await call("POST", "/me/recording-check", { anchor_hashes: hashes }, signal);
@@ -194,15 +192,19 @@ export function createClient(config) {
 }
 
 // Metadata only. Never send the conversation, remote or local path to decide
-// if automatic processing is permitted. Older servers have no opt-in record.
+// if automatic processing is permitted.
+const SCOPE_MODES = new Set(["collab", "readonly", "off"]);
 export async function assistantScope(client, signal) {
   try {
     const value = await client.assistantScope(signal);
+    const modes = value?.project_modes;
     if (typeof value?.outside_projects === "boolean" &&
-        (value.project_ids === null || (Array.isArray(value.project_ids) &&
-         value.project_ids.every((id) => typeof id === "string" && id)))) return value;
+        modes && typeof modes === "object" && !Array.isArray(modes) &&
+        Object.entries(modes).every(([id, mode]) => typeof id === "string" && !!id.trim() && SCOPE_MODES.has(mode))) {
+      return value;
+    }
   } catch (error) {
-    if (error.status === 404) return { outside_projects: false, project_ids: null };
+    if (error.status === 404) return { outside_projects: false, project_modes: {} };
     throw error;
   }
   return null;

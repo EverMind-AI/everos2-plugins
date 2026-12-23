@@ -71,8 +71,6 @@ class Everos2Client:
         headers = self._headers(
             {"X-Source": "hook"} if path == "/memories/search" else None
         )
-        if method == "GET" and path == "/me/assistant-scope":
-            headers["X-EverOS-Recording-Check"] = "1"
         status, payload = _http_json(
             method,
             f"{self.url}/api/v3{path}",
@@ -179,7 +177,7 @@ class Everos2Client:
         except EverosError as error:
             if error.status != 404:
                 raise
-            return {"outside_projects": False, "project_ids": None}
+            return {"outside_projects": False, "project_modes": {}}
         if valid_scope(data):
             return data
         raise EverosError("Could not verify automatic memory settings")

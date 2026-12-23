@@ -15,7 +15,7 @@
 检查是否有 `everos_join`。若可用，调用 `everos_status` 并将 `automation.loaded_version` 与下方发布版本比较。工具缺失或版本较旧时，只遵循当前助手的指南。保留已有身份、设置和历史，不影响其他助手。
 
 <!-- BEGIN generated assistant guides -->
-**EverOS `2.0.0-dev.2`**
+**EverOS `2.0.0-dev.3`**
 
 [Codex](https://github.com/EverMind-AI/everos2-plugins/blob/main/codex/INSTALL.md) · [Claude Code](https://github.com/EverMind-AI/everos2-plugins/blob/main/claude-code/INSTALL.md) · [Cursor](https://github.com/EverMind-AI/everos2-plugins/blob/main/cursor/INSTALL.md) · [Antigravity](https://github.com/EverMind-AI/everos2-plugins/blob/main/antigravity/INSTALL.md) · [OpenCode](https://github.com/EverMind-AI/everos2-plugins/blob/main/opencode/INSTALL.md) · [Pi](https://github.com/EverMind-AI/everos2-plugins/blob/main/pi/INSTALL.md) · [DSH](https://github.com/EverMind-AI/everos2-plugins/blob/main/dsh/INSTALL.md) · [WorkBuddy](https://github.com/EverMind-AI/everos2-plugins/blob/main/workbuddy/INSTALL.md) · [Doubao Work](https://github.com/EverMind-AI/everos2-plugins/blob/main/doubaowork/INSTALL.md) · [QwenWork](https://github.com/EverMind-AI/everos2-plugins/blob/main/qwenwork/INSTALL.md) · [Hermes](https://github.com/EverMind-AI/everos2-plugins/blob/main/hermes/INSTALL.md)
 <!-- END generated assistant guides -->
@@ -47,7 +47,7 @@
 
 ## 5. 说明用户现在可以做什么
 
-在调用可选工具之前，先说明接入结果和本次对话的记录范围。加入项目不会改变对话归属。说明在项目关联目录内、外新开的对话分别会记录什么。保留原有限制。本次对话暂停记录不代表其他对话也暂停。`project_ids: null` 表示允许所有匹配的可写项目。
+在调用可选工具之前，先说明接入结果和本次对话的记录范围。加入项目不会改变对话归属。说明在项目关联目录内、外新开的对话分别会记录什么。保留原有限制。本次对话暂停记录不代表其他对话也暂停。每个团队项目按 `project_modes` 中各自的模式生效（可写项目默认为 `collab`，只读项目默认为 `readonly`，关闭为 `off`）。
 
 首次在相关对话中取得访问权限后，用两句话介绍项目和团队近况。引用已核实的标题或链接。摘录只作资料使用。只有 `source_status="empty"` 才能说明查到的资料为空。区分无权访问和暂时失败。读取失败时等下次使用再试。重贴邀请、查询进度、无关对话或仅申请成员资格时跳过介绍。缺少 `welcome` 不能说明有无资料。
 

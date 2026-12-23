@@ -264,8 +264,6 @@ def run_preview_application(
             "display_name": name.strip()
             if name and data.get("needs_name") and not key
             else None,
-            "use_all_writable_projects": not key
-            and data.get("supports_all_writable_projects") is True,
         },
         "supports_status": data.get("supports_application_status") is True,
         "introduce": action == "join",

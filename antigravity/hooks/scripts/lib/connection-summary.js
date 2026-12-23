@@ -2,10 +2,22 @@
 // something are separate from the host actually capturing a conversation.
 import { includesCredential } from "./credentials.js";
 import { assistantScope, createClient } from "./memory-api.js";
-import { sameIdentity, verifiedProjects, writable, validScope } from "./connection-policy.js";
+import { effectiveProjectMode, memoryPolicy, sameIdentity, verifiedProjects, validScope } from "./connection-policy.js";
+
+function systemLocale() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().locale || "";
+  } catch {
+    return "";
+  }
+}
 
 export function useChinese(config, env = process.env) {
-  return config.lang === "zh" || (config.lang !== "en" && /^zh(?:[-_.]|$)/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || ""));
+  if (config?.lang === "zh") return true;
+  if (config?.lang === "en") return false;
+  const explicit = env?.LC_ALL || env?.LC_MESSAGES || env?.LANG || "";
+  const candidate = explicit || (env === process.env ? systemLocale() : "");
+  return /^zh(?:[-_.]|$)/i.test(candidate);
 }
 
 // Only the host can report an explicit refusal. A timeout or an interrupted
@@ -53,36 +65,37 @@ export function connectionSummary(me, scope, {
       : say("Project access has not been verified yet.", "尚未核实受邀项目的访问权限。"));
   }
   if (!validScope(scope) || !membership) {
-    parts.push(say("Automatic memory is paused until the settings can be checked.", "暂时无法核实设置，自动记忆已暂停。"));
+    parts.push(say("Automatic memory is paused until settings can be checked.", "暂时无法核实设置，自动记忆已暂停。"));
   } else {
-    const permitted = scope.project_ids === null ? null : new Set(scope.project_ids);
-    const allowed = projects.filter(p => writable(p) && (!permitted || permitted.has(p.id)));
+    const collab = projects.filter(p => effectiveProjectMode(scope, p) === "collab");
     if (paused) {
-      parts.push(say("This conversation is not being recorded automatically.", "这段对话不会自动记录。"));
+      parts.push(say("This conversation is paused and won't be saved.", "本次对话已暂停，不会保存。"));
     } else if (sessionProject === null) {
-      parts.push(say("This conversation is outside projects.", "本次对话不属于任何项目。"));
+      parts.push(say("This folder is outside team projects.", "当前文件夹未关联团队项目。"));
     } else if (sessionProject !== undefined) {
-      const matching = allowed.find(p => p.id === sessionProject);
-      parts.push(matching
-        ? say(`This conversation can use memory in ${projectName(matching) || "its project"}.`, `本次对话允许使用${projectName(matching) || "当前项目"}的记忆。`)
-        : say("Automatic memory is paused for this project.", "当前项目未获自动记忆权限，已暂停记录。"));
-    }
-    if (scope.project_ids === null) {
-      parts.push(say("New chats in a linked repository or folder can be recorded in the matching project when you can edit it, including projects you join later.", "在项目关联的仓库或目录里新开的对话，可自动记录到你能编辑的对应项目，包括以后加入的项目。"));
-    } else if (!allowed.length) {
-      parts.push(say("No project is currently eligible for automatic memory.", "当前没有已获自动记忆权限的项目。"));
-    } else if (sessionProject === undefined || paused) {
-      const labels = allowed.map(projectName);
-      const names = labels.length <= 3 && labels.every(Boolean) && new Set(labels).size === labels.length
-        ? labels.join(say(", ", "、")) : say(`${allowed.length} approved projects`, `${allowed.length} 个已授权项目`);
-      parts.push(say(`Project memory is limited to conversations matching ${names}.`, `项目记忆仅适用于匹配${names}的对话。`));
-    }
-    if (scope.project_ids !== null) {
-      parts.push(say("This connection retains its previous project limits. Changing them affects all assistants using this credential.", "这条连接仍沿用原有项目范围。变更会影响共用这份凭据的所有助手。"));
+      const policy = memoryPolicy(scope, membership, sessionProject);
+      const proj = projects.find(p => p.id === sessionProject);
+      const label = proj ? projectName(proj) : "";
+      if (policy.mode === "collab") {
+        parts.push(say(`This conversation uses collaborative memory in ${label || "its project"}.`, `当前在${label || "本项目"}开启了协作读写（参考历史并共享经验摘要）。`));
+      } else if (policy.mode === "readonly") {
+        parts.push(say(`${label || "This project"} is in read-only mode (references history, does not save).`, `${label || "本项目"}当前为只读（参考历史，不保存对话）。`));
+      } else {
+        parts.push(say(`Automatic memory is off for ${label || "this project"}.`, `${label || "本项目"}的自动记忆已关闭。`));
+      }
+    } else if (collab.length) {
+      parts.push(say(
+        `Collaborative memory is on for ${collab.length} project${collab.length === 1 ? "" : "s"} (adjust in Settings → Automatic memory).`,
+        `已开启协作读写的项目共 ${collab.length} 个（可在「设置 → 自动记忆」按项目调整）。`,
+      ));
+    } else if (!projects.length) {
+      parts.push(say("No team projects joined yet.", "暂未加入团队项目。"));
+    } else {
+      parts.push(say("No team project currently has collaborative writing enabled.", "当前没有开启协作读写的团队项目。"));
     }
     parts.push(scope.outside_projects
-      ? say("Personal memory outside projects is allowed.", "已允许项目外个人记忆。")
-      : say("Personal memory outside projects is off.", "项目外的对话不会自动记录。"));
+      ? say("Personal memory outside projects is on.", "非项目文件夹（个人记忆）已开启。")
+      : say("Personal memory outside projects is off.", "非项目文件夹（个人记忆）已关闭。"));
   }
   if (hookGuide) parts.push(hookGuide);
   return parts.join(zh ? "" : " ");
@@ -110,36 +123,37 @@ export async function afterJoin(config, signal, verified, options) {
 }
 
 export function pauseMessage(reason, zh) {
+  if (reason === "read_only") {
+    return zh
+      ? "EverOS 提示：当前项目为只读模式——助手会自动参考本项目历史与你的个人习惯，但本次对话仅留本机、不保存。如需调整，请发送「打开 EverOS 网页版」前往「设置 → 自动记忆」。"
+      : "EverOS: this project is in read-only mode — your assistant references project history and personal habits, while this chat stays local and is not saved. Send \"open EverOS web\" to adjust Settings → Automatic memory.";
+  }
   const message = {
     pending_approval: [
-      "Your project request is awaiting approval. Continue here after approval. Only new messages can be recorded once write access is verified.",
-      "\u9879\u76ee\u7533\u8bf7\u6b63\u5728\u7b49\u5f85\u5ba1\u6279\u3002\u901a\u8fc7\u540e\u53ef\u4ee5\u5728\u672c\u6b21\u5bf9\u8bdd\u7ee7\u7eed\uff0c\u6838\u5b9e\u5199\u6743\u9650\u540e\u53ea\u8bb0\u5f55\u65b0\u6d88\u606f\u3002",
+      "Your request to join this project is waiting for admin approval. New messages will sync once approved.",
+      "你的加入项目申请正在等待管理员审批，审批通过后将自动开始同步新对话。",
     ],
     outside: [
-      "This conversation is outside projects. Personal memory is off. To work in a project, start a new conversation in its linked folder.",
-      "本次对话没有关联项目，项目外个人记忆未开启。要记录项目工作，请在该项目绑定的目录里开始新对话。",
+      "This folder is not linked to a team project and personal memory outside projects is off, so this chat stays local and is not saved. Send \"open EverOS web\" to turn it on in Settings → Automatic memory.",
+      "当前文件夹未关联团队项目，你的「非项目文件夹（个人记忆）」开关已关闭，本次对话仅留本机、不保存。如需开启，请发送「打开 EverOS 网页版」前往「设置 → 自动记忆」。",
     ],
-    excluded: [
-      "This project is outside your previous recording settings. Review this connection to include current and future projects you can edit. Other assistants using the same credential are affected too.",
-      "此项目超出了这条连接原有的记录范围。你可以在连接设置中确认改用新规则，覆盖现在及以后能编辑的项目。共用同一凭据的助手也会受影响。",
+    project_off: [
+      "Automatic memory is turned off for this project, so this chat stays local with no recall or saving. Send \"open EverOS web\" to change it in Settings → Automatic memory.",
+      "当前项目的自动记忆已关闭，本次对话仅留本机，不参考历史也不保存。如需开启，请发送「打开 EverOS 网页版」前往「设置 → 自动记忆」。",
     ],
     former_project: [
-      "This conversation started without project write access. It will not be saved as personal memory. Once you have write access, start a new conversation in the project folder.",
-      "这段对话开始时你没有项目写权限，内容不会存入个人记忆。取得写权限后，请在项目目录里新开对话。",
+      "This conversation started without project write access, so it stays local and will not be saved as personal memory. If you now have access, start a new conversation.",
+      "本次对话开始时没有该项目的写入权限，因此保持本地，不会存入个人记忆。如已开通权限，请新开对话。",
     ],
     check_unavailable: [
-      "This service cannot check previous project access. Update the EverOS service before recording here.",
-      "当前服务无法核实原项目权限，请先升级 EverOS 服务。",
-    ],
-    read_only: [
-      "Write access to this project could not be verified. Check your project role.",
-      "未能核实你在本项目有写权限，请检查项目角色。",
+      "This EverOS service cannot verify project access. Please update the service first.",
+      "当前 EverOS 服务无法核实项目权限，请先升级服务。",
     ],
     unresolved: [
-      "The project could not be determined. Check the linked repository or folder. If you just upgraded, start a new conversation there.",
-      "无法确定本次对话属于哪个项目，请核对绑定的仓库或目录。如果刚升级插件，请在那里新开对话。",
+      "Could not match this folder to a project. Check the linked repository or start a new conversation inside the project folder.",
+      "暂时无法确认当前目录对应的项目，请核对绑定的代码仓库或在该项目目录里新开对话。",
     ],
-  }[reason] ?? ["Could not verify the current settings. Check the connection and try again.",
-    "暂时无法核实当前设置，请检查连接后重试。"];
-  return zh ? "EverOS 已暂停自动召回和记录。" + message[1] : "EverOS: automatic recall and capture are paused. " + message[0];
+  }[reason] ?? ["Could not verify your automatic memory settings. Check your connection and try again.",
+    "暂时无法核实你的自动记忆设置，请检查连接后重试。"];
+  return zh ? "EverOS 提示：" + message[1] : "EverOS: " + message[0];
 }

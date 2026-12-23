@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..connection.sessions import session_id_for
-from .scope import recording_block
+from .scope import memory_policy
 
 
 def _search_timed_out(found: dict[str, Any]) -> bool:
@@ -44,10 +44,20 @@ def _recording_evidence(
         or "initial_project" in state
         or state["destination"] == "personal"
     )
-    if state.get("recording_pause") or (
-        known and (scope is None or recording_block(scope, projects, project_id))
-    ):
+    if state.get("recording_pause"):
         return {"capture": "paused", "recall": "paused"}
+    if known:
+        if scope is None:
+            return {"capture": "paused", "recall": "paused"}
+        policy = memory_policy(scope, projects, project_id)
+        return {
+            "capture": "paused"
+            if not policy["can_capture"]
+            else ("observed_in_session" if capture else "not_verified"),
+            "recall": "paused"
+            if not policy["can_recall"]
+            else ("observed_in_session" if recall else "not_verified"),
+        }
     return {
         "capture": "observed_in_session" if capture else "not_verified",
         "recall": "observed_in_session" if recall else "not_verified",

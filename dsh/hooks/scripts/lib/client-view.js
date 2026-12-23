@@ -1,6 +1,6 @@
 // A client can be passed to another service adapter without exporting its
 // transport to the caller. Never mutate the original standalone client.
-import { identityResult, ownApplications, recordingDecision, recordingOffer, scopeResult } from "./results.js";
+import { identityResult, ownApplications, recordingDecision, scopeResult } from "./results.js";
 
 const requests = new WeakMap();
 const operations = [
@@ -16,7 +16,6 @@ export function memoryOperations(client) {
   view.listJoinRequests = async signal => ownApplications(await client.listJoinRequests(signal));
   view.assistantScope = async signal => scopeResult(await client.assistantScope(signal));
   view.changeRecording = async (update, signal) => scopeResult(await client.changeRecording(update, signal));
-  view.claimRecordingOffer = async signal => recordingOffer(await client.claimRecordingOffer(signal));
   view.recordingCheck = async (hashes, signal) => recordingDecision(await client.recordingCheck(hashes, signal));
   requests.set(view, client.workspace);
   return Object.freeze(view);

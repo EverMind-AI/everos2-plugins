@@ -9,6 +9,7 @@ from typing import Any
 from ..core.connection.sessions import next_engine_session_id, session_id_for
 from ..core.memory.rotation import next_attempt
 from ..core.memory.scope import (
+    memory_policy,
     recording_block,
     require_unbound_personal,
     verified_projects,
@@ -63,14 +64,14 @@ def resolve_destination(
     resumed: bool,
     offline_start: tuple[str, str | None] | None,
     timeout: float,
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, str | None, bool]:
     esid = state["engine_id"]
     if (
         state["destination"] == "auto"
         and "initial_project" not in state
         and state.get("recording_pause") == "unknown"
     ):
-        return None, "unknown"
+        return None, "unknown", False
     known, expected = initial_destination(state, known, expected)
     scope = client.assistant_scope(timeout=timeout)
     projects = verified_projects(client.me(timeout=timeout))
@@ -110,13 +111,21 @@ def resolve_destination(
             client.confirm_original_project(matched, hashes)
             expected = matched
             state = client.capture_state(host_session_id)
-    reason = recording_block(scope, projects, expected)
+    policy = memory_policy(scope, projects, expected)
+    reason = policy["reason"]
     if state["destination"] == "auto":
         if state.get("recording_pause") in ("paused", "unknown"):
             reason = state["recording_pause"]
         elif expected is None and "recording_hashes" in state:
             reason = client.recording_check(timeout=timeout) or reason
-    return expected, reason
+    allow_readonly_recall = bool(
+        expected is not None
+        and reason == "read_only"
+        and policy["can_recall"]
+        and not policy["can_capture"]
+        and not state.get("recording_pause")
+    )
+    return expected, reason, allow_readonly_recall
 
 
 def open_or_resume(

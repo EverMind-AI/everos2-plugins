@@ -133,6 +133,7 @@ def prefetch(provider: NativeProvider, query: str, *, session_id: str = "") -> s
             expected_gen=gen,
             deadline_monotonic=deadline,
             before_reply=True,
+            read_only_recall=True,
         )
         if time.monotonic() >= deadline:
             return ""
@@ -141,8 +142,10 @@ def prefetch(provider: NativeProvider, query: str, *, session_id: str = "") -> s
             if not agent_only
             else {"ok": True}
         )
-        use_envelope = cfg.track == "work" and (
-            agent_only or provider._work_recall_capable(status_snap, cfg.tier)
+        use_envelope = (
+            bool(esid)
+            and cfg.track == "work"
+            and (agent_only or provider._work_recall_capable(status_snap, cfg.tier))
         )
         with provider._lock:
             if provider._cfg_gen != gen:
@@ -228,7 +231,12 @@ def prefetch(provider: NativeProvider, query: str, *, session_id: str = "") -> s
                 provider._last_recall = RecallStatus(label, count)
             elif block:
                 provider._last_recall = RecallStatus("EverOS", count)
-        if project_id and not agent_only and control_state["destination"] != "personal":
+        if (
+            esid
+            and project_id
+            and not agent_only
+            and control_state["destination"] != "personal"
+        ):
             notices = provider._project_notices(
                 client, project_id, esid, gen, deadline - time.monotonic()
             )

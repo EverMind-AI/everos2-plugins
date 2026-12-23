@@ -10,7 +10,7 @@
       "name": "everos",
       "source": "./claude-code",
       "description": "Connect Claude Code to EverOS 2.0 or join a project by invitation. Review your memory settings before saving work.",
-      "version": "2.0.0-dev.2",
+      "version": "2.0.0-dev.3",
       "license": "Apache-2.0"
     }
   ]

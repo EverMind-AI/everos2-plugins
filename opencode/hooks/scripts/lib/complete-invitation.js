@@ -76,7 +76,6 @@ export async function redeemCode({ transaction, recovering = false, preview, sup
     // when the person already reviewed a form.
     if (decision.display_name) profile.display_name = decision.display_name;
     if (decision.outside_projects === true) profile.outside_projects = true;
-    if (decision.use_all_writable_projects === true) profile.use_all_writable_projects = true;
   } else if (service.collectProfile && !device && !config.key) {
     const displayName = (name && String(name).trim()) || gitUserName(cwd, env);
     const resolvedEmail = (email && String(email).trim()) || gitUserEmail(cwd, env);
@@ -179,7 +178,7 @@ export async function redeemCode({ transaction, recovering = false, preview, sup
       }
     }
     if (!sentAuth && problem === "unavailable") {
-      return { ok: false, message: "EverOS: invitation unavailable. Already joined in a browser? Open Agent tools there and request a personal connection code. Otherwise request a new invitation." };
+      return { ok: false, message: "EverOS: invitation unavailable. Already joined in a browser? Open Settings → Assistant connections there and request a personal connection code. Otherwise request a new invitation." };
     }
     return { ok: false, message: reply.reason };
   }

@@ -35,7 +35,7 @@ def run_choose_recording(
         or cfg.needs_approval
         or (active is not None and not active())
         or set(args) != {"setting"}
-        or args["setting"] not in ("outside_projects", "writable_projects")
+        or args["setting"] != "outside_projects"
     ):
         return unavailable
     client = ports.service.client(cfg.url, cfg.key)
@@ -47,15 +47,7 @@ def run_choose_recording(
         plan = recording_choice(args["setting"], scope)
         if plan.action == "BLOCK":
             return unavailable
-        outside = args["setting"] == "outside_projects"
-        if plan.action == "REUSE":
-            return {
-                "ok": True,
-                "message": "All matching writable projects are already eligible.",
-            }
-        details, action, update = ports.host.recording_prompt(
-            cfg, identity, scope, outside=outside
-        )
+        details, action, update = ports.host.recording_prompt(cfg, identity, scope)
         if (
             ports.service.includes_credential(details)
             or cfg.key in details
@@ -78,7 +70,7 @@ def run_choose_recording(
             return {
                 "ok": False,
                 "status": "unsupported",
-                "message": "This session cannot confirm a change. Use automatic memory settings in EverOS. Nothing changed.",
+                "message": "This session cannot confirm a change. Open EverOS → Settings → Automatic memory. Nothing changed.",
             }
         current = ports.local.profiles.inspect_client_config()
         if current != cfg or not current.connected:
@@ -102,12 +94,7 @@ def run_choose_recording(
         if (
             not _valid_scope(after)
             or ports.local.profiles.inspect_client_config() != current
-            or (outside and after["project_ids"] != scope["project_ids"])
-            or (not outside and after["outside_projects"] != scope["outside_projects"])
-            or outside
-            and after.get("outside_projects") != update["outside_projects"]
-            or not outside
-            and after.get("project_ids", []) is not None
+            or after.get("outside_projects") != update["outside_projects"]
             or ports.service.includes_credential(after)
         ):
             return unavailable

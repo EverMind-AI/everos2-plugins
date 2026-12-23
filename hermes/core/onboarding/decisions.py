@@ -29,19 +29,11 @@ def recording_choice(
     choice: Choice | bool | None = None,
     current: bool = False,
 ) -> RecordingDecision:
-    if not _valid_scope(scope) or setting not in (
-        "outside_projects",
-        "writable_projects",
-    ):
+    if not _valid_scope(scope) or setting != "outside_projects":
         return RecordingDecision("BLOCK", "unverified", "", False)
-    if setting == "writable_projects":
-        if scope["project_ids"] is None:
-            return RecordingDecision("REUSE", "already_enabled", "", False)
-        field, value = "use_all_writable_projects", True
-    else:
-        field, value = setting, not scope["outside_projects"]
+    field, value = "outside_projects", not scope["outside_projects"]
     if choice is None:
-        return RecordingDecision("ASK_USER", "shared_credential", field, value)
+        return RecordingDecision("ASK_USER", "account_setting", field, value)
     if choice is False or choice == "cancel":
         return RecordingDecision("BLOCK", "cancelled", field, value)
     if choice in ("changed", "timed_out", "busy", "unanswered"):

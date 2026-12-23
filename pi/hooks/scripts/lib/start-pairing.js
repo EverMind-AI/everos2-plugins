@@ -25,7 +25,7 @@ export async function startPairing(code, config, env, fetchImpl, signal, expecte
   const auth = await credentialStatus(config, server, fetchImpl, signal);
   if (auth === "unverified") return failure("Cannot verify this service. Check your network or VPN and try again.");
   if (auth === "pending_approval") return failure("Your request is still waiting for approval.");
-  if (auth === "management") return failure("Use a personal connection from Agent tools.");
+  if (auth === "management") return failure("Use a personal connection from Settings → Assistant connections.");
   // A team lookup can only confirm an existing membership. It cannot join or issue a key.
   if (auth === "verified" && request.membershipOnly) {
     try {

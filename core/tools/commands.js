@@ -4,6 +4,7 @@ import { localStatusReason, sessionBinding, switchHint } from "../memory/session
 import { webLogin } from "../onboarding/browser-login.js";
 import { isConnected, loadConfig } from "#everos/configuration";
 import { confirmShared, onboarding } from "../connection/connect.js";
+import { memoryPolicy, verifiedProjects } from "../connection/connection-policy.js";
 import { connectionDetails, connectionSummary, displayName, pauseMessage, useChinese } from "../connection/connection-summary.js";
 import { applicationNotice } from "../onboarding/pending-join.js";
 import { pairingStatus } from "#everos/authorization";
@@ -57,8 +58,8 @@ export function statusLine(state, config) {
 
 function pausedLine(config) {
   return useChinese(config)
-    ? "EverOS \u5df2\u6682\u505c\u672c\u6b21\u5bf9\u8bdd\u7684\u81ea\u52a8\u8bb0\u5f55\u548c\u53ec\u56de\u3002\u4f60\u4ecd\u53ef\u4e3b\u52a8\u67e5\u8be2\u6709\u6743\u9650\u7684\u5185\u5bb9\u3002\u8bf4\u300c\u6062\u590d\u8bb0\u5f55\u300d\u5373\u53ef\u4ece\u4e0b\u4e00\u6761\u6d88\u606f\u7ee7\u7eed\uff0c\u6682\u505c\u671f\u95f4\u7684\u5185\u5bb9\u4e0d\u4f1a\u8865\u4f20\u3002"
-    : "EverOS: automatic recording and recall are paused for this conversation. You can still ask to read authorized content. Say \u201cresume recording\u201d to continue from the next message. Paused messages stay private.";
+    ? "EverOS 已暂停本次对话的自动记忆。你仍可主动查询有权限的内容。说「恢复记录」即可从下一条消息继续，暂停期间的内容不会被保存。"
+    : "EverOS: automatic memory is paused for this conversation. You can still ask to read authorized content. Say \u201cresume recording\u201d to continue from the next message. Paused messages stay private.";
 }
 
 async function off(hostSessionId, { config, debug }, pauseOnly = false) {
@@ -174,7 +175,7 @@ async function on(hostSessionId, input, { config }, resumeOnly = false) {
   }
   if (!res.written) return "EverOS: upload is already on for this session.";
   if (resumeOnly) return useChinese(config)
-    ? "EverOS \u5df2\u89e3\u9664\u672c\u6b21\u5bf9\u8bdd\u7684\u6682\u505c\u3002\u4ece\u4e0b\u4e00\u6761\u6d88\u606f\u8d77\uff0c\u9a8c\u8bc1\u6743\u9650\u540e\u624d\u4f1a\u7ee7\u7eed\u8bb0\u5f55\u3002\u6682\u505c\u671f\u95f4\u7684\u5185\u5bb9\u4e0d\u4f1a\u8865\u4f20\u3002"
+    ? "EverOS 已解除本次对话的暂停。从下一条消息起，验证权限后才会继续记录。暂停期间的内容不会被保存。"
     : "EverOS: this conversation resumes from your next message, subject to permission checks. No paused messages will be sent.";
   return "EverOS: upload is on again for this session, from your next message, in the same session. What was said while it was off is not sent.";
 }
@@ -257,9 +258,15 @@ async function status(hostSessionId, { config, debug, env }, cwd) {
     const reason = pending === "blocked" ? "former_project" : result.scope?.outside_projects ? "scope" : "outside";
     return [summary, pair?.next, pauseMessage(reason, zh)].filter(Boolean).join("\n");
   }
-  // The local switch alone cannot tell whether this session is eligible.
+  // The local switch alone cannot tell whether this session is eligible;
+  // omit the active-saving hint when project or outside policy already disables saving.
+  const activePolicy = result.scope && sessionProject !== undefined
+    ? memoryPolicy(result.scope, verifiedProjects(result.me) ?? [], sessionProject)
+    : null;
   const mode = updated.destination === "auto" ? "" : zh ? "本次对话的记录位置由你指定。" : "You chose this conversation’s destination.";
-  const local = zh ? `本机会话的上传开关已开启，可用 ${typed("off")} 暂停。`
+  const local = activePolicy && !activePolicy.canCapture
+    ? ""
+    : zh ? `本窗口自动记忆正常运行中，可用 ${typed("off")} 暂停本次对话。`
     : `Local upload is on. ${typed("off")} stops uploading.`;
   return [summary, pair?.next, [mode, local].filter(Boolean).join(zh ? "" : " "),
     config.memory === "agent_memory" && capabilityLine(updated, config)].filter(Boolean).join("\n");

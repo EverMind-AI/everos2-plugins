@@ -184,7 +184,9 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
     engineStatus,
     debug,
   });
-  const lines = [statusLine(nextState, config)];
+  // Stay silent on normal active starts (no noisy status banner every chat);
+  // only show transport warnings or new handoff notices.
+  const lines = [];
   const warning = transportWarning(config);
   if (warning) lines.push(warning);
   const project = where.project === undefined ? nextState.project : where.project;
@@ -218,5 +220,5 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
     const historyHint = `When the user asks to import recent workspace history, check its progress, or resume an import, read the import-history skill at ${JSON.stringify(historySkill())} and use its bundled script. Importing is optional and requires a confirmed preview.`;
     context = [context, historyHint].filter(Boolean).join("\n\n");
   }
-  return { message: lines.join("\n"), on: true, context };
+  return { message: lines.length ? lines.join("\n") : null, on: true, context };
 }

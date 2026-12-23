@@ -40,7 +40,7 @@ export const SESSION_PROJECT_TOOL = {
 
 export const SCOPE_TOOL = {
   name: "everos_recording_settings",
-  description: "Only on an explicit request, let the person choose whether to record personal conversations outside projects or remove a legacy limit on writable projects. This never imports history. An assistant cannot answer the prompt for them.",
+  description: "Only on an explicit request, let the person choose whether to enable or disable personal memory outside team projects for their account. This never imports history. An assistant cannot answer the prompt for them.",
   inputSchema: { type: "object", additionalProperties: false,
-    properties: { setting: { type: "string", enum: ["outside_projects", "writable_projects"] } }, required: ["setting"] },
+    properties: { setting: { type: "string", enum: ["outside_projects"] } }, required: ["setting"] },
 };

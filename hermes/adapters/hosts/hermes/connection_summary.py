@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import locale as _locale
 import os
 import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from ....core.memory.scope import writable
+from ....core.memory.scope import effective_project_mode, memory_policy
 from ....core.project.access import valid_memberships
 
 _SWITCH_HINT = (
@@ -18,10 +19,14 @@ _SWITCH_HINT = (
 
 
 def use_chinese(lang: str, env: Mapping[str, str] = os.environ) -> bool:
-    locale = env.get("LC_ALL") or env.get("LC_MESSAGES") or env.get("LANG") or ""
-    return lang == "zh" or (
-        lang != "en" and bool(re.match(r"zh(?:[-_.]|$)", locale, re.I))
-    )
+    if lang == "zh":
+        return True
+    if lang == "en":
+        return False
+    explicit = env.get("LC_ALL") or env.get("LC_MESSAGES") or env.get("LANG") or ""
+    if not explicit and env is os.environ:
+        explicit = _locale.getlocale()[0] or ""
+    return bool(re.match(r"zh(?:[-_.]|$)", explicit, re.I))
 
 
 def display_name(row: dict[str, Any], sensitive: Callable[[str], bool]) -> str:
@@ -74,6 +79,28 @@ def recording_notice(reason: str, *, zh: bool) -> str:
     )
 
 
+def pause_message(reason: str, *, zh: bool = False) -> str:
+    if reason == "read_only":
+        return (
+            "EverOS 提示：当前项目为只读模式——助手会自动参考本项目历史与你的个人习惯，但本次对话仅留本机、不保存。如需调整，请前往 EverOS「设置 → 自动记忆」。"
+            if zh
+            else "EverOS: this project is in read-only mode — your assistant references project history and personal habits, while this chat stays local and is not saved. Adjust in EverOS Settings → Automatic memory."
+        )
+    if reason == "outside":
+        return (
+            "EverOS 提示：当前文件夹未关联团队项目，你的「非项目文件夹（个人记忆）」开关已关闭，本次对话仅留本机、不保存。如需开启，请前往 EverOS「设置 → 自动记忆」。"
+            if zh
+            else "EverOS: this folder is not linked to a team project and personal memory outside projects is off, so this chat stays local and is not saved. Enable it in EverOS Settings → Automatic memory."
+        )
+    if reason == "project_off":
+        return (
+            "EverOS 提示：当前项目的自动记忆已关闭，本次对话仅留本机，不参考历史也不保存。如需开启，请前往 EverOS「设置 → 自动记忆」。"
+            if zh
+            else "EverOS: automatic memory is turned off for this project, so this chat stays local with no recall or saving. Change it in EverOS Settings → Automatic memory."
+        )
+    return recording_notice(reason, zh=zh)
+
+
 def connection_summary(
     me: dict[str, Any],
     scope: dict[str, Any] | None,
@@ -97,7 +124,7 @@ def connection_summary(
         )
     ]
     if not valid_memberships(me):
-        return " ".join(
+        return ("" if zh else " ").join(
             [
                 *parts,
                 say(
@@ -146,21 +173,12 @@ def connection_summary(
             )
         )
     else:
-        ids = scope["project_ids"]
-        allowed = [
-            p for p in projects if writable(p) and (ids is None or p["id"] in ids)
-        ]
-        if ids is not None:
-            parts.append(
-                say(
-                    "Previous project limits still apply. Changing them affects all assistants using the same key.",
-                    "仍沿用原有项目范围。变更会影响共用这把密钥的所有助手。",
-                )
-            )
+        collab = [p for p in projects if effective_project_mode(scope, p) == "collab"]
         if personal:
             parts.append(
                 say(
-                    "This conversation is outside projects.", "本次对话不属于任何项目。"
+                    "This folder is outside team projects.",
+                    "当前文件夹未关联团队项目。",
                 )
             )
             if not scope["outside_projects"] and projects:
@@ -171,58 +189,55 @@ def connection_summary(
                     )
                 )
         elif session_project:
-            matching = next((p for p in allowed if p["id"] == session_project), None)
-            if matching:
-                label = project_name(matching)
+            policy = memory_policy(scope, projects, session_project)
+            matching = next((p for p in projects if p["id"] == session_project), None)
+            label = project_name(matching) if matching else ""
+            if policy["mode"] == "collab":
                 parts.append(
                     say(
-                        f"This conversation is eligible for automatic memory in {label or 'its project'}.",
-                        f"这段对话已关联{label or '当前项目'}，符合自动记录条件。",
+                        f"This conversation uses collaborative memory in {label or 'its project'}.",
+                        f"当前在{label or '本项目'}开启了协作读写（参考历史并共享经验摘要）。",
+                    )
+                )
+            elif policy["mode"] == "readonly":
+                parts.append(
+                    say(
+                        f"{label or 'This project'} is in read-only mode (references history, does not save).",
+                        f"{label or '本项目'}当前为只读（参考历史，不保存对话）。",
                     )
                 )
             else:
                 parts.append(
                     say(
-                        "Automatic memory is paused for this project.",
-                        "当前项目不可写或不在原范围内，记录已暂停。",
+                        f"Automatic memory is off for {label or 'this project'}.",
+                        f"{label or '本项目'}的自动记忆已关闭。",
                     )
                 )
-        elif ids is None:
+        elif collab:
             parts.append(
                 say(
-                    "New conversations in linked repositories or folders can be recorded in projects you can edit, including projects you join later.",
-                    "在项目关联的仓库或目录里新开的对话，可自动记录到你能编辑的对应项目，包括以后加入的项目。",
+                    f"Collaborative memory is on for {len(collab)} project{'' if len(collab) == 1 else 's'} (adjust in Settings → Automatic memory).",
+                    f"已开启协作读写的项目共 {len(collab)} 个（可在「设置 → 自动记忆」按项目调整）。",
                 )
             )
-        elif not allowed:
-            parts.append(
-                say(
-                    "No project is currently eligible for automatic memory.",
-                    "当前没有已获自动记忆权限的项目。",
-                )
-            )
+        elif not projects:
+            parts.append(say("No team projects joined yet.", "暂未加入团队项目。"))
         else:
-            labels = [project_name(p) for p in allowed]
-            names = (
-                say(", ", "、").join(labels)
-                if len(labels) <= 3 and all(labels) and len(set(labels)) == len(labels)
-                else say(
-                    f"{len(labels)} approved projects", f"{len(labels)} 个已授权项目"
-                )
-            )
             parts.append(
                 say(
-                    f"Project memory is limited to conversations matching {names}.",
-                    f"项目记忆仅适用于匹配{names}的对话。",
+                    "No team project currently has collaborative writing enabled.",
+                    "当前没有开启协作读写的团队项目。",
                 )
             )
         parts.append(
             say(
-                "Personal memory outside projects is allowed.", "已允许项目外个人记忆。"
+                "Personal memory outside projects is on.",
+                "非项目文件夹（个人记忆）已开启。",
             )
             if scope["outside_projects"]
             else say(
-                "Personal memory outside projects is off.", "项目外的对话不会自动记录。"
+                "Personal memory outside projects is off.",
+                "非项目文件夹（个人记忆）已关闭。",
             )
         )
     return ("" if zh else " ").join(parts)

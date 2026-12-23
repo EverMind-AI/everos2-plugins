@@ -11,7 +11,7 @@ from ....assembly import local
 from ....core.connection.sessions import session_id_for
 from ....ports.client import DEFAULT_TIMEOUT_S, EverosError
 from ....ports.memory import ControlBlockedError
-from .connection_summary import recording_notice
+from .connection_summary import pause_message, recording_notice, use_chinese
 from .origin import HostOrigin
 
 if TYPE_CHECKING:
@@ -29,7 +29,8 @@ def _ensure_session(
     deadline_monotonic: float | None = None,
     before_reply: bool = False,
     messages: list[dict[str, Any]] | None = None,
-) -> tuple[str, str | None]:
+    read_only_recall: bool = False,
+) -> tuple[str | None, str | None]:
     state = client.capture_state(host_session_id)
     with provider._lock:
         if expected_gen is not None and provider._cfg_gen != expected_gen:
@@ -39,7 +40,7 @@ def _ensure_session(
         resumed = host_session_id == provider._resumed_session
         offline_start = provider._offline_start
     try:
-        expected, reason = resolve_destination(
+        expected, reason, allow_readonly_recall = resolve_destination(
             client,
             host_session_id,
             state,
@@ -60,14 +61,18 @@ def _ensure_session(
         with provider._lock:
             if expected_gen is not None and provider._cfg_gen != expected_gen:
                 raise EverosError("Connection changed")
+            if allow_readonly_recall and read_only_recall and expected is not None:
+                # Read-only projects allow automatic recall without opening a session or capturing turns.
+                with contextlib.suppress(ControlBlockedError, OSError):
+                    client.mark_readonly_history(require_active=True)
+                provider._rebaseline_sessions.add(host_session_id)
+                provider._opened_sessions.discard(host_session_id)
+                return None, expected
             if reason:
-                raise ControlBlockedError(
-                    {
-                        "outside": "Personal memory outside projects is off",
-                        "read_only": "Automatic memory paused: no write access to this project",
-                        "excluded": "Your previous connection settings do not include this project",
-                    }.get(reason, recording_notice(reason, zh=False))
-                )
+                zh = use_chinese(provider._cfg.lang)
+                if reason in ("outside", "read_only", "project_off"):
+                    raise ControlBlockedError(pause_message(reason, zh=zh))
+                raise ControlBlockedError(recording_notice(reason, zh=zh))
             if host_session_id in provider._opened_sessions:
                 esid = provider._engine_session_ids.get(
                     host_session_id, session_id_for(host_session_id)

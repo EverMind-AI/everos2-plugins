@@ -17,7 +17,7 @@ import { readStateDetail, connectionKey } from "#everos/session-store";
 import { pairingStatus } from "#everos/authorization";
 import { resumeApplications } from "../onboarding/claim-credential.js";
 import { connectionSummary, displayName, incompleteChoice, useChinese } from "../connection/connection-summary.js";
-import { recordingBlock, sameIdentity, verifiedProjects } from "../connection/connection-policy.js";
+import { memoryPolicy, sameIdentity, verifiedProjects } from "../connection/connection-policy.js";
 import { initProject } from "../project/project-init.js";
 import { connector } from "../project/connectors.js";
 import { AGENT_NAME } from "../../ports/constants.js";
@@ -194,8 +194,12 @@ async function execute(name, args, options, approved) {
           sessionProject = state.destination === "personal" ? null :
             state.boundProject?.id ?? state.project?.id ?? state.initialProject;
           if (sessionProject !== undefined) runtime.session_project = sessionProject;
-          if (sessionProject !== undefined && recordingBlock(scope, me, sessionProject)) {
-            runtime.capture = runtime.recall = "paused";
+          if (sessionProject !== undefined) {
+            const policy = memoryPolicy(scope, me, sessionProject);
+            if (!policy.canCapture) runtime.capture = "paused";
+            if (!policy.canRecall) runtime.recall = "paused";
+            if (policy.canCapture && state.captured) runtime.capture = "observed_in_session";
+            if (policy.canRecall && state.recalled) runtime.recall = "observed_in_session";
           } else {
             if (state.captured) runtime.capture = "observed_in_session";
             if (state.recalled) runtime.recall = "observed_in_session";

@@ -128,7 +128,7 @@ def run_redeem_invite(
         return {
             "ok": False,
             "data": {"status": "identity_required"},
-            "message": "Use the selected service's Agent tools to generate a private one-time personal code.",
+            "message": "Use Settings → Assistant connections on the selected service to generate a private one-time personal code.",
         }
     try:
         request = ports.service.resolve_access(

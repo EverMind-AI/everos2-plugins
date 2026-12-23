@@ -6,23 +6,39 @@
 <meta name="referrer" content="no-referrer">
 <title>Connect your assistant · EverOS</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f5f6f4;color:#212925;font:15px/1.5 system-ui,sans-serif}
-main{width:min(480px,94%);margin:clamp(18px,6vh,64px) auto;background:#fff;border:1px solid #dae1de;border-radius:20px;padding:clamp(18px,5vw,32px);box-shadow:0 6px 20px #142f2207}
-header{display:flex;align-items:center;gap:10px;font:22px Georgia,serif}svg{color:#176056}h1{font-size:25px;line-height:1.2;letter-spacing:-.7px;margin:22px 0 6px;overflow-wrap:anywhere}
-p{margin:6px 0 16px;color:#54625f}#target{font-size:13px;overflow-wrap:anywhere}#details{padding:16px;background:#f1f6f4;border-radius:12px;margin:18px 0}
-#number{font:600 23px ui-monospace,monospace;letter-spacing:3px;display:block;margin-bottom:10px}
-label{display:flex;align-items:flex-start;gap:10px;cursor:pointer}input[type=checkbox]{width:17px;height:17px;margin:3px 0;flex:none;accent-color:#15594e}
-#name,select{display:block;width:100%;font:inherit;padding:9px 12px;border-radius:8px;border:1px solid #bdccc7;margin:6px 0 18px}
-small{display:block;color:#5e6e68;line-height:1.5;margin-top:3px;font-size:13px}button{padding:11px;text-align:center;cursor:pointer;font:600 15px system-ui;width:100%;border:0;border-radius:10px;background:#15594e;color:white}button:disabled{opacity:.45;cursor:default}
-#cancel{background:white;color:#46504d;margin-top:5px}#result{margin-top:16px}#result:empty{display:none}[hidden]{display:none!important}
-.targets{display:grid;gap:10px;margin:20px 0}.targets div{border:1px solid #dce6e2;padding:12px 15px;border-radius:12px;overflow-wrap:anywhere}
-.targets div:last-child{background:#eef7f4;border-color:#cce2da}
-.targets small{margin:0 0 3px}.targets b{font-weight:600}#continue{display:block;padding:12px 14px;border-radius:10px;color:white;background:#15594e;text-align:center;font-weight:600;text-decoration:none}
+*{box-sizing:border-box}body{margin:0;background:#f5f5f5;color:#17140c;font:14.5px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+main{width:min(504px,94%);margin:clamp(18px,5vh,56px) auto;background:#fffefc;border:1px solid #e6e5e0;border-radius:16px;padding:clamp(20px,5vw,30px);box-shadow:0 8px 24px rgba(23,20,12,.05)}
+header{display:flex;align-items:center;gap:9px;font:700 18px system-ui,sans-serif;color:#241c0e}svg{color:#241c0e}
+h1{font-size:22px;font-weight:600;line-height:1.25;letter-spacing:-.015em;margin:16px 0 6px;overflow-wrap:anywhere}
+p{margin:6px 0 14px;color:#575652}#target{font-size:13px;overflow-wrap:anywhere;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.repo-pill{display:inline-flex;align-items:center;padding:2px 8px;border-radius:6px;background:rgba(243,196,66,.22);color:#241c0e;font-size:12.5px;font-weight:500}
+#details{padding:14px 16px;background:#f5f4f0;border:1px solid #e6e5e0;border-radius:10px;margin:14px 0}
+#number{font:700 24px ui-monospace,"SF Mono",monospace;letter-spacing:4px;display:block;text-align:center;padding:2px 0 10px;margin-bottom:10px;border-bottom:1px solid #e6e5e0;color:#17140c}
+label{display:flex;align-items:flex-start;gap:9px;cursor:pointer;font-size:13.5px}
+input[type=checkbox],input[type=radio]{width:16px;height:16px;margin:3px 0 0;flex:none;accent-color:#241c0e}
+#name,select{display:block;width:100%;font:inherit;padding:9px 12px;border-radius:8px;border:1px solid #dcdbd6;background:#fffefc;color:#17140c;margin:6px 0 14px}
+small{display:block;color:#73726e;line-height:1.45;margin-top:2px;font-size:12px}
+.fact-box{padding:13px 15px;border-radius:10px;border:1px solid #e6e5e0;background:#fffefc;margin:14px 0}
+.fact-box h2{margin:0 0 6px;font-size:13.5px;font-weight:600;color:#17140c}
+.fact-list{margin:0;padding:0;list-style:none;display:grid;gap:6px;font-size:13px;color:#575652}
+.fact-list li{display:flex;gap:7px;align-items:baseline}.fact-ok{color:#3f7e22;font-weight:700;flex:none}
+.choice-title{font-size:13px;font-weight:500;color:#575652;margin:12px 0 8px}
+.radio-group{display:grid;gap:9px;margin:0 0 14px}
+.radio-card{padding:12px 14px;border-radius:10px;border:1.5px solid #e6e5e0;background:#fffefc;transition:border-color .14s,background .14s}
+.radio-card:hover{border-color:#c5c3bd}.radio-card.selected{border-color:#d9a520;background:rgba(243,196,66,.1)}
+.radio-card strong{display:block;font-size:14px;color:#17140c}
+button{padding:11px;text-align:center;cursor:pointer;font:600 15px system-ui;width:100%;border:0;border-radius:9px;background:#f3c442;color:#241c0e}
+button:hover:not(:disabled){filter:brightness(.96)}button:disabled{opacity:.45;cursor:default}
+#cancel{background:transparent;color:#575652;margin-top:5px;font-weight:500}#cancel:hover{background:#efefec}
+#result{margin-top:14px}#result:empty{display:none}[hidden]{display:none!important}
+.targets{display:grid;gap:10px;margin:16px 0}.targets div{border:1px solid #e6e5e0;padding:12px 15px;border-radius:10px;overflow-wrap:anywhere}
+.targets div:last-child{background:rgba(243,196,66,.14);border-color:#e5c35e}
+.targets small{margin:0 0 3px}.targets b{font-weight:600}#continue{display:block;padding:12px 14px;border-radius:9px;color:#241c0e;background:#f3c442;text-align:center;font-weight:600;text-decoration:none}
 </style>
 </head>
 <body>
 <main>
-<header><svg viewBox="0 0 50 24" width="46" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="25" cy="12" r="10"/><circle cx="38" cy="12" r="10"/></svg>EverOS</header>
+<header><svg viewBox="0 0 50 24" width="38" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><circle cx="25" cy="12" r="9.5"/><circle cx="38" cy="12" r="9.5"/></svg>EverOS</header>
 <h1 id="heading">Review invitation</h1>
 <p id="target"></p>
 <section id="switch" hidden>
@@ -45,11 +61,16 @@ small{display:block;color:#5e6e68;line-height:1.5;margin-top:3px;font-size:13px}
 <output id="number"></output>
 <label><input type="checkbox" id="match" required><span><strong id="allow"></strong><small id="checkNote">Check this code in your own assistant. Never use a code someone sent you.</small></span></label>
 </div>
-<p id="scope"></p>
-<section id="option">
-<strong id="memoryTitle">Personal memory</strong>
-<p id="privacy">Only you can view and use your personal memory. Joining a project won’t share it with other members.</p>
-<label><input type="checkbox" id="personal"><strong id="memoryChoice">Also upload conversations outside project folders</strong></label>
+<div id="facts" class="fact-box" hidden>
+<h2 id="factsTitle"></h2>
+<ul id="factsList" class="fact-list"></ul>
+</div>
+<section id="option" hidden>
+<div id="choicePrompt" class="choice-title"></div>
+<div class="radio-group">
+<label class="radio-card" id="cardProjectOnly"><input type="radio" name="personalChoice" id="choiceProjectOnly" value="project_only"><span><strong id="lblProjectOnly"></strong><small id="descProjectOnly"></small></span></label>
+<label class="radio-card" id="cardBoth"><input type="radio" name="personalChoice" id="choiceBoth" value="both"><span><strong id="lblBoth"></strong><small id="descBoth"></small></span></label>
+</div>
 </section>
 <p id="note"></p>
 <button id="submit" disabled>Submit request</button>
@@ -65,28 +86,62 @@ const byId = id => document.getElementById(id);
 const form = document.querySelector("form");
 const link = /^#pair=([a-z][a-z0-9-]{0,63})\.([a-f0-9]{64})$/.exec(location.hash);
 const names = {"codex":"Codex","claude-code":"Claude Code","cursor":"Cursor","antigravity":"Antigravity","opencode":"OpenCode","pi":"Pi","dsh":"DSH","workbuddy":"WorkBuddy","doubaowork":"Doubao Work","qwenwork":"QwenWork","hermes":"Hermes"};
-const result = byId("result"), match = byId("match"), personal = byId("personal"), nameField = byId("name");
+const result = byId("result"), match = byId("match"), nameField = byId("name");
+const choiceProjectOnly = byId("choiceProjectOnly"), choiceBoth = byId("choiceBoth");
 const error = "We couldn't verify this request. Check your connection in the assistant before trying again.";
 const checkConnection = "Ask your assistant to check your connection. If you aren't connected, ask the inviter to check for an existing request before sending another invitation.";
 const statusText = {
   confirmed:"Sending your choice to your assistant…", submitting:"Submitting your request…",
-  joined:"Ask your assistant “Which project is this folder linked to, and which conversations can you remember?”",
-  pending_approval:"This page confirms submission only. Memory starts only after approval. Ask your assistant to check the current result.",
+  joined:"You're all set. Return to your assistant to continue, or open Settings → Automatic memory in EverOS anytime.",
+  pending_approval:"This page confirms submission only. Ask your assistant to check the current result; automatic memory starts only after approval.",
   cancelled:"Cancelled. No application was submitted.",
   failed:"Your assistant couldn't finish connecting. " + checkConnection
+};
+const statusTextZh = {
+  confirmed:"正在把确认结果发回你的编程助手…", submitting:"正在提交…",
+  joined:"已生效。回到你的编程助手直接聊天即可，随时可在 EverOS「设置 → 自动记忆」里调整。",
+  pending_approval:"本页仅确认已提交，请回到助手查看当前状态；审批通过后才会开始同步。",
+  cancelled:"已取消，未改动任何设置。",
+  failed:"编程助手未能完成连接，请回到助手检查状态。"
 };
 const accepting = location.pathname === "/plugins/accept";
 const switching = location.pathname === "/plugins/switch";
 const choosing = location.pathname === "/plugins/connections";
-const zh = (switching || choosing) && /^zh/i.test(navigator.language || "");
+const zh = /^zh/i.test(navigator.language || "");
 const selection = byId("selection"), removeConfirmed = byId("removeConfirmed");
+let personalOnlyInvite = false;
+let requiresChoice = false;
+
+function setFacts(title, items) {
+  const box = byId("facts"), list = byId("factsList");
+  list.textContent = "";
+  if (!items || !items.length) { box.hidden = true; return; }
+  byId("factsTitle").textContent = title;
+  items.forEach(text => {
+    const li = document.createElement("li");
+    const ok = document.createElement("span");
+    ok.className = "fact-ok";
+    ok.textContent = "✓";
+    const span = document.createElement("span");
+    span.textContent = text;
+    li.append(ok, span);
+    list.append(li);
+  });
+  box.hidden = false;
+}
+
+function syncRadioCards() {
+  byId("cardProjectOnly").classList.toggle("selected", choiceProjectOnly.checked);
+  byId("cardBoth").classList.toggle("selected", choiceBoth.checked);
+}
+
 function choosePage(info, assistant) {
   if (!Array.isArray(info.choices) || !info.choices.length || info.choices.length!==info.remove?.length) throw Error();
   const chinese=info.zh || zh;
   if (chinese) document.documentElement.lang="zh-CN";
   document.title=byId("heading").textContent=assistant+" · "+info.label;
   byId("target").textContent=info.question;
-  byId("nameLabel").hidden=nameField.hidden=byId("option").hidden=true;
+  byId("nameLabel").hidden=nameField.hidden=byId("option").hidden=byId("facts").hidden=true;
   byId("chooser").hidden=false;
   byId("selectorLabel").textContent=chinese ? "选择目标和操作" : "Choose a destination and action";
   selection.add(new Option(chinese ? "请选择" : "Choose…", ""));
@@ -101,7 +156,7 @@ function choosePage(info, assistant) {
   };
   byId("warningText").textContent=chinese ? "确认从本机移除这条连接。使用它的其他助手可能断开。" :
     "Remove this connection from this computer. Other assistants using it may disconnect.";
-  byId("allow").textContent=chinese ? "字符与我的 "+assistant+" 中一致，确认以上操作" : "These characters match my request in "+assistant+". Confirm this choice.";
+  byId("allow").textContent=chinese ? "核对码与我的 "+assistant+" 中一致，确认以上操作" : "This code matches my request in "+assistant+". Confirm this choice.";
   if (chinese) byId("checkNote").textContent="只确认自己发起的请求。";
   byId("submit").textContent=chinese ? "保存选择" : "Save my choice";
   byId("cancel").textContent=chinese ? "取消，保留原设置" : "Cancel and keep current settings";
@@ -122,8 +177,8 @@ function switchingPage(info, assistant) {
   byId("from").textContent=info.current;
   byId("to").textContent=info.target;
   byId("switchNote").textContent=zh ? "只切换 "+assistant+"，保留原连接。其他助手不受影响。" : "Only "+assistant+" will switch. Your previous connection stays saved. Other assistants keep their current access.";
-  byId("nameLabel").hidden=nameField.hidden=byId("option").hidden=true;
-  byId("allow").textContent=zh ? "与我的 "+assistant+" 中显示的字符一致" : "These characters match my request in "+assistant;
+  byId("nameLabel").hidden=nameField.hidden=byId("option").hidden=byId("facts").hidden=true;
+  byId("allow").textContent=zh ? "核对码与我的 "+assistant+" 中一致" : "This code matches my request in "+assistant;
   if (zh) byId("checkNote").textContent="只确认自己发起的请求。";
   byId("submit").textContent=zh ? "仅当前助手继续" : "Continue for "+assistant+" only";
   byId("cancel").textContent=zh ? "取消，保留原连接" : "Cancel and keep current connection";
@@ -140,7 +195,7 @@ function switchOutcome(receipt) {
     if (!challenge || challenge[1]!==link[1] || url.username || url.password ||
         (url.protocol!=="https:" && url.protocol!=="http:")) throw Error();
     const code=challenge[2].slice(0,8).toUpperCase().match(/.{4}/g).join(" ");
-    byId("heading").textContent=zh ? "确认邀请和记忆范围" : "Review your invitation";
+    byId("heading").textContent=zh ? "确认邀请与自动记忆" : "Review your invitation";
     byId("switchNote").textContent=zh ? "下一页请核对 "+code+"，选择是否授权。完成前不会切换连接。" : "Check "+code+" on the next page and review access. Your connection has not switched yet.";
     const next=byId("continue");
     next.href=url.href;
@@ -151,7 +206,7 @@ function switchOutcome(receipt) {
   }
   byId("switch").hidden=true;
   const text={
-    joined:zh ? "已连接此助手，其他助手保持不变。回到助手查看记忆范围。" : "Connected for this assistant only. Return to your assistant to check memory.",
+    joined:zh ? "已连接此助手，其他助手保持不变。回到助手即可继续。" : "Connected for this assistant only. Return to your assistant to continue.",
     pending_approval:zh ? "已提交，等待管理员审批。获批前没有访问权限。" : "Submitted. You have no access until the administrator approves.",
     cancelled:zh ? "已取消，原连接不变。" : "Cancelled. Your connection is unchanged.",
     failed:zh ? "没能完成切换。请回到助手检查当前连接。" : "Could not finish switching. Check the current connection in your assistant."
@@ -211,56 +266,59 @@ function fail(reason) {
   if (!link || !Object.hasOwn(names,link[1]) || switching || choosing) {
     result.textContent=zh ? "无法核对这次请求。请回到助手查看当前连接。" : error;
   } else if (problem==="expired") {
-    result.textContent="This link is no longer active. " + checkConnection;
+    result.textContent=zh ? "这个确认页已失效。请回到助手查看连接状态。" : "This link is no longer active. " + checkConnection;
   } else if (problem==="unavailable") {
-    result.textContent="Review is unavailable here. Open the original link in your browser. If it still won't open, ask your administrator to check the service address and authentication.";
+    result.textContent=zh ? "当前无法打开核验页，请在浏览器直接打开原邀请链接。" : "Review is unavailable here. Open the original link in your browser. If it still won't open, ask your administrator to check the service address and authentication.";
   } else {
-    result.textContent="We couldn't check the result. Check the status before starting a new request. This won't resubmit your choice.";
+    result.textContent=zh ? "暂时无法确认结果，请点下方重试查看，不会重复提交。" : "We couldn't check the result. Check the status before starting a new request. This won't resubmit your choice.";
     retry.hidden=false;
   }
 }
 function outcome(state) {
   form.hidden=true;
   if (accepting) {
-    const cn=/^zh/i.test(navigator.language || "");
     const receipts={
-      joined:cn ? "已加入" : "Joined",
-      pending_approval:cn ? "申请已提交，等待管理员审批" : "Request submitted. Waiting for approval.",
-      cancelled:cn ? "已取消，未提交申请" : "Cancelled. No request submitted.",
-      failed:cn ? "未能确认结果，请在助手中检查状态" : "Check the result in your assistant.",
+      joined:zh ? "已加入" : "Joined",
+      pending_approval:zh ? "申请已提交，等待管理员审批" : "Request submitted. Waiting for approval.",
+      cancelled:zh ? "已取消，未提交申请" : "Cancelled. No request submitted.",
+      failed:zh ? "未能确认结果，请在助手中检查状态" : "Check the result in your assistant.",
+    };
+    const bodies={
+      joined:zh ? "已生效，回到你的编程助手继续即可。你已有的其他项目与个人记忆设置保持不变。" : "You're all set. Return to your assistant to continue. Your existing projects and personal memory settings are unchanged.",
+      pending_approval:zh ? "审批通过后自动生效。你已有的其他项目与个人记忆设置保持不变。" : "Access starts once approved. Your existing projects and personal memory settings are unchanged.",
+      cancelled:zh ? "未改动任何项目或个人记忆设置。" : "No project or personal memory settings were changed.",
+      failed:zh ? "请回到助手查看是否已加入；你已有的其他项目与个人记忆设置未受影响。" : "Check in your assistant whether you joined. Your existing projects and personal memory settings were not changed.",
     };
     byId("heading").textContent=receipts[state] || receipts.failed;
-    result.textContent=cn ? "原连接和记忆设置保持不变。" : "Your connection and memory settings are unchanged.";
+    result.textContent=bodies[state] || bodies.failed;
     return;
   }
-  if (state==="joined") byId("heading").textContent=names[link[1]]+" is connected";
-  if (state==="pending_approval") byId("heading").textContent="Request submitted";
-  if (state==="cancelled") byId("heading").textContent="Request cancelled";
-  if (state==="failed") byId("heading").textContent="Connection interrupted";
-  result.textContent=statusText[state] || error;
+  if (state==="joined") byId("heading").textContent=zh ? ("已连接 " + names[link[1]]) : (names[link[1]]+" is connected");
+  if (state==="pending_approval") byId("heading").textContent=zh ? "申请已提交" : "Request submitted";
+  if (state==="cancelled") byId("heading").textContent=zh ? "已取消" : "Request cancelled";
+  if (state==="failed") byId("heading").textContent=zh ? "连接中断" : "Connection interrupted";
+  result.textContent=(zh ? statusTextZh[state] : statusText[state]) || (zh ? "无法核对这次请求。" : error);
   if (state!=="confirmed" && state!=="submitting") return;
   checkingSince ??= Date.now();
   if (Date.now()-checkingSince<30000) setTimeout(() => review().catch(fail),900);
   else {
-    result.textContent="Still waiting for your assistant. Check its connection or check this request again. You don't need to apply twice.";
+    result.textContent=zh ? "仍在等待助手响应，请回到助手检查状态，无需重复提交。" : "Still waiting for your assistant. Check its connection or check this request again. You don't need to apply twice.";
     retry.hidden=false;
   }
 }
-// Reading the review cannot accept an invitation. Never replay a confirmation
-// after a lost response, even when the user clicks the retry button.
 retry.onclick=()=>{
   retry.hidden=true;
-  result.textContent="Checking this request…";
+  result.textContent=zh ? "正在查询状态…" : "Checking this request…";
   checkingSince=undefined;
   review().catch(fail);
 };
-let useWritableProjects = false;
 async function review() {
   if (!link || !Object.hasOwn(names,link[1])) throw Error();
   const info=await post("review");
   if (info.assistant!==link[1]) throw Error();
+  if (zh) document.documentElement.lang="zh-CN";
   if (info.status==="awaiting_access") {
-    result.textContent=/^zh/i.test(navigator.language) ?
+    result.textContent=zh ?
       "申请正在审批，批准后请在这里检查并授权助手。页面过期后可在助手中重新打开，不用再次申请。" :
       "Your request is pending. Check here after approval to authorize your assistant. If the page expires, reopen it from your assistant. No need to reapply.";
     retry.hidden=false;
@@ -271,7 +329,6 @@ async function review() {
   if (choosing) return choosePage(info,names[info.assistant]);
   if (info.status!=="waiting") return outcome(info.status);
   const assistant=names[info.assistant];
-  const cn=/^zh/i.test(navigator.language || "");
   const current=info.account;
   const application=info.application;
   const applied=application && application!=="available";
@@ -279,22 +336,43 @@ async function review() {
   const base = new URL(info.server || location.href);
   const path = info.server ? base.pathname : base.pathname.replace(/\/plugins\/join\/?$/, "");
   const workspace = base.host + path.replace(/\/+$/, "");
-  const target = [(cn ? "服务：" : "Service: ") + workspace];
-  if (info.project) target.push((cn ? "项目：" : "Project: ") + info.project);
-  else if (!info.legacy) target.push(cn ? "不含项目" : "No project");
-  if (current || info.display_name) target.push((cn ? "身份：" : "Account: ") + (current || info.display_name));
-  byId("target").textContent=target.join(" · ");
+
+  const targetEl = byId("target");
+  targetEl.textContent = "";
+  const metaParts = [(zh ? "服务：" : "Service: ") + workspace];
+  if (current) metaParts.push((zh ? "当前账号：" : "Account: ") + current);
+  else if (info.display_name) metaParts.push((zh ? "受邀名称：" : "Invited as: ") + info.display_name);
+  if (!info.project && !info.legacy) metaParts.push(zh ? "仅个人记忆" : "Personal memory only");
+  const metaSpan = document.createElement("span");
+  metaSpan.textContent = metaParts.join(" · ");
+  targetEl.append(metaSpan);
+  if (info.project_repo) {
+    const pill = document.createElement("span");
+    pill.className = "repo-pill";
+    pill.textContent = (zh ? "对应仓库：" : "Repository: ") + info.project_repo;
+    targetEl.append(pill);
+  }
+
   if (accepting) {
     if (!signed) throw Error();
-    document.title=byId("heading").textContent=cn ? "确认加入" : "Review invitation";
+    document.title=byId("heading").textContent=info.project ? (zh ? "加入项目「" + info.project + "」" : "Join " + info.project) : (zh ? "确认加入" : "Review invitation");
     byId("nameLabel").hidden=nameField.hidden=byId("option").hidden=true;
     byId("details").hidden=true;
     match.required=false;
-    if (info.legacy) byId("note").textContent=cn ? "此版本无法预览项目，请核对原邀请。" :
-      "This service cannot preview the project. Check the original invitation.";
-    byId("submit").textContent=info.approval ? (cn ? "提交申请" : "Request access") :
-      (cn ? "确认加入" : "Confirm and join");
-    byId("cancel").textContent=cn ? "取消" : "Cancel";
+    requiresChoice=false;
+    personalOnlyInvite=false;
+    const repoText = info.project_repo || info.project || (zh ? "对应仓库" : "this repository");
+    setFacts(zh ? "加入说明" : "What happens next", zh ? [
+      "打开 " + repoText + " 仓库时，按你的项目权限自动同步本项目经验摘要",
+      "你已有的其他项目与「非项目文件夹（个人记忆）」设置保持不变",
+      "不会翻看或补录以前的历史对话"
+    ] : [
+      "Conversations in " + repoText + " sync according to your project role",
+      "Your existing projects and personal memory settings stay unchanged",
+      "Past conversations are never imported automatically"
+    ]);
+    byId("submit").textContent=info.approval ? (zh ? "提交申请" : "Request access") : (zh ? "确认加入" : "Confirm and join");
+    byId("cancel").textContent=zh ? "暂不加入" : "Cancel";
     byId("submit").disabled=false;
     form.hidden=false;
     result.textContent="";
@@ -302,82 +380,124 @@ async function review() {
     return;
   }
   if (info.requires_sign_in) {
-    result.textContent=cn ? "请用原设备为这个助手授权。不会创建新账号。" :
+    result.textContent=zh ? "请用原设备为这个助手授权，不会创建新账号。" :
       "Use your original device to authorize this assistant. No new account was created.";
     return;
   }
-  byId("heading").textContent=applied ? (cn ? "在 "+assistant+" 中使用 EverOS" : "Use EverOS in "+assistant) :
-    info.project ? (cn ? "确认加入项目" : "Join project") : (cn ? "加入 EverOS" : "Join EverOS");
-  if (cn) {
-    byId("nameLabel").textContent="你的显示名";
-    byId("checkNote").textContent="请核对自己助手里的字符，别使用别人发来的验证码。";
-    byId("cancel").textContent="取消";
-    byId("memoryTitle").textContent="个人记忆";
-    byId("privacy").textContent="只有你能查看和使用自己的个人记忆。加入项目不会将你的个人记忆分享给其他成员。";
-    byId("memoryChoice").textContent="同时上传项目目录外的对话";
+
+  personalOnlyInvite = !info.project && !info.legacy && !signed && !applied;
+  requiresChoice = Boolean(info.project) && !info.legacy && !signed && !applied;
+
+  if (applied) {
+    byId("heading").textContent = zh ? ("在 " + assistant + " 中使用 EverOS") : ("Use EverOS in " + assistant);
+  } else if (info.project) {
+    byId("heading").textContent = zh ? ("加入项目「" + info.project + "」") : ("Join " + info.project);
+  } else {
+    byId("heading").textContent = zh ? "开启 EverOS 个人记忆" : "Enable EverOS personal memory";
   }
-  byId("allow").textContent=cn ? "字符与 "+assistant+" 一致，允许它以我的身份读写。" :
-    "The code matches "+assistant+". Allow it to read and write as me.";
+
+  if (zh) {
+    byId("nameLabel").textContent="你的显示名";
+    byId("checkNote").textContent="确认这 8 位核对码与你本机助手里显示的一致，防止他人冒充。";
+    byId("cancel").textContent="取消";
+  }
+  byId("allow").textContent=zh ? ("核对码与我本机 " + assistant + " 一致，确认授权") : ("This code matches my " + assistant + ". Authorize it as me.");
   byId("nameLabel").hidden=nameField.hidden=!info.needs_name;
   nameField.required=info.needs_name;
-  useWritableProjects=info.supports_all_writable_projects===true;
-  byId("scope").textContent=useWritableProjects ?
-    "By default, only conversations in project folders are uploaded to create memories. This requires write access to the matching project, including projects you join later." :
-    info.project ? "This connection uses memory only in this project, and only if you can write to it." :
-    "Your service determines which matching projects you can record. Check your connection after joining.";
-  if (useWritableProjects && info.project) {
-    const legacy=document.createElement("small");
-    legacy.textContent="Older plugins may limit this connection to the invited project. After joining, review or expand your scope in Agent tools → Automatic memory.";
-    byId("scope").append(legacy);
-  }
-  byId("option").hidden=!!info.legacy;
-  byId("note").textContent=info.legacy ? "This service does not support personal memory settings. Only matching projects will be used. You may need admin approval." : info.approval ? "An admin must approve your request before memory starts." : "";
-  byId("submit").textContent=info.approval ? "Request access and connect after approval" : info.legacy ? "Submit and connect" : "Join and connect "+assistant;
-  if (cn && !info.legacy) {
-    byId("scope").textContent=useWritableProjects ? "默认仅自动上传项目目录下的对话，用于生成记忆。仅限有写权限的项目，包括今后加入的项目。不会导入历史会话。" : "只会在有写权限的目标项目中记录。";
-    byId("note").textContent=info.approval ? "申请需要管理员批准。批准前不记录受邀项目的对话。" : "";
-    byId("submit").textContent=info.approval ? "提交申请" : "确认加入";
-  }
+
   if (signed) {
-    if (info.outside_projects===true) {
-      const existing=document.createElement("small");
-      existing.textContent=cn ? "浏览器当前使用的密钥已开启项目外记忆。新助手的独立密钥默认关闭。" :
-        "Personal memory outside projects is on for your browser key. It stays off by default for this assistant’s separate key.";
-      byId("scope").append(existing);
-    }
-    if (applied) {
-      byId("submit").textContent=cn ? "允许 "+assistant+" 使用此账号" : "Authorize "+assistant;
-      byId("note").textContent=application==="pending_approval" ?
-        (cn ? "已提交申请，无需重复提交。" : "Your request is pending. No need to reapply.") :
-        (cn ? "你已加入，无需再次接受邀请。" : "You have already joined. No need to accept again.");
-    }
+    setFacts(zh ? "账号设置保持不变" : "Existing settings preserved", zh ? [
+      "你的自动记忆设置按账号同步，本次连接不会改动你已有的「非项目文件夹（个人记忆）」和各项目的记忆设置",
+      "随时可在 EverOS「设置 → 自动记忆」里调整"
+    ] : [
+      "Your automatic memory preferences follow your account and stay unchanged",
+      "Adjust anytime in EverOS under Settings → Automatic memory"
+    ]);
+  } else if (personalOnlyInvite) {
+    setFacts(zh ? "开启后如何工作" : "How personal memory works", zh ? [
+      "在编程助手里自动记住你的偏好、习惯与常用思路，跨助手延续",
+      "存入当前服务器的个人空间，仅你自己可见，队友和管理员无法查看",
+      "不翻看以前的历史对话，随时可在「设置 → 自动记忆」里关闭"
+    ] : [
+      "Automatically remembers your preferences and habits across connected assistants",
+      "Stored privately in your personal space on this server — invisible to teammates",
+      "Past conversations are not imported; turn off anytime in Settings → Automatic memory"
+    ]);
+  } else if (info.project) {
+    const repoDesc = info.project_repo ? (zh ? ("在 " + info.project_repo + " 仓库聊天时") : ("In " + info.project_repo)) : (zh ? "在本项目绑定的代码仓库聊天时" : "In this project's linked repository");
+    setFacts(zh ? "本项目同步规则" : "Project sync rules", zh ? [
+      repoDesc + "，不公开原始提问，仅共享提炼的决定与经验摘要",
+      "不翻看以前的历史对话，随时可在「设置 → 自动记忆」设为只读或关闭"
+    ] : [
+      repoDesc + ", raw chats stay private; only distilled decisions and experience summaries are shared",
+      "Past conversations are not imported; switch to Read-only or Off anytime in Settings → Automatic memory"
+    ]);
+  } else {
+    setFacts("", []);
   }
+
+  byId("option").hidden = !requiresChoice;
+  if (requiresChoice) {
+    byId("choicePrompt").textContent = zh ? "在非项目文件夹聊天时，是否也开启个人记忆？" : "In folders outside team projects, also enable personal memory?";
+    byId("lblProjectOnly").textContent = zh ? "暂不开启，只记住这个项目" : "Not now — this project only";
+    byId("descProjectOnly").textContent = zh ? "非项目文件夹仅留本机、不保存；以后随时可在「设置 → 自动记忆」开启。" : "Folders outside team projects stay local and unsaved. Turn on anytime in Settings → Automatic memory.";
+    byId("lblBoth").textContent = zh ? "同时开启个人记忆" : "Also enable personal memory";
+    byId("descBoth").textContent = zh ? "非项目文件夹也跨助手记住你的习惯与思路，仅自己可见。" : "Also remember your personal habits and context across assistants in non-project folders (visible only to you).";
+  }
+
+  byId("note").textContent = info.approval
+    ? (zh ? "申请需要管理员批准，审批通过前不会同步项目对话。" : "An admin must approve your request before project sync starts.")
+    : (signed && applied ? (application === "pending_approval"
+      ? (zh ? "已提交申请，无需重复提交。" : "Your request is pending. No need to reapply.")
+      : (zh ? "你已加入，本次仅为 " + assistant + " 授权。" : "Already joined. This only authorizes " + assistant + ".")) : "");
+
+  if (signed && applied) {
+    byId("submit").textContent = zh ? ("允许 " + assistant + " 使用此账号") : ("Authorize " + assistant);
+  } else if (info.approval) {
+    byId("submit").textContent = zh ? "提交申请" : "Request access";
+  } else if (personalOnlyInvite) {
+    byId("submit").textContent = zh ? "确认并开启个人记忆" : "Confirm and enable personal memory";
+  } else if (info.project) {
+    byId("submit").textContent = zh ? ("确认加入「" + info.project + "」") : ("Join " + info.project);
+  } else {
+    byId("submit").textContent = zh ? "确认并连接" : ("Join and connect " + assistant);
+  }
+
   if (!signed && info.application) {
     const tip=document.createElement("small");
-    tip.textContent=cn ? "用过这个服务？请先在原设备确认身份，避免创建第二个账号。" :
+    tip.textContent=zh ? "用过这个服务？请先在原设备确认身份，避免创建第二个账号。" :
       "Used this EverOS service before? Authorize from your original device first to avoid creating another account.";
-    byId("target").append(tip);
+    targetEl.append(tip);
   }
   match.checked=false;
-  personal.checked=false;
-  byId("submit").disabled=true;
+  choiceProjectOnly.checked=false;
+  choiceBoth.checked=false;
+  syncRadioCards();
+  check();
   form.hidden=false;
   result.textContent="";
   waiting=true;
 }
-function check() {byId("submit").disabled=(match.required && !match.checked) || (nameField.required && !nameField.value.trim()) ||
-  (choosing && (selection.value==="" || (removeConfirmed.required && !removeConfirmed.checked)));}
+function check() {
+  syncRadioCards();
+  const choiceMissing = requiresChoice && !choiceProjectOnly.checked && !choiceBoth.checked;
+  byId("submit").disabled=(match.required && !match.checked) ||
+    (nameField.required && !nameField.value.trim()) ||
+    choiceMissing ||
+    (choosing && (selection.value==="" || (removeConfirmed.required && !removeConfirmed.checked)));
+}
 form.oninput=check;
+form.onchange=check;
 async function decide(accept) {
   if(!waiting || (accept && byId("submit").disabled)) return;
   waiting=false;
   form.hidden=true;
-  result.textContent="Sending…";
+  result.textContent=zh ? "正在发送…" : "Sending…";
   const choice={accept};
   if(accept && choosing) {choice.index=Number(selection.value);choice.remove=removeConfirmed.checked;}
-  if(accept && useWritableProjects) choice.use_all_writable_projects=true;
   if(accept && nameField.required) choice.display_name=nameField.value.trim();
-  if(accept && !byId("option").hidden) choice.outside_projects=personal.checked;
+  if(accept && requiresChoice) choice.outside_projects=choiceBoth.checked;
+  else if(accept && personalOnlyInvite) choice.outside_projects=true;
   let receipt;
   try {
     receipt=await post("confirm", choice);
@@ -387,7 +507,7 @@ async function decide(accept) {
       waiting=true;
       form.hidden=false;
       nameField.focus();
-      result.textContent="Check your display name and try again.";
+      result.textContent=zh ? "请检查显示名后重试。" : "Check your display name and try again.";
       return;
     }
     throw reason;

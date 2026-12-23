@@ -98,6 +98,22 @@ class GuardedClient:
             )
             self._controls.save(state)
 
+    def mark_readonly_history(self, *, require_active: bool = False) -> None:
+        """Protect a read-only turn from future capture without invalidating in-flight recall."""
+        if require_active and not self._current():
+            raise ControlBlockedError("Connection changed.")
+        with self._controls.locked() as state:
+            if not permits_request(state, self._generation):
+                raise ControlBlockedError("Session privacy settings changed.")
+            state.update(
+                connection_since=max(
+                    state.get("connection_since", 0), time.time() * 1000
+                ),
+                rebaseline=True,
+                pending={},
+            )
+            self._controls.save(state)
+
     def discard_pending(self, session_id: str, discarded: set[str]) -> None:
         """Remove receipts for messages the host no longer allows in this turn."""
         if not discarded:
@@ -206,7 +222,17 @@ class GuardedClient:
         if name == "search":
             if state["destination"] == "personal":
                 kwargs.pop("project_id", None)
-            if (
+            read_only_search = (
+                kwargs.get("caller_session_id") is None
+                and state["destination"] == "auto"
+                and state.get("initial_project") is not None
+                and kwargs.get("project_id") == state["initial_project"]
+                and (
+                    "project_id" not in state
+                    or state["project_id"] == state["initial_project"]
+                )
+            )
+            if not read_only_search and (
                 kwargs.get("caller_session_id") != state["engine_id"]
                 or "project_id" not in state
                 or kwargs.get("project_id") != state["project_id"]

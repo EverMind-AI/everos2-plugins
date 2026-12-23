@@ -101,8 +101,7 @@ export async function reviewInvitation({ config, access, expected, name, env, fe
       message: zh ? "你希望其他项目成员看到什么名字？" : "What display name should other project members see?" };
   }
   return { proceed: true, preview: row, identity: verified, supportsApplication: data.supports_application_status === true,
-    decision: { display_name: data.needs_name && !config.key ? label(name) : null,
-      use_all_writable_projects: !config.key && data.supports_all_writable_projects === true } };
+    decision: { display_name: data.needs_name && !config.key ? label(name) : null } };
 }
 
 // An older handler may have shown a named project before the plugin was

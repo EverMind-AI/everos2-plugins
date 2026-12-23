@@ -108,8 +108,6 @@ def run_redeem_code(
             body["display_name"] = decision["display_name"]
         if decision.get("outside_projects") is True:
             body["outside_projects"] = True
-        if decision.get("use_all_writable_projects") is True:
-            body["use_all_writable_projects"] = True
     elif access.accepts_form:
         display_name = (name or "").strip() or ports.host.user_name(cwd)
         resolved_email = (email or "").strip() or ports.host.user_email(cwd)

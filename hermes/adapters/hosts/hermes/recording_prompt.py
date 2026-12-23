@@ -11,7 +11,7 @@ from .connection_summary import display_name, use_chinese
 
 
 def recording_prompt(
-    cfg: ClientConfig, identity: dict[str, Any], scope: dict[str, Any], *, outside: bool
+    cfg: ClientConfig, identity: dict[str, Any], scope: dict[str, Any]
 ) -> tuple[str, str, dict[str, bool]]:
     zh = use_chinese(cfg.lang)
     name = (
@@ -19,34 +19,21 @@ def recording_prompt(
         or identity["subject"]["id"]
     )
     target = service.target_label(cfg.url, identity)
-    decision = recording_choice(
-        "outside_projects" if outside else "writable_projects", scope
-    )
+    decision = recording_choice("outside_projects", scope)
     details = f"{name} · {target}\n"
     details += (
-        "设置影响共用这把密钥的所有助手，不补传历史。"
+        "此设置按你的账号同步到所有编程助手，不会翻看以前的历史对话。开启后，在非项目文件夹聊天时自动保存仅自己可见的个人记忆；不影响已加入的团队项目。"
         if zh
-        else "All assistants sharing this key are affected. No history is imported. "
+        else "Applies to your account across all connected assistants. Past conversations are not imported. When on, chats outside team projects save to your private personal memory without affecting team projects."
     )
-    if outside:
-        enable = decision.value
-        action = (
-            ("开启项目外记忆" if enable else "关闭项目外记忆")
-            if zh
-            else ("Enable personal memory" if enable else "Disable personal memory")
+    enable = decision.value
+    action = (
+        ("开启非项目文件夹（个人记忆）" if enable else "关闭非项目文件夹（个人记忆）")
+        if zh
+        else (
+            "Enable personal memory outside projects"
+            if enable
+            else "Disable personal memory outside projects"
         )
-        details += (
-            "开启后，项目外的新对话将上传到这里，生成仅本人可见的记忆。"
-            if zh
-            else "When on, new conversations outside projects upload here as private memory."
-        )
-    else:
-        action = (
-            "允许所有匹配的可写项目" if zh else "Allow all matching writable projects"
-        )
-        details += (
-            "以后匹配可写项目的目录和仓库都可以记录新对话。"
-            if zh
-            else "Record new conversations in matching directories of all writable projects."
-        )
+    )
     return details, action, {decision.setting: decision.value}

@@ -474,8 +474,14 @@ function sameIdentity(expected, actual) {
   const id = actual?.subject?.id;
   return typeof id === "string" && !!id.trim() && !actual.management && (!expected.subject || expected.subject === id) && (!expected.spaceId || expected.spaceId === actual.space_id);
 }
+var PROJECT_MODES = /* @__PURE__ */ new Set(["collab", "readonly", "off"]);
 function validScope(scope) {
-  return typeof scope?.outside_projects === "boolean" && (scope.project_ids === null || Array.isArray(scope.project_ids) && scope.project_ids.every((id) => typeof id === "string" && !!id.trim()));
+  if (typeof scope?.outside_projects !== "boolean") return false;
+  const modes = scope.project_modes;
+  if (!modes || typeof modes !== "object" || Array.isArray(modes)) return false;
+  return Object.entries(modes).every(
+    ([id, mode]) => typeof id === "string" && !!id.trim() && PROJECT_MODES.has(mode)
+  );
 }
 function writable(project) {
   return Boolean(project?.id && !project.archived_at && (project.access === "admin" || project.access === "member"));
@@ -493,14 +499,26 @@ function verifiedProjects(me) {
   if (!sameIdentity({}, me) || me.management !== void 0 && me.management !== false || me.has_more || me.next_cursor || !validMembership(me.projects)) return null;
   return me.projects;
 }
-function recordingBlock(scope, membership, projectId) {
-  if (!validScope(scope)) return "scope";
+function effectiveProjectMode(scope, project) {
+  if (!project || project.archived_at) return "off";
+  const explicit = scope?.project_modes?.[project.id];
+  if (!writable(project)) return explicit === "off" ? "off" : "readonly";
+  return PROJECT_MODES.has(explicit) ? explicit : "collab";
+}
+function memoryPolicy(scope, membership, projectId) {
+  if (!validScope(scope)) return { canRecall: false, canCapture: false, mode: null, reason: "scope" };
   const projects = Array.isArray(membership) ? validMembership(membership) ? membership : null : verifiedProjects(membership);
-  if (!projects) return "identity";
-  if (projectId === void 0) return "unresolved";
-  if (projectId === null) return scope.outside_projects ? null : "outside";
-  if (!projects.some((p) => p?.id === projectId && writable(p))) return "read_only";
-  return scope.project_ids === null || scope.project_ids.includes(projectId) ? null : "excluded";
+  if (!projects) return { canRecall: false, canCapture: false, mode: null, reason: "identity" };
+  if (projectId === void 0) return { canRecall: false, canCapture: false, mode: null, reason: "unresolved" };
+  if (projectId === null) {
+    return scope.outside_projects ? { canRecall: true, canCapture: true, mode: "personal", reason: null } : { canRecall: false, canCapture: false, mode: "off", reason: "outside" };
+  }
+  const proj = projects.find((p) => p?.id === projectId && !p.archived_at);
+  if (!proj) return { canRecall: false, canCapture: false, mode: "off", reason: "read_only" };
+  const mode = effectiveProjectMode(scope, proj);
+  if (mode === "collab") return { canRecall: true, canCapture: true, mode, reason: null };
+  if (mode === "readonly") return { canRecall: true, canCapture: false, mode, reason: "read_only" };
+  return { canRecall: false, canCapture: false, mode: "off", reason: "project_off" };
 }
 
 // clients/plugins/compat/history-fields.mjs
@@ -515,15 +533,14 @@ function writeControl({ controlStamp, aliases }) {
 }
 
 // clients/plugins/adapters/services/results.js
-var receipt = ["status", "kind", "request_id", "project_id", "project_name", "subject_id", "space_id", "access"];
+var receipt = ["status", "kind", "request_id", "project_id", "project_name", "project_repo", "subject_id", "space_id", "access"];
 var details = [
   ...receipt,
   "legacy",
   "require_approval",
   "requires_sign_in",
   "needs_name",
-  "supports_application_status",
-  "supports_all_writable_projects"
+  "supports_application_status"
 ];
 var grant = [...receipt, "key", "key_reused", "switched"];
 function pick(record, fields) {
@@ -538,8 +555,7 @@ function identityResult(value) {
   }
   return result;
 }
-var scopeResult = (data) => pick(data, ["outside_projects", "project_ids", "space_id", "supports_all_writable_projects"]);
-var recordingOffer = (data) => pick(data, ["offer"]);
+var scopeResult = (data) => pick(data, ["outside_projects", "project_modes", "space_id"]);
 var recordingDecision = (data) => pick(data, ["pause", "pending_approval"]);
 function ownApplications(data) {
   if (!Array.isArray(data?.items)) return {};
@@ -575,7 +591,6 @@ function memoryOperations(client) {
   view.listJoinRequests = async (signal) => ownApplications(await client.listJoinRequests(signal));
   view.assistantScope = async (signal) => scopeResult(await client.assistantScope(signal));
   view.changeRecording = async (update2, signal) => scopeResult(await client.changeRecording(update2, signal));
-  view.claimRecordingOffer = async (signal) => recordingOffer(await client.claimRecordingOffer(signal));
   view.recordingCheck = async (hashes, signal) => recordingDecision(await client.recordingCheck(hashes, signal));
   requests.set(view, client.workspace);
   return Object.freeze(view);
@@ -1446,7 +1461,6 @@ function createClient(config) {
         headers: {
           authorization: `Bearer ${key}`,
           ...path14 === "/memories/search" ? { "x-source": "hook" } : {},
-          ...path14 === "/me/assistant-scope" && method === "GET" ? { "X-EverOS-Recording-Check": "1" } : {},
           // a form sets its own type, with the boundary
           ...body === void 0 || form ? {} : { "content-type": "application/json" }
         },
@@ -1490,10 +1504,7 @@ function createClient(config) {
       return call("GET", "/me/join-requests", void 0, signal);
     },
     changeRecording(update2, signal) {
-      return call("PATCH", "/me/assistant-scope", update2, signal);
-    },
-    claimRecordingOffer(signal) {
-      return call("POST", "/me/assistant-scope/prompt", {}, signal);
+      return call("POST", "/me/assistant-scope", update2, signal);
     },
     assistantScope(signal) {
       return call("GET", "/me/assistant-scope", void 0, signal, true);
@@ -1608,12 +1619,16 @@ function createClient(config) {
     }
   };
 }
+var SCOPE_MODES = /* @__PURE__ */ new Set(["collab", "readonly", "off"]);
 async function assistantScope(client, signal) {
   try {
     const value = await client.assistantScope(signal);
-    if (typeof value?.outside_projects === "boolean" && (value.project_ids === null || Array.isArray(value.project_ids) && value.project_ids.every((id) => typeof id === "string" && id))) return value;
+    const modes = value?.project_modes;
+    if (typeof value?.outside_projects === "boolean" && modes && typeof modes === "object" && !Array.isArray(modes) && Object.entries(modes).every(([id, mode]) => typeof id === "string" && !!id.trim() && SCOPE_MODES.has(mode))) {
+      return value;
+    }
   } catch (error) {
-    if (error.status === 404) return { outside_projects: false, project_ids: null };
+    if (error.status === 404) return { outside_projects: false, project_modes: {} };
     throw error;
   }
   return null;
@@ -7921,7 +7936,7 @@ async function automaticDestination(client, options) {
   return (await automaticDecision(client, options)).destination;
 }
 async function automaticDecision(client, options) {
-  const paused = (reason2) => ({ destination: null, reason: reason2 });
+  const paused = (reason2, extra = {}) => ({ destination: null, canRecall: false, canCapture: false, mode: null, reason: reason2, ...extra });
   const { hostSessionId, dataDir, signal } = options;
   const start2 = readStateDetail(dataDir, hostSessionId);
   if (!start2.ok || !start2.state.upload || start2.state.targetPaused) return paused("local");
@@ -7932,8 +7947,14 @@ async function automaticDecision(client, options) {
   const where = await sessionLocation(client, { ...options, me });
   if (where.project === void 0) return paused("unresolved");
   const id = where.project?.id ?? null;
-  const reason = recordingBlock(scope, me, id);
-  if (where.retryAnchors && reason) return paused(reason);
+  const policy = memoryPolicy(scope, me, id);
+  const reason = policy.reason;
+  if (where.retryAnchors && reason) {
+    if (policy.canRecall && !policy.canCapture) {
+      return paused(reason, { canRecall: true, canCapture: false, mode: policy.mode, recallProject: where.project });
+    }
+    return paused(reason);
+  }
   const saved = mutateState(dataDir, hostSessionId, (state) => {
     if (state.connKey !== start2.state.connKey || !state.upload || state.privacyGen !== start2.state.privacyGen) return null;
     if (where.retryAnchors && state.destination === "auto" && state.initialProject === null && state.recordingAnchors?.join() === where.retryAnchors.join() && state.personalCheck !== "blocked" && !state.autoConfirmed && !state.hasEngineTurns && !state.wrote) {
@@ -7954,6 +7975,9 @@ async function automaticDecision(client, options) {
   if (!saved.ok || saved.state.connKey !== start2.state.connKey || !saved.state.upload || saved.state.privacyGen !== start2.state.privacyGen || saved.state.destination !== start2.state.destination || saved.state.destination === "auto" && saved.state.initialProject !== id) return paused("changed");
   if (saved.state.personalCheck === "blocked") return paused("former_project");
   const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
+  if (policy.canRecall && !policy.canCapture) {
+    return paused(reason, { canRecall: true, canCapture: false, mode: policy.mode, recallProject: where.project });
+  }
   if (reason && reason !== "outside") return paused(reason);
   if (Array.isArray(check)) {
     let result;
@@ -7984,7 +8008,13 @@ async function automaticDecision(client, options) {
   if (reason) return paused(reason);
   if (saved.written && id && saved.state.protectHistory) requestToolRefresh(dataDir);
   const { personalCheck: _private, retryAnchors: _retry, ...destination2 } = where;
-  return { destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
+  return {
+    destination: { ...destination2, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen },
+    canRecall: true,
+    canCapture: true,
+    mode: policy.mode,
+    reason: null
+  };
 }
 function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {
   const detail = readStateDetail(dataDir, hostSessionId);
@@ -8974,8 +9004,19 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 // clients/plugins/core/connection/connection-summary.js
+function systemLocale() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().locale || "";
+  } catch {
+    return "";
+  }
+}
 function useChinese(config, env = process.env) {
-  return config.lang === "zh" || config.lang !== "en" && /^zh(?:[-_.]|$)/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || "");
+  if (config?.lang === "zh") return true;
+  if (config?.lang === "en") return false;
+  const explicit = env?.LC_ALL || env?.LC_MESSAGES || env?.LANG || "";
+  const candidate = explicit || (env === process.env ? systemLocale() : "");
+  return /^zh(?:[-_.]|$)/i.test(candidate);
 }
 
 // clients/plugins/adapters/hosts/interaction/choice.mjs

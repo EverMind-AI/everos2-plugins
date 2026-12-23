@@ -42,8 +42,7 @@ def scope(data: Record) -> Record:
         data,
         {
             "outside_projects",
-            "project_ids",
+            "project_modes",
             "space_id",
-            "supports_all_writable_projects",
         },
     )

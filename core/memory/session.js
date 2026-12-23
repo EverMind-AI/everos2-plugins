@@ -4,7 +4,7 @@ import { normalizeRemote, resolveAnchors } from "../project/anchors.js";
 import { maybeConsolidate, scheduleIdleConsolidation } from "./consolidate.js";
 import { ADD_MAX_MESSAGES, AGENT_NAME, COMMAND_PREFIX } from "../../ports/constants.js";
 import { assistantScope } from "#everos/memory-client";
-import { recordingBlock, verifiedProjects } from "../connection/connection-policy.js";
+import { memoryPolicy, verifiedProjects } from "../connection/connection-policy.js";
 import { applyConnectionScope, connectionKey, engineSessionIdFor, mutateState, nextEngineSessionId, readState, readStateDetail, recordTurnAuth, replaceEngineIdentity, requestToolRefresh, sessionIdFor } from "#everos/session-store";
 
 /** Desired engine session write mode for a plugin memory setting (`undefined` lets the engine default to `auto`). */
@@ -322,9 +322,10 @@ export async function automaticDestination(client, options) {
 }
 
 // Hooks and the session-start notice must use the same decision. A blocked
-// destination is always null, even when we know which project was refused.
+// capture destination is always null (including readonly projects, which set
+// canRecall=true, canCapture=false and recallProject without opening a session).
 export async function automaticDecision(client, options) {
-  const paused = (reason) => ({ destination: null, reason });
+  const paused = (reason, extra = {}) => ({ destination: null, canRecall: false, canCapture: false, mode: null, reason, ...extra });
   const { hostSessionId, dataDir, signal } = options;
   const start = readStateDetail(dataDir, hostSessionId);
   if (!start.ok || !start.state.upload || start.state.targetPaused) return paused("local");
@@ -335,8 +336,14 @@ export async function automaticDecision(client, options) {
   const where = await sessionLocation(client, { ...options, me });
   if (where.project === undefined) return paused("unresolved");
   const id = where.project?.id ?? null;
-  const reason = recordingBlock(scope, me, id);
-  if (where.retryAnchors && reason) return paused(reason);
+  const policy = memoryPolicy(scope, me, id);
+  const reason = policy.reason;
+  if (where.retryAnchors && reason) {
+    if (policy.canRecall && !policy.canCapture) {
+      return paused(reason, { canRecall: true, canCapture: false, mode: policy.mode, recallProject: where.project });
+    }
+    return paused(reason);
+  }
   // A blocked session has no server record. Pin it locally too so moving
   // to a different checkout cannot enable capture of its earlier turns.
   const saved = mutateState(dataDir, hostSessionId, (state) => {
@@ -356,6 +363,9 @@ export async function automaticDecision(client, options) {
       (saved.state.destination === "auto" && saved.state.initialProject !== id)) return paused("changed");
   if (saved.state.personalCheck === "blocked") return paused("former_project");
   const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
+  if (policy.canRecall && !policy.canCapture) {
+    return paused(reason, { canRecall: true, canCapture: false, mode: policy.mode, recallProject: where.project });
+  }
   if (reason && reason !== "outside") return paused(reason);
   if (Array.isArray(check)) {
     // The first location is pinned before I/O. Timeouts and process restarts
@@ -386,7 +396,13 @@ export async function automaticDecision(client, options) {
   if (reason) return paused(reason);
   if (saved.written && id && saved.state.protectHistory) requestToolRefresh(dataDir);
   const { personalCheck: _private, retryAnchors: _retry, ...destination } = where;
-  return { destination: { ...destination, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen } };
+  return {
+    destination: { ...destination, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen },
+    canRecall: true,
+    canCapture: true,
+    mode: policy.mode,
+    reason: null,
+  };
 }
 
 function authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey }) {

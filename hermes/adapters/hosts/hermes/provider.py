@@ -267,7 +267,8 @@ class NativeProvider(MemoryProvider):
         deadline_monotonic: float | None = None,
         before_reply: bool = False,
         messages: list[dict[str, Any]] | None = None,
-    ) -> tuple[str, str | None]:
+        read_only_recall: bool = False,
+    ) -> tuple[str | None, str | None]:
         return _ensure_session(
             self,
             client,
@@ -278,6 +279,7 @@ class NativeProvider(MemoryProvider):
             deadline_monotonic=deadline_monotonic,
             before_reply=before_reply,
             messages=messages,
+            read_only_recall=read_only_recall,
         )
 
     def system_prompt_block(self) -> str:

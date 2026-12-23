@@ -9,8 +9,8 @@ from .connection_summary import display_name, use_chinese
 SCOPE_TOOL = {
     "name": "everos_recording_settings",
     "description": (
-        "Only on explicit request, let the person change personal memory outside "
-        "projects or lift a saved project restriction. Never answer for them."
+        "Only on explicit request, let the person enable or disable personal memory "
+        "outside team projects for their account. Never answer for them."
     ),
     "parameters": {
         "type": "object",
@@ -18,7 +18,7 @@ SCOPE_TOOL = {
         "properties": {
             "setting": {
                 "type": "string",
-                "enum": ["outside_projects", "writable_projects"],
+                "enum": ["outside_projects"],
             },
         },
         "required": ["setting"],

@@ -81,7 +81,7 @@ def run_rejected_invitation(
     if reply.reason == "unavailable":
         return {
             "ok": False,
-            "message": "Invitation unavailable. Already joined in a browser? Open Agent tools there and request a personal connection code. Otherwise request a new invitation.",
+            "message": "Invitation unavailable. Already joined in a browser? Open Settings → Assistant connections there and request a personal connection code. Otherwise request a new invitation.",
         }
     return {
         "ok": False,

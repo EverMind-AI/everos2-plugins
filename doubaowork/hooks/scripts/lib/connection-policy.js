@@ -35,10 +35,15 @@ export function connectionDecision({ saved, target, hasKey, pending, canChoose, 
 // Preserve the action vocabulary consumed by older installed helpers.
 export const connectionAction = facts => connectionDecision(facts).next;
 
+const PROJECT_MODES = new Set(["collab", "readonly", "off"]);
+
 export function validScope(scope) {
-  return typeof scope?.outside_projects === "boolean" &&
-    (scope.project_ids === null || (Array.isArray(scope.project_ids) &&
-      scope.project_ids.every(id => typeof id === "string" && !!id.trim())));
+  if (typeof scope?.outside_projects !== "boolean") return false;
+  const modes = scope.project_modes;
+  if (!modes || typeof modes !== "object" || Array.isArray(modes)) return false;
+  return Object.entries(modes).every(
+    ([id, mode]) => typeof id === "string" && !!id.trim() && PROJECT_MODES.has(mode)
+  );
 }
 
 // Host choice, confirmation and re-check are independent facts. A tool
@@ -47,14 +52,12 @@ export function recordingChoice(setting, scope, choice, current = false) {
   const plan = (action, reason, field = "", value = false) => ({
     action, reason, setting: field, value, update: action === "COMMIT" ? { [field]: value } : {},
   });
-  if (!validScope(scope) || !["outside_projects", "writable_projects"].includes(setting)) {
+  if (!validScope(scope) || setting !== "outside_projects") {
     return plan("BLOCK", "unverified");
   }
-  const outside = setting === "outside_projects";
-  if (!outside && scope.project_ids === null) return plan("REUSE", "already_enabled");
-  const field = outside ? setting : "use_all_writable_projects";
-  const value = outside ? !scope.outside_projects : true;
-  if (choice == null) return plan("ASK_USER", "shared_credential", field, value);
+  const field = "outside_projects";
+  const value = !scope.outside_projects;
+  if (choice == null) return plan("ASK_USER", "account_setting", field, value);
   if (choice === "cancel") return plan("BLOCK", "cancelled", field, value);
   if (["changed", "unanswered", "busy", "timed_out"].includes(choice)) return plan("BLOCK", choice, field, value);
   if (choice !== "accept") return plan("BLOCK", "unsupported", field, value);
@@ -85,18 +88,38 @@ export function verifiedProjects(me) {
   return me.projects;
 }
 
-// A list (including []) is a prior promise. Only the service can lift it,
-// following the person's approval. A missing or malformed scope is unknown.
-export function recordingBlock(scope, membership, projectId) {
-  if (!validScope(scope)) return "scope";
-  // Older callers pass the list only. New calls retain the pagination flags.
+// Effective per-project mode capped by live membership access.
+export function effectiveProjectMode(scope, project) {
+  if (!project || project.archived_at) return "off";
+  const explicit = scope?.project_modes?.[project.id];
+  if (!writable(project)) return explicit === "off" ? "off" : "readonly";
+  return PROJECT_MODES.has(explicit) ? explicit : "collab";
+}
+
+// Pure recall vs capture decision. Non-project and per-project settings are
+// strictly independent: readonly and off projects never fall back to personal.
+export function memoryPolicy(scope, membership, projectId) {
+  if (!validScope(scope)) return { canRecall: false, canCapture: false, mode: null, reason: "scope" };
   const projects = Array.isArray(membership)
     ? (validMembership(membership) ? membership : null) : verifiedProjects(membership);
-  if (!projects) return "identity";
-  if (projectId === undefined) return "unresolved";
-  if (projectId === null) return scope.outside_projects ? null : "outside";
-  if (!projects.some(p => p?.id === projectId && writable(p))) return "read_only";
-  return scope.project_ids === null || scope.project_ids.includes(projectId) ? null : "excluded";
+  if (!projects) return { canRecall: false, canCapture: false, mode: null, reason: "identity" };
+  if (projectId === undefined) return { canRecall: false, canCapture: false, mode: null, reason: "unresolved" };
+  if (projectId === null) {
+    return scope.outside_projects
+      ? { canRecall: true, canCapture: true, mode: "personal", reason: null }
+      : { canRecall: false, canCapture: false, mode: "off", reason: "outside" };
+  }
+  const proj = projects.find(p => p?.id === projectId && !p.archived_at);
+  if (!proj) return { canRecall: false, canCapture: false, mode: "off", reason: "read_only" };
+  const mode = effectiveProjectMode(scope, proj);
+  if (mode === "collab") return { canRecall: true, canCapture: true, mode, reason: null };
+  if (mode === "readonly") return { canRecall: true, canCapture: false, mode, reason: "read_only" };
+  return { canRecall: false, canCapture: false, mode: "off", reason: "project_off" };
+}
+
+// Capture-side block reason: null when automatic capture is allowed.
+export function recordingBlock(scope, membership, projectId) {
+  return memoryPolicy(scope, membership, projectId).reason;
 }
 
 // A profile edit alone proves neither that the person switched nor that

@@ -169,7 +169,6 @@ class ServiceAdapter:
     client: Callable[[str, str], Any]
     read_scope: Callable[..., Record]
     change_scope: Callable[..., None]
-    request_offer: Callable[..., bool]
     bootstrap: Callable[..., bool]
     classify_failure: Callable[[Exception], str]
     workspace_failure: Callable[[Exception], Record]

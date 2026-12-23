@@ -95,7 +95,6 @@ service = ServiceAdapter(
     client=memory.MemoryOperations,
     read_scope=recording.read_scope,
     change_scope=recording.change_scope,
-    request_offer=recording.request_offer,
     bootstrap=bootstrap,
     classify_failure=identity.classify_failure,
     workspace_failure=identity.workspace_failure,

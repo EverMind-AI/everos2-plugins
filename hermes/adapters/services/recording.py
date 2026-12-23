@@ -15,12 +15,6 @@ def read_scope(client: Everos2Client | MemoryOperations) -> dict[str, Any]:
 
 
 def change_scope(
-    client: Everos2Client | MemoryOperations, update: dict[str, bool]
+    client: Everos2Client | MemoryOperations, update: dict[str, Any]
 ) -> None:
-    workspace_request(client, "PATCH", _SCOPE, update)
-
-
-def request_offer(client: Everos2Client | MemoryOperations) -> bool:
-    deadline = {"timeout": 1.5} if isinstance(client, MemoryOperations) else {}
-    reply = workspace_request(client, "POST", _SCOPE + "/prompt", {}, **deadline)
-    return isinstance(reply, dict) and reply.get("offer") is True
+    workspace_request(client, "POST", _SCOPE, update)

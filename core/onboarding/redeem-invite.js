@@ -124,8 +124,8 @@ export async function redeemInvite({
   if (step.next === "pair") {
     if (access.address && !access.canSignIn) {
       return { ok: false, data: { status: "identity_required", server: next },
-        message: useChinese(config, env) ? "请在目标 EverOS 的「Agent 工具」里生成一次性个人接入码，并通过私密入口交给当前助手。已有身份可直接沿用，无需重新加入。" :
-          "Use Agent tools on the selected EverOS service to issue a personal one-time code for private input. You do not need another invitation." };
+        message: useChinese(config, env) ? "请在目标 EverOS 的「设置 → 助手连接」里生成一次性个人接入码，并通过私密入口交给当前助手。已有身份可直接沿用，无需重新加入。" :
+          "Use Settings → Assistant connections on the selected EverOS service to issue a personal one-time code for private input. You do not need another invitation." };
     }
     if (!access.address && access.signIn && access.reuseSelected && !connectionEntry(config, env).canPair) {
       return { ok: false, message: connectionEntry(config, env).hint };

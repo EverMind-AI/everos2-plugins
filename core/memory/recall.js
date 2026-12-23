@@ -9,7 +9,7 @@ import { compactionCountForEngine, observeCompactionsInRecall } from "./compacti
 import { isConnected, resolveLang } from "#everos/configuration";
 import { supportsWorkQuery, validCachedStatus } from "#everos/capabilities";
 import { createClient, deadline, describeError } from "#everos/memory-client";
-import { automaticDestination, ensureSessionDetail } from "./session.js";
+import { automaticDecision, ensureSessionDetail } from "./session.js";
 import { buildQuery, shouldRecall } from "./query.js";
 import { render, renderLive, summaryLine } from "#everos/presentation";
 import {
@@ -98,7 +98,7 @@ export function computeSearchBudget(timeoutMs, startedAt, now = Date.now()) {
 export function searchBody(prompt, hostSessionId, dataDir, project, config = {}, extra = {}) {
   const engineSession = hostSessionId ? engineSessionIdFor(dataDir, hostSessionId) : null;
   const agentOnly = config.memory === "agent_memory";
-  const useEnvelope = config.track !== "chat" && (agentOnly || extra.useEnvelope === true);
+  const useEnvelope = config.track !== "chat" && (extra.useEnvelope !== undefined ? extra.useEnvelope === true : agentOnly);
 
   let query = null;
   if (useEnvelope) {
@@ -388,11 +388,11 @@ export async function recall(input, { config, debug, injectContext = true, prepa
 
   const client = createClient(config);
   let failureCheckingScope;
-  const permission = await automaticDestination(client, {
+  const decision = await automaticDecision(client, {
     hostSessionId: sessionId, dataDir: config.dataDir, cwd: event.cwd ?? process.cwd(),
     signal: deadline(config.recallTimeoutMs),
   }).catch((err) => { failureCheckingScope = err; return null; });
-  if (!permission) {
+  if (!decision || !decision.canRecall) {
     recordTurnAuth(config.dataDir, sessionId, turnId, { privacyGen: initialPrivacyGen, denied: true, protect: true });
     if (failureCheckingScope && claimWarning(config.dataDir, sessionId)) {
       return { systemMessage: `EverOS at ${config.url} ${describeError(failureCheckingScope)} — this prompt goes without memories.` };
@@ -400,39 +400,48 @@ export async function recall(input, { config, debug, injectContext = true, prepa
     debug("Automatic memory paused: no permitted destination");
     return undefined;
   }
+  const readOnlyRecall = !decision.canCapture;
+  const permission = decision.destination;
 
-  if (prepareContext) {
-    const current = readStateDetail(config.dataDir, sessionId);
-    if (!current.ok || !current.state.upload || current.state.targetPaused ||
-        current.state.connKey !== connKey || (current.state.privacyGen ?? 0) !== initialPrivacyGen ||
-        current.state.turnAuth?.[turnId]?.denied || config.isCurrent?.() === false) return undefined;
-    await prepareContext();
-  }
-
-  // Stamp turn authorization before short-prompt filtering so Stop
-  // knows which privacy generation and connection authorized this turn.
-  const transcriptPath = event.transcript ?? scopedState.transcriptPath;
-  if (turnId) {
-    const authRes = recordTurnAuth(config.dataDir, sessionId, turnId, { privacyGen: initialPrivacyGen, connKey });
-    if (!authRes.written) return undefined;
-  } else if (scopedState.protectHistory && !scopedState.privacyFloor && transcriptPath) {
-    // Some hosts give only Stop a turn id. On the first verified submit
-    // after a private interval trust only future entries in this exact log.
-    const floor = await transcriptFloor(transcriptPath);
-    if (floor) {
-      const recorded = mutateState(config.dataDir, sessionId, cur => {
-        if (!cur.upload || cur.connKey !== connKey || (cur.privacyGen ?? 0) !== initialPrivacyGen) return null;
-        return { ...cur, privacyFloor: { ...floor, privacyGen: initialPrivacyGen } };
-      });
-      if (!recorded.written) return undefined;
+  if (readOnlyRecall) {
+    // Read-only projects allow automatic recall without ever opening a server session or capturing turns.
+    recordTurnAuth(config.dataDir, sessionId, turnId, { privacyGen: initialPrivacyGen, denied: true, protect: true });
+    if (!injectContext) return undefined;
+  } else {
+    if (prepareContext) {
+      const current = readStateDetail(config.dataDir, sessionId);
+      if (!current.ok || !current.state.upload || current.state.targetPaused ||
+          current.state.connKey !== connKey || (current.state.privacyGen ?? 0) !== initialPrivacyGen ||
+          current.state.turnAuth?.[turnId]?.denied || config.isCurrent?.() === false) return undefined;
+      await prepareContext();
     }
-  }
 
-  // Capture-only adapters still need the same per-turn authorization.
-  if (!injectContext) return undefined;
+    // Stamp turn authorization before short-prompt filtering so Stop
+    // knows which privacy generation and connection authorized this turn.
+    const transcriptPathPre = event.transcript ?? scopedState.transcriptPath;
+    if (turnId) {
+      const authRes = recordTurnAuth(config.dataDir, sessionId, turnId, { privacyGen: initialPrivacyGen, connKey });
+      if (!authRes.written) return undefined;
+    } else if (scopedState.protectHistory && !scopedState.privacyFloor && transcriptPathPre) {
+      // Some hosts give only Stop a turn id. On the first verified submit
+      // after a private interval trust only future entries in this exact log.
+      const floor = await transcriptFloor(transcriptPathPre);
+      if (floor) {
+        const recorded = mutateState(config.dataDir, sessionId, cur => {
+          if (!cur.upload || cur.connKey !== connKey || (cur.privacyGen ?? 0) !== initialPrivacyGen) return null;
+          return { ...cur, privacyFloor: { ...floor, privacyGen: initialPrivacyGen } };
+        });
+        if (!recorded.written) return undefined;
+      }
+    }
+
+    // Capture-only adapters still need the same per-turn authorization.
+    if (!injectContext) return undefined;
+  }
+  const transcriptPath = event.transcript ?? scopedState.transcriptPath;
   const agentOnly = config.memory === "agent_memory";
   const cachedStatus = validCachedStatus(scopedState, config);
-  const useEnvelope = config.track !== "chat" && (agentOnly || supportsWorkQuery(cachedStatus, config.tier));
+  const useEnvelope = !readOnlyRecall && config.track !== "chat" && (agentOnly || supportsWorkQuery(cachedStatus, config.tier));
 
   const context = await readContext({ config, debug, sessionId, scopedState, connKey, useEnvelope, transcriptPath });
   if (!context) return undefined;
@@ -459,18 +468,20 @@ export async function recall(input, { config, debug, injectContext = true, prepa
   const wantProfile = !agentOnly && previousRecalls % PROFILE_EVERY_RECALLS === 0;
 
   const signal = deadline(timing.remainingMs);
-  let project = state.destination === "project" ? state.boundProject : undefined;
+  let project = readOnlyRecall ? decision.recallProject : (state.destination === "project" ? state.boundProject : undefined);
   let ownSession = null;
-  try {
-    const opened = await ensureSessionDetail(client, { permission, hostSessionId: sessionId, dataDir: config.dataDir, cwd: event.cwd ?? process.cwd(), memory: config.memory, signal, debug });
-    const verified = readStateDetail(config.dataDir, sessionId);
-    if (!verified.ok) return undefined;
-    project = verified.state.destination === "personal" ? null : verified.state.project;
-    if (opened.project !== undefined && event.id) ownSession = opened.id;
-  } catch (error) {
-    debug(`recall session identity failed: ${error.message}`);
-    if (state.destination === "auto") updateState(config.dataDir, sessionId, { project: undefined });
-    if (!permission.unrestricted) return undefined;
+  if (!readOnlyRecall) {
+    try {
+      const opened = await ensureSessionDetail(client, { permission, hostSessionId: sessionId, dataDir: config.dataDir, cwd: event.cwd ?? process.cwd(), memory: config.memory, signal, debug });
+      const verified = readStateDetail(config.dataDir, sessionId);
+      if (!verified.ok) return undefined;
+      project = verified.state.destination === "personal" ? null : verified.state.project;
+      if (opened.project !== undefined && event.id) ownSession = opened.id;
+    } catch (error) {
+      debug(`recall session identity failed: ${error.message}`);
+      if (state.destination === "auto") updateState(config.dataDir, sessionId, { project: undefined });
+      if (!permission.unrestricted) return undefined;
+    }
   }
   const current = readStateDetail(config.dataDir, sessionId);
   const replaced = ownSession && current.state.engineSessionId === ownSession

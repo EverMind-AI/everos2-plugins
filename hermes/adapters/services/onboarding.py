@@ -30,6 +30,7 @@ _RECEIPT = {
     "request_id",
     "project_id",
     "project_name",
+    "project_repo",
     "subject_id",
     "space_id",
     "access",
@@ -40,7 +41,6 @@ _DETAILS = _RECEIPT | {
     "requires_sign_in",
     "needs_name",
     "supports_application_status",
-    "supports_all_writable_projects",
 }
 _GRANT = _RECEIPT | {"key", "key_reused", "switched"}
 
@@ -53,7 +53,6 @@ def review_invitation(target: str, action: str, **values: str) -> Record:
             "status",
             "display_name",
             "outside_projects",
-            "use_all_writable_projects",
             "device_code",
             "apply_invitation",
         },

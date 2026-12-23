@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..core.memory.scope import writable
-from ..core.onboarding.followup import _valid_scope, _verified, relevant_invitation
+from ..core.onboarding.followup import _verified, relevant_invitation
 from ..core.project.access import project_access, valid_memberships
 from ..ports.client import ClientConfig, EverosError
 from ..ports.onboarding import Onboarding
@@ -97,11 +97,6 @@ def run_welcome(
             joined = {**joined, "project_id": project_id}
         if project_id and not project_access(identity, project_id):
             return {}
-        try:
-            scope = verified[1] if verified else client.assistant_scope(timeout=2.0)
-        except (EverosError, OSError, ValueError):
-            scope = None
-        personal = _valid_scope(scope) and scope.get("outside_projects") is False
         if project_id:
             if not current():
                 return {}
@@ -135,23 +130,16 @@ def run_welcome(
                     joined,
                     present=status in ("ready", "empty"),
                     history=writable(project),
-                    personal=personal,
+                    personal=False,
                 )
             if not claims or not current():
                 return {}
             result = prepared
-            personal = claims["personal"]
             if claims["history"]:
                 result["history"] = (
                     "Offer to review the last five days for this project only. "
                     "Use the import-history guide. Do not scan until consent or import until separate confirmation."
                 )
-        if personal and current() and ports.service.request_offer(client):
-            result["personal_memory"] = (
-                "Offer once to save new conversations outside projects as private memory, "
-                "for example to remember preferences in other assistants. Shared keys affect all their assistants. "
-                "Offer Keep current settings or Turn on. Use everos_recording_settings only on explicit request."
-            )
     except (EverosError, OSError, ValueError, AttributeError, TypeError):
         # Joining already succeeded. Optional features never require reapplying.
         pass

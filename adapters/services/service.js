@@ -55,7 +55,7 @@ export async function credentialStatus(config, target, fetchImpl, signal, onVeri
 export function inputProblem(raw) {
   const text = String(raw ?? "");
   if (/evk_[a-z0-9_-]{8,}|evr-key-[a-z0-9_-]{24,}/i.test(text)) {
-    return "EverOS: do not paste a permanent key. Open Agent tools in EverOS and create a one-time personal connection code. Revoke any exposed key.";
+    return "EverOS: do not paste a permanent key. Open Settings → Assistant connections in EverOS and create a one-time personal connection code. Revoke any exposed key.";
   }
   const tokens = [...(text.match(/evr-inv-[a-z2-7]+/gi) ?? []),
     ...(text.match(/(?<![A-Za-z0-9_-])(?:[A-Z2-7]{26}|(?=[a-z]{0,25}[2-7])[a-z2-7]{26})(?![A-Za-z0-9_-])/g) ?? [])];
@@ -65,7 +65,7 @@ export function inputProblem(raw) {
 }
 
 export const keyLimit = "Key limit reached. Ask to open saved connections, or remove an unused key in EverOS and try again.";
-export const ownerHint = "A management key cannot identify you. Sign in to EverOS and use Agent tools to create a personal connection code.";
+export const ownerHint = "A management key cannot identify you. Sign in to EverOS and use Settings → Assistant connections to create a personal connection code.";
 export const envHint = "EVEROS_KEY overrides saved connections. Unset it before joining or switching. No credentials were changed.";
 
 // The generic "connect" intent must stay on the selected service. Only a

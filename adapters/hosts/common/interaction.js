@@ -4,14 +4,14 @@ import { openReview } from "./web-login.js";
 
 // Format the scope that was read before the prompt. Only a trusted host
 // control supplies a decision. The core rechecks identity and scope on return.
-export async function askRecording(ask, { label, target, outside, enabled, zh }, key) {
+export async function askRecording(ask, { label, target, enabled, zh }, key) {
   const question = zh
-    ? `${label} · ${target}。更改对共用此密钥的所有助手生效，不补传历史。` +
-      (outside ? "开启后，项目外的新对话会上传到这里生成仅本人可见的个人记忆。" : "今后匹配所有可写项目时均可自动记录。")
-    : `${label} · ${target}. Affects all assistants sharing this key. No history is imported. ` +
-      (outside ? "When on, new conversations outside projects are uploaded here for private memory." : "Include all writable projects when their location matches.");
+    ? `${label} · ${target}。此设置按你的账号同步到所有编程助手，不会翻看以前的历史对话。开启后，在非项目文件夹聊天时自动保存仅自己可见的个人记忆；不影响已加入的团队项目。`
+    : `${label} · ${target}. Applies to your account across all connected assistants. Past conversations are not imported. When on, chats outside team projects save to your private personal memory without affecting team projects.`;
   if (includesCredential(question) || question.includes(key)) throw Error("Unsafe recording prompt.");
-  const change = outside ? enabled ? zh ? "关闭项目外记忆" : "Turn off personal memory" : zh ? "开启项目外记忆" : "Turn on personal memory" : zh ? "允许所有匹配的可写项目" : "Allow all matching writable projects";
+  const change = enabled
+    ? (zh ? "关闭非项目文件夹（个人记忆）" : "Turn off personal memory outside projects")
+    : (zh ? "开启非项目文件夹（个人记忆）" : "Turn on personal memory outside projects");
   const choice = await ask?.({ question, label: zh ? "自动记忆" : "Automatic memory", choices: [change, zh ? "保持当前设置" : "Keep current settings"] });
   if (!ask || choice === "browser") return "unsupported";
   if (choice === 0) return "accept";

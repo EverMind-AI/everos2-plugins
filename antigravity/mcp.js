@@ -262,7 +262,7 @@ function joinToolFor(reason = null) {
   const hint = cause === "pending"
     ? "Your request is waiting for administrator approval. Continue here after approval without resubmitting the invitation."
     : cause === "rejected"
-      ? "The saved key was rejected. Ask for a fresh personal connection code from Agent tools for the same identity, or sign in again. Keep invitations for after recovery."
+      ? "The saved key was rejected. Ask for a fresh personal connection code from Settings → Assistant connections for the same identity, or sign in again. Keep invitations for after recovery."
       : cause === "restricted"
         ? "Access is restricted. Check the current identity and permission. Keep the saved connection."
         : "Check the service address and network. Keep the saved connection. Retry after the service is available.";

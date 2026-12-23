@@ -2,11 +2,11 @@
 // assertion (e.g. an unexpected key on a preview) before the protocol checks it.
 import { storedReceipt } from "./approval-binding.js";
 
-const receipt = ["status", "kind", "request_id", "project_id", "project_name", "subject_id", "space_id", "access"];
+const receipt = ["status", "kind", "request_id", "project_id", "project_name", "project_repo", "subject_id", "space_id", "access"];
 const details = [...receipt, "legacy", "require_approval", "requires_sign_in", "needs_name",
-  "supports_application_status", "supports_all_writable_projects"];
+  "supports_application_status"];
 const grant = [...receipt, "key", "key_reused", "switched"];
-const decision = ["status", "display_name", "outside_projects", "device_code", "apply_invitation", "use_all_writable_projects"];
+const decision = ["status", "display_name", "outside_projects", "device_code", "apply_invitation"];
 
 function pick(record, fields) {
   if (!record || typeof record !== "object") return record;
@@ -25,9 +25,8 @@ export function identityResult(value) {
   return result;
 }
 
-export const scopeResult = data => pick(data, ["outside_projects", "project_ids", "space_id", "supports_all_writable_projects"]);
+export const scopeResult = data => pick(data, ["outside_projects", "project_modes", "space_id"]);
 
-export const recordingOffer = data => pick(data, ["offer"]);
 export const recordingDecision = data => pick(data, ["pause", "pending_approval"]);
 
 export function ownApplications(data) {
