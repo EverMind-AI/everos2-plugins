@@ -1,3 +1,9 @@
+/**
+ * INVARIANT: Recording switches (`/off`, pause, `outside_projects`, `project_ids`)
+ * govern automatic hook recall/capture ONLY — never block MCP tools here based on
+ * session recording flags (`upload` or `paused`). MCP tools are restricted solely
+ * by scope isolation (bound project / `/personal`) and real-time server ACL.
+ */
 import {
   authorizeTool,
   isPrimaryRequiredTool as corePrimaryRequiredTool,
@@ -32,7 +38,7 @@ export function isPrimaryRequiredTool(rawName) {
 
 /**
  * Check whether an EverOS tool invocation is permitted under this session's
- * upload and destination (auto/project/personal) settings.
+ * scope isolation (auto/project/personal, target binding, and subagent role).
  * Returns `null` when allowed, or a plain-English denial reason string.
  */
 export function checkToolAllowed(rawToolName, rawInput, hostSessionId, config, { primary = true, parentSession = null } = {}) {

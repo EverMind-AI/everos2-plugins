@@ -1,6 +1,6 @@
 {
   "name": "@everos/opencode-plugin",
-  "version": "2.0.0-dev.4",
+  "version": "2.0.0-dev.5",
   "description": "EverOS 2.0 team and personal memory plugin for OpenCode: automatic recall, turn capture, session seal, and EverOS memory tools.",
   "license": "Apache-2.0",
   "type": "module",

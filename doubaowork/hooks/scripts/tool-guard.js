@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+/**
+ * INVARIANT: Recording switches (`/off`, pause, `outside_projects`, `project_ids`)
+ * govern automatic hook recall/capture ONLY — never block MCP tools here based on
+ * session recording flags (`upload` or `paused`). MCP tools are restricted solely
+ * by scope isolation (bound project / `/personal`) and real-time server ACL.
+ */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sessionEvent } from "./lib/host-input.js";
@@ -77,10 +83,11 @@ function unwrapToolCall(rawName, rawInput) {
   };
 }
 
-// PreToolUse on the plugin's own MCP tools (hooks.json names them): with upload
-// off for this session, the agent's call is refused here, before the bridge
-// (mcp.js) sends its arguments to the engine. The bridge cannot tell sessions
-// apart; the host hands this hook the session id.
+// PreToolUse on the plugin's own MCP tools (hooks.json names them): enforce
+// session scope isolation (/personal, bound project, identity switch, subagent
+// whitelist, and unreadable state) before the bridge (mcp.js) sends arguments
+// to the engine. The bridge cannot always tell sessions apart; the host hands
+// this hook the session id. Recording switches never block MCP tools here.
 runHook("PreToolUse", async (input, { config }) => {
   const unwrapped = unwrapToolCall(input.tool_name, input.tool_input);
   if (unwrapped.skip) return undefined;
@@ -128,7 +135,9 @@ runHook("PreToolUse", async (input, { config }) => {
       requireExplicitWrite: !!mcpClient.requiresExplicitWrite, primary, parentSession,
     });
     if (scope.deny) return scope;
-    updatedInput = scope.updatedInput ?? joinUpdatedInput(tool, toolInput, input.cwd, PLUGIN_ROOT);
+    updatedInput = scope.updatedInput ?? null;
+  } else if (access.manage) {
+    updatedInput = joinUpdatedInput(tool, toolInput, input.cwd, PLUGIN_ROOT);
   }
   if (input.session_id && input.session_id !== "unknown") {
     recordSubagentBridgeCall(config.dataDir, {

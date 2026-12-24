@@ -18,9 +18,9 @@ export {
  *
  * Security & durability invariants:
  * - Only a missing file (`ENOENT`) defaults to `upload: true`. Any corrupt or
- *   unreadable state file fails CLOSED (`upload: false`) so hooks and MCP tools
- *   never leak a session that may have been switched off; explicit `/everos:off`
- *   or `/everos:on` can reset a damaged file.
+ *   unreadable state file fails CLOSED (`ok: false`, `upload: false`) so hooks
+ *   pause via `upload: false` and MCP tools fail closed via `readStateDetail().ok === false`;
+ *   explicit `/everos:off` or `/everos:on` can reset a damaged file.
  * - All mutations run under a per-session `wx` lockfile with live-PID checks,
  *   re-read -> mutate -> same-directory atomic rename. On lock timeout we NEVER
  *   fall back to a lockless overwrite.
@@ -85,8 +85,8 @@ export function lockPathFor(dataDir, hostSessionId) {
 /**
  * Read state while distinguishing absent files (`ENOENT`, defaults to
  * `upload: true`) from corrupt/unreadable or structurally invalid files
- * (fails CLOSED with `upload: false` so hooks and MCP tools pause sending until
- * recovered).
+ * (fails CLOSED with `ok: false` and `upload: false` so hooks stop automatic
+ * recall/capture and MCP tools fail closed via `ok === false` until recovered).
  */
 export function readStateDetail(dataDir, hostSessionId) {
   const file = statePath(dataDir, hostSessionId);
@@ -272,7 +272,7 @@ export function ensureConnectionScope(dataDir, hostSessionId, config) {
 }
 
 /** Record which privacy generation and connection authorized (or denied) `turnId` at UserPromptSubmit. */
-export function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false, protect = false, allowRead = false }) {
+export function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, connKey, denied = false, protect = false }) {
   // Some hosts omit the turn id. A denied turn still creates a gap in
   // the transcript, but never invent an id that a later turn could reuse.
   if (!turnId && !denied) return { ok: true, written: false };
@@ -281,7 +281,6 @@ export function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, con
         cur.turnAuth?.[turnId]?.denied || (connKey && cur.connKey && cur.connKey !== connKey))) return null;
     const gap = denied ? {
       hadOffGap: true,
-      requestedRead: cur.paused && allowRead && !cur.upload && typeof turnId === "string" && turnId.trim() ? turnId : undefined,
       ...(protect ? { protectHistory: true, privacyFloor: undefined } : {}),
     } : {};
     // Some hosts send Stop without an id. Never reuse the previous

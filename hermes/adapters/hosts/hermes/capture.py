@@ -150,7 +150,7 @@ def sync_turn(
     try:
         mode = "work" if cfg.memory == "agent_memory" else None
         for _attempt in range(2):
-            esid, _ = provider._ensure_session(
+            esid, project_id = provider._ensure_session(
                 client, sid, mode=mode, expected_gen=gen, messages=messages
             )
             with provider._lock:
@@ -248,6 +248,7 @@ def sync_turn(
                     response = client.add_messages(
                         session_id=esid,
                         messages=mapped[i : i + provider._batch_size],
+                        project_id=project_id,
                     )
                     observed |= _observed_capture(response, esid)
                 break

@@ -8,7 +8,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ....application.controls import active_state, guarded_client, restore_session
+from ....application.controls import (
+    active_state,
+    guarded_client,
+    restore_session,
+    tool_client,
+)
 from ....application.guarded_client import GuardedClient
 from ....application.history_sync import _reconcile_history
 from ....application.session import _binding
@@ -140,7 +145,7 @@ class NativeProvider(MemoryProvider):
         self._status_cache.clear()
 
     def _client_with_gen(
-        self, *, session_id: str | None = None
+        self, *, session_id: str | None = None, require_upload: bool = True
     ) -> tuple[ClientConfig, GuardedClient | None, int]:
         # Load config inside self._lock so a stale disk snapshot from another thread
         # can never overwrite a newer post-join _cfg_sig or reset post-join caches.
@@ -161,6 +166,16 @@ class NativeProvider(MemoryProvider):
         if not cfg.connected:
             return cfg, None, gen
         controls = self._controls(sid, cfg)
+        if not require_upload:
+            try:
+                state = controls.read()
+            except (ControlBlockedError, OSError):
+                return cfg, None, gen
+            if state.get("target_paused"):
+                return cfg, None, gen
+            with self._lock:
+                self._engine_session_ids[sid] = state["engine_id"]
+            return cfg, tool_client(service, cfg, controls, state), gen
         state = active_state(controls)
         if state is None:
             return cfg, None, gen
@@ -203,8 +218,10 @@ class NativeProvider(MemoryProvider):
                     return anc_snap
         except ControlBlockedError:
             raise
-        except Exception:
-            return {**controls.default(), "upload": False}
+        except Exception as err:
+            raise ControlBlockedError(
+                "EverOS: could not verify parent session privacy; memory tools are paused."
+            ) from err
         return None
 
     def _history(self, sid: str) -> list[dict[str, Any]]:
@@ -289,6 +306,8 @@ class NativeProvider(MemoryProvider):
         before_reply: bool = False,
         messages: list[dict[str, Any]] | None = None,
         read_only_recall: bool = False,
+        force_open: bool = False,
+        mark_blocked_history: bool = True,
     ) -> tuple[str | None, str | None]:
         return _ensure_session(
             self,
@@ -301,6 +320,8 @@ class NativeProvider(MemoryProvider):
             before_reply=before_reply,
             messages=messages,
             read_only_recall=read_only_recall,
+            force_open=force_open,
+            mark_blocked_history=mark_blocked_history,
         )
 
     def system_prompt_block(self) -> str:

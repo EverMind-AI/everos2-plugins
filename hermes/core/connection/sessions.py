@@ -8,6 +8,10 @@ import re
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
+def valid_client_id(value: object) -> bool:
+    return isinstance(value, str) and bool(_CLIENT_ID_RE.fullmatch(value))
+
+
 def session_id_for(host_session_id: str | None) -> str:
     """Map any host session ID (e.g. 70-char `local-<sha256>` or gateway `tg:...`)
     to a valid EverOS ClientId (`^[A-Za-z0-9_-]{1,64}$`), matching `state.js`."""

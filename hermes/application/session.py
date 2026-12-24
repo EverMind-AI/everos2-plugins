@@ -12,10 +12,13 @@ from ..core.memory.scope import (
     memory_policy,
     recording_block,
     require_unbound_personal,
+    valid_scope,
     verified_projects,
     writable,
 )
+from ..core.project.anchors import match_project_anchors
 from ..core.project.destination import (
+    embedded_session,
     initial_destination,
     may_recheck_original,
     same_checkout,
@@ -52,6 +55,42 @@ def _binding(
     return session
 
 
+def _match_anchors(
+    client: GuardedClient,
+    anchors: list[str],
+    projects: list[dict[str, Any]],
+    timeout: float,
+) -> tuple[str | None, list[str] | None]:
+    inline = match_project_anchors(anchors, projects)
+    if inline is not None:
+        return inline
+    return client.match_anchors(anchors, {p["id"] for p in projects}, timeout)
+
+
+def can_skip_open(
+    state: dict[str, Any],
+    esid: str,
+    expected: str | None,
+    *,
+    mode: str | None,
+    confirmed_server_session: dict[str, Any] | None,
+) -> bool:
+    """Skip steady-state open only when live identity confirms the pinned session."""
+    return (
+        confirmed_server_session is not None
+        and esid == state["engine_id"]
+        and confirmed_server_session.get("id") == esid
+        and confirmed_server_session.get("project_id") == expected
+        and "project_id" in state
+        and state["project_id"] == expected
+        and (
+            state["destination"] != "personal"
+            or state.get("personal_confirmed") is True
+        )
+        and (not mode or confirmed_server_session.get("mode") == mode)
+    )
+
+
 def resolve_destination(
     client: GuardedClient,
     host_session_id: str,
@@ -64,23 +103,40 @@ def resolve_destination(
     resumed: bool,
     offline_start: tuple[str, str | None] | None,
     timeout: float,
-) -> tuple[str | None, str | None, bool]:
+) -> tuple[str | None, str | None, bool, dict[str, Any] | None]:
     esid = state["engine_id"]
     if (
         state["destination"] == "auto"
         and "initial_project" not in state
         and state.get("recording_pause") == "unknown"
     ):
-        return None, "unknown", False
+        return None, "unknown", False, None
     known, expected = initial_destination(state, known, expected)
-    scope = client.assistant_scope(timeout=timeout)
-    projects = verified_projects(client.me(timeout=timeout))
+    need_anchors = (not known) or may_recheck_original(state, known, expected)
+    identity = client.me(
+        timeout=timeout,
+        assistant_scope=True,
+        anchors=need_anchors,
+        session_id=esid,
+    )
+    projects = verified_projects(identity)
+    raw_scope = identity.get("assistant_scope")
+    scope = (
+        raw_scope if valid_scope(raw_scope) else client.assistant_scope(timeout=timeout)
+    )
+    has_embedded, embedded = embedded_session(identity, esid)
     if not known:
         # Check the original destination before touching the current checkout.
         # An existing session remains usable even if its local folder has moved.
-        try:
-            existing = client.get_session(esid, timeout=timeout)
-        except ResourceMissingError:
+        existing: dict[str, Any] | None
+        if has_embedded:
+            existing = embedded
+        else:
+            try:
+                existing = client.get_session(esid, timeout=timeout)
+            except ResourceMissingError:
+                existing = None
+        if existing is None:
             cwd = origin.cwd()
             prior = resumed or "privacy_parent" in state
             if not prior and offline_start != (host_session_id, cwd):
@@ -88,8 +144,8 @@ def resolve_destination(
             if prior:
                 client.require_confirmed_target(None)
                 raise ControlBlockedError("Session changed. Retry this turn.") from None
-            expected, hashes = client.match_anchors(
-                resolve_anchors(cwd), {p["id"] for p in projects}, timeout
+            expected, hashes = _match_anchors(
+                client, resolve_anchors(cwd), projects, timeout
             )
         else:
             expected, hashes = existing["project_id"], None
@@ -102,9 +158,15 @@ def resolve_destination(
             raise ControlBlockedError(
                 "Return to the original checkout or start a new conversation."
             )
-        matched, _ = client.resolve_automatic_project(
-            esid, anchors, {p["id"] for p in projects}, timeout
-        )
+        matched: str | None
+        if has_embedded and embedded is not None:
+            matched = embedded["project_id"]
+        elif has_embedded:
+            matched, _ = _match_anchors(client, anchors, projects, timeout)
+        else:
+            matched, _ = client.resolve_automatic_project(
+                esid, anchors, {p["id"] for p in projects}, timeout
+            )
         if matched:
             if recording_block(scope, projects, matched):
                 raise ControlBlockedError("The project is not writable.")
@@ -113,11 +175,29 @@ def resolve_destination(
             state = client.capture_state(host_session_id)
     policy = memory_policy(scope, projects, expected)
     reason = policy["reason"]
+    confirmed_server_session = (
+        embedded
+        if (
+            has_embedded
+            and embedded is not None
+            and embedded.get("id") == esid
+            and embedded.get("project_id") == expected
+        )
+        else None
+    )
     if state["destination"] == "auto":
         if state.get("recording_pause") in ("paused", "unknown"):
             reason = state["recording_pause"]
         elif expected is None and "recording_hashes" in state:
-            reason = client.recording_check(timeout=timeout) or reason
+            confirmed_personal = (
+                "project_id" in state
+                and state["project_id"] is None
+                and not state.get("recording_pause")
+                and confirmed_server_session is not None
+                and confirmed_server_session.get("project_id") is None
+            )
+            if not confirmed_personal:
+                reason = client.recording_check(timeout=timeout) or reason
     allow_readonly_recall = bool(
         expected is not None
         and reason == "read_only"
@@ -125,7 +205,7 @@ def resolve_destination(
         and not policy["can_capture"]
         and not state.get("recording_pause")
     )
-    return expected, reason, allow_readonly_recall
+    return expected, reason, allow_readonly_recall, confirmed_server_session
 
 
 def open_or_resume(
@@ -270,7 +350,12 @@ def seal_after_off(
                 or controls.current_connection() != controls.connection
             ):
                 return False
-            client.add_messages(session_id=esid, messages=[], end_of_session=True)
+            client.add_messages(
+                session_id=esid,
+                messages=[],
+                project_id=project,
+                end_of_session=True,
+            )
         with controls.locked() as state:
             if state != before or controls.current_connection() != controls.connection:
                 return False

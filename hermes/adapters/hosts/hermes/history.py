@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import inspect
 import json
+import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,13 @@ def read_host_history(session_id: str, hermes_home: str = "") -> list[dict[str, 
         db.close()
 
 
+def _is_sqlite_busy(error: BaseException) -> bool:
+    if not isinstance(error, sqlite3.OperationalError):
+        return False
+    msg = str(error).lower()
+    return "locked" in msg or "busy" in msg
+
+
 def read_host_compression_ancestors(
     session_id: str, hermes_home: str = ""
 ) -> list[str]:
@@ -32,13 +41,20 @@ def read_host_compression_ancestors(
     except ImportError:
         # Standalone plugin contract tests do not load the host SDK.
         return []
-    db = SessionDB(
-        Path(hermes_home) / "state.db" if hermes_home else None, read_only=True
-    )
-    try:
-        return _compression_ancestors(db, session_id)
-    finally:
-        db.close()
+    db_path = Path(hermes_home) / "state.db" if hermes_home else None
+    for attempt in range(3):
+        db = None
+        try:
+            db = SessionDB(db_path, read_only=True)
+            return _compression_ancestors(db, session_id)
+        except sqlite3.OperationalError as err:
+            if not _is_sqlite_busy(err) or attempt == 2:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+        finally:
+            if db is not None:
+                db.close()
+    return []
 
 
 def _compression_ancestors(db: Any, session_id: str) -> list[str]:

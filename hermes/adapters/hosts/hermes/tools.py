@@ -14,7 +14,6 @@ from ....core.project.workspace import WorkspaceError
 from ....core.tools.access import (
     decide_tool_access,
     effective_state,
-    project_activity_allowed,
     same_tool_context,
 )
 from ....core.tools.workspace import PROJECT_TOOLS
@@ -44,13 +43,11 @@ if TYPE_CHECKING:
 
 def _state_fingerprint(snap: dict[str, Any] | None) -> tuple[Any, ...]:
     if snap is None:
-        return (False,)
+        return ("auto", False, False, False, None, False, None)
     return (
-        True,
-        snap.get("privacy_gen"),
-        snap.get("upload"),
-        snap.get("destination"),
+        snap.get("destination", "auto"),
         bool(snap.get("target_paused")),
+        bool(snap.get("personal_confirmed")),
         "project_id" in snap,
         snap.get("project_id"),
         "initial_project" in snap,
@@ -131,16 +128,12 @@ def handle_tool_call(
             {
                 "ok": True,
                 "upload": shown["upload"],
-                "connection": "target_paused"
-                if shown.get("target_paused")
-                else "local",
-                **({"target_paused": True} if shown.get("target_paused") else {}),
+                "connection": "target_paused",
+                "target_paused": True,
                 "capture": "paused",
                 "recall": "paused",
                 "destination": shown["destination"],
-                "message": _SWITCH_HINT
-                if shown.get("target_paused")
-                else "Memory is off for this conversation. No remote status was checked.",
+                "message": _SWITCH_HINT,
             }
         )
     if call.reason == "target_paused":
@@ -182,7 +175,11 @@ def handle_tool_call(
             }
         )
     checked_applications = []
-    if project_activity_allowed(state, primary=provider._primary):
+    if (
+        provider._primary
+        and not state.get("target_paused")
+        and state["destination"] != "personal"
+    ):
         if tool_name == "everos_status":
             checked_applications = provider._check_progress(args.get("project_id"))
         elif isinstance(args.get("project_id"), str):
@@ -271,7 +268,7 @@ def handle_tool_call(
             return json.dumps({"ok": False, "message": post_denial})
         return raw_out
 
-    cfg, client, gen = provider._client_with_gen()
+    cfg, client, gen = provider._client_with_gen(require_upload=False)
     # Checking an application may have yielded to a user privacy command.
     # The new client protects future calls, but did not observe the original one.
     if client is not None:

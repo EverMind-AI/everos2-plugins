@@ -24,7 +24,7 @@ import {
  *
  * Wired hooks & APIs:
  * - `before_agent_start`: session notice + EverOS memory recall -> `{ systemPrompt }`
- * - `tool_call`: enforces `/everos off`, `/everos personal`, and fail-closed tool guard
+ * - `tool_call`: enforces `/everos personal`, scope isolation, and fail-closed tool guard
  * - `agent_end`: writes completed turn from `event.messages` + updates privacy-safe `before`
  * - `session_compact`: records the persisted compaction, resets local ledger, and seals session
  * - `session_shutdown`: seals session + ends activity

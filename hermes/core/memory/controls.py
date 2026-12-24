@@ -36,5 +36,13 @@ def switch_notice(state: Record) -> Record | None:
 
 
 def private_resume(state: Record) -> Record:
-    """An unreadable parent must never implicitly reactivate automatic recording."""
-    return dict(state, upload=False, await_next=True)
+    """An unreadable parent must never implicitly reactivate automatic recording or team tools."""
+    updated = dict(
+        state,
+        upload=False,
+        destination="personal",
+        initial_project=None,
+        await_next=True,
+    )
+    updated.pop("project_id", None)
+    return updated

@@ -5,7 +5,7 @@ import { isConnected } from "#everos/configuration";
 import { assistantScope, createClient, deadline } from "#everos/memory-client";
 import { connectionKey, ensureConnectionScope, readStateDetail, recordTurnAuth } from "#everos/session-store";
 import { CAPTURE_DEADLINE_MS, FLUSH_DISPATCH_MS } from "../../ports/constants.js";
-import { recordingBlock, verifiedProjects } from "../connection/connection-policy.js";
+import { recordingBlock, validScope, verifiedProjects } from "../connection/connection-policy.js";
 import { endActivity } from "../project/activity.js";
 import { prepareCaptureGuard, observeHostCompaction, authorizeDiskTurn, selectTurnCompactions } from "./capture-policy.js";
 import { isTurnAuthorizedForCapture } from "./compaction.js";
@@ -38,11 +38,11 @@ function localBinding(config, id, turnId) {
 // discovery of a workspace, and must verify its exact destination afterwards.
 async function eligible(client, state, signal, discovery = false) {
   if (state.autoPaused || state.personalCheck === "blocked") return false;
-  const scope = await assistantScope(client, signal);
-  if (!scope) return false;
-  const me = await client.me(signal);
+  const me = await client.me(signal, { assistantScope: true });
   const projects = verifiedProjects(me);
   if (!projects) return false;
+  const scope = validScope(me?.assistant_scope) ? me.assistant_scope : await assistantScope(client, signal);
+  if (!scope) return false;
   const id = state.destination === "personal" ? null : state.destination === "project"
     ? state.boundProject?.id : state.initialProject !== undefined ? state.initialProject : state.project?.id;
   const allowed = project => !recordingBlock(scope, me, project);

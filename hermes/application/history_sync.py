@@ -11,7 +11,7 @@ from ..core.history.authorization import history_destination
 from ..core.history.reconciliation import message_aliases
 from ..core.memory.capture import history_boundary
 from ..core.memory.guard import permits_request
-from ..core.memory.scope import verified_projects
+from ..core.memory.scope import valid_scope, verified_projects
 from ..ports.client import SHORT_TIMEOUT_S
 from ..ports.memory import (
     ControlBlockedError,
@@ -88,12 +88,17 @@ def _verify(
         "target_paused"
     ):
         raise ControlBlockedError("Connection changed.")
-    identity = client.me(timeout=SHORT_TIMEOUT_S)
+    identity = client.me(timeout=SHORT_TIMEOUT_S, assistant_scope=True)
     projects = verified_projects(
         identity, subject=controls.subject, space_id=controls.space_id
     )
     subject = identity["subject"]["id"]
-    scope = client.assistant_scope(timeout=SHORT_TIMEOUT_S)
+    raw_scope = identity.get("assistant_scope")
+    scope = (
+        raw_scope
+        if valid_scope(raw_scope)
+        else client.assistant_scope(timeout=SHORT_TIMEOUT_S)
+    )
     try:
         existing = client.get_session(state["engine_id"], timeout=SHORT_TIMEOUT_S)
     except ResourceMissingError:
@@ -172,7 +177,9 @@ def sync_history(
                 if _verify(client, controls, current, personal) != target:
                     raise ControlBlockedError("History destination changed.")
             guarded.add_messages(
-                session_id=esid, messages=mapped[start : start + batch_size]
+                session_id=esid,
+                messages=mapped[start : start + batch_size],
+                project_id=project,
             )
         with controls.locked() as current:
             _unchanged(controls, current, generation, esid)

@@ -95,7 +95,7 @@ For importing recent local workspace sessions (typically 1-7 days), checking imp
 
 - **Project & connectors**: use `everos_project_init` to bind or initialize a workspace project and `everos_connector` to inspect or manage project connectors.
 - **User-only session controls** (typed by the user, handled before model inference):
-  - `off` / `on`: pause or resume recall, capture, and memory tools for this session (without backfilling the off gap).
+  - `off` / `on`: pause or resume automatic recall and capture for this session (without backfilling the off gap; explicit tools remain available within session scope).
   - `personal`: lock an unbound session to personal memory and disable project/team tools.
   - `status`: show local upload and destination state.
   - `sync PROJECT` offers assignment, review or cancellation. Never run the legacy `sync` or `sync --personal` backfill for the user.

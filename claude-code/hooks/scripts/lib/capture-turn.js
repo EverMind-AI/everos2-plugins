@@ -39,11 +39,6 @@ export async function captureTurn({ id: sessionId, transcript: rawTranscriptPath
   }
   if (sessionId && transcriptPath) updateState(config.dataDir, sessionId, { transcriptPath });
   if (sessionId && !initDetail.state.upload) {
-    const turn = requestedTurn;
-    if (initDetail.state.requestedRead) {
-      mutateState(config.dataDir, sessionId, cur => !turn || turn === cur.requestedRead
-        ? { ...cur, requestedRead: undefined } : null);
-    }
     debug("upload is off for this session; the turn is not sent");
     return undefined;
   }

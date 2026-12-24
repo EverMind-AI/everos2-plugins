@@ -45,7 +45,7 @@ export function displayName(row, key) {
 }
 
 export function connectionSummary(me, scope, {
-  key, zh = false, reused = false, joinedProject, sessionProject, hookGuide, paused = false,
+  key, zh = false, reused = false, joinedProject, sessionProject, hookGuide, paused = false, off = false,
 } = {}) {
   const say = (en, cn) => zh ? cn : en;
   if (!sameIdentity({}, me)) return say("EverOS: identity unverified. Check your connection.", "暂时无法核实身份，请检查 EverOS 连接。");
@@ -68,7 +68,12 @@ export function connectionSummary(me, scope, {
     parts.push(say("Automatic memory is paused until settings can be checked.", "暂时无法核实设置，自动记忆已暂停。"));
   } else {
     const collab = projects.filter(p => effectiveProjectMode(scope, p) === "collab");
-    if (paused) {
+    if (off) {
+      parts.push(say(
+        "Automatic memory is off for this conversation (explicit tools remain available within session scope).",
+        "本会话的自动记忆已关闭（显式工具仍可在会话范围内使用）。",
+      ));
+    } else if (paused) {
       parts.push(say("This conversation is paused and won't be saved.", "本次对话已暂停，不会保存。"));
     } else if (sessionProject === null) {
       parts.push(say("This folder is outside team projects.", "当前文件夹未关联团队项目。"));

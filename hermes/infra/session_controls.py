@@ -122,6 +122,7 @@ class SessionControls:
             )
             and state.get("connection") is not None
             and isinstance(state.get("target_paused", False), bool)
+            and isinstance(state.get("opened", False), bool)
             and belongs_to_session(self.session_id, state.get("engine_id"))
             and isinstance(state.get("aliases", {}), dict)
             and all(
@@ -236,6 +237,7 @@ class SessionControls:
                 "upload": False,
                 "privacy_gen": time.time_ns(),
                 "destination": "personal",
+                "initial_project": None,
                 "await_next": True,
             }
         with self.locked() as state:

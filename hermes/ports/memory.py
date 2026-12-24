@@ -15,6 +15,18 @@ Change = Callable[[Record], Record | None]
 class ControlBlockedError(EverosError):
     """A persisted privacy decision prevents this request."""
 
+    def __init__(self, message: str = "", *, after_send: bool = False) -> None:
+        super().__init__(message)
+        self.after_send = after_send
+
+
+class PolicyPausedError(ControlBlockedError):
+    """Automatic recall/capture is paused by user recording policy."""
+
+    def __init__(self, message: str, *, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
 
 class ProjectBoundError(ControlBlockedError):
     """A project binding already prevents changing to personal mode."""
@@ -43,6 +55,7 @@ class SessionStore(Protocol):
     connection: str
 
     def has_snapshot(self) -> bool: ...
+    def inspect(self) -> Record | None: ...
 
     def inherit(self, parent: SessionStore) -> None: ...
     def current_connection(self) -> str: ...
@@ -59,7 +72,12 @@ class SessionReader(Protocol):
 class SessionCloser(SessionReader, Protocol):
     def me(self, *, timeout: float) -> Record: ...
     def add_messages(
-        self, *, session_id: str, messages: list[Record], end_of_session: bool
+        self,
+        *,
+        session_id: str,
+        messages: list[Record],
+        project_id: str | None = None,
+        end_of_session: bool = False,
     ) -> Record: ...
 
 
@@ -67,7 +85,12 @@ class HistoryClient(SessionReader, Protocol):
     url: str
     key: str
 
-    def me(self, *, timeout: float) -> Record: ...
+    def me(
+        self,
+        *,
+        timeout: float = ...,
+        assistant_scope: bool = False,
+    ) -> Record: ...
     def assistant_scope(self, *, timeout: float) -> Record: ...
     def recording_check(
         self, *, anchor_hashes: list[str], timeout: float

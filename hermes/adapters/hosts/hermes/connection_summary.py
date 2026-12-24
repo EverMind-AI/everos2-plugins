@@ -111,6 +111,7 @@ def connection_summary(
     joined_project: str | None = None,
     session_project: str | None = None,
     personal: bool = False,
+    paused: bool = False,
 ) -> str:
     def say(en: str, cn: str) -> str:
         return cn if zh else en
@@ -174,7 +175,14 @@ def connection_summary(
         )
     else:
         collab = [p for p in projects if effective_project_mode(scope, p) == "collab"]
-        if personal:
+        if paused:
+            parts.append(
+                say(
+                    "Automatic memory is off for this conversation (explicit tools remain available within session scope).",
+                    "本会话的自动记忆已关闭（显式工具仍可在会话范围内使用）。",
+                )
+            )
+        elif personal:
             parts.append(
                 say(
                     "This folder is outside team projects.",

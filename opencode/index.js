@@ -35,7 +35,7 @@ import {
 } from "./hooks/scripts/lib/constants.js";
 
 const CONTROL_DESCRIPTIONS = {
-  off: "Stop EverOS recall, saving, and memory tools for this session",
+  off: "Stop EverOS automatic recall and saving for this session",
   on: "Resume EverOS from the next message, without uploading the off period",
   personal: "Keep this session in personal memory, without moving an existing team session",
   profile: "List, select, add or remove saved EverOS connections",
@@ -87,7 +87,7 @@ async function resolveHostZod(pluginCtx) {
  * Hooks wired:
  * - `chat.message`: captures user prompts & runs `/everos:*` commands
  * - `experimental.chat.system.transform`: injects session notice + recalled EverOS memory
- * - `tool.execute.before`: enforces `/everos:off`, `/everos:personal`, and fail-closed guard
+ * - `tool.execute.before`: enforces `/everos:personal`, scope isolation, and fail-closed guard
  * - `event`: captures completed turns on `session.idle`, records compaction & resets ledger on
  *   `session.compacted`, seals on `session.compacted` / `session.deleted`
  * - `tool`: exposes the full consolidated EverOS native toolset (`everos_join`, `everos_status`,

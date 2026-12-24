@@ -168,6 +168,7 @@ def _seal(
         client.add_messages(
             session_id=esid,
             messages=[compaction_msg] if compaction_msg is not None else [],
+            project_id=project_id,
             end_of_session=True,
         )
         with provider._lock:
@@ -351,11 +352,11 @@ def on_delegation(
 
     def _upload() -> None:
         try:
-            esid, _ = provider._ensure_session(client, sid, expected_gen=gen)
+            esid, project_id = provider._ensure_session(client, sid, expected_gen=gen)
             with provider._lock:
                 if provider._cfg_gen != gen:
                     return
-            client.add_messages(session_id=esid, messages=[msg])
+            client.add_messages(session_id=esid, messages=[msg], project_id=project_id)
             with provider._lock:
                 if provider._cfg_gen == gen:
                     provider._wrote_sessions.add(sid)

@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+/**
+ * INVARIANT: Recording switches (`/off`, pause, `outside_projects`, `project_ids`)
+ * govern automatic hook recall/capture ONLY — never block MCP tools here based on
+ * session upload or pause flags. MCP tools are restricted solely by scope isolation
+ * (bound project / `/personal`) and real-time server ACL.
+ */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sessionEvent } from "#everos/host-input";

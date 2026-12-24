@@ -47,7 +47,7 @@ def run_assign_project(
         return refused
     try:
         before = controls.read()
-        if before.get("upload") is not True or requires_new_session(before, project):
+        if requires_new_session(before, project):
             return bound
         selected = before.get("project_id") or before.get("initial_project")
         if (

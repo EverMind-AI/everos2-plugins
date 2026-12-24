@@ -5,14 +5,26 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from ....application.controls import guarded_client
 from ....application.guarded_client import GuardedClient
 from ....application.introduction import joined_context
 from ....assembly import service
-from ....core.tools.access import project_activity_allowed
+from ....core.tools.access import (
+    _SUBAGENT_ALLOWED_TOOLS,
+    project_activity_allowed,
+    same_tool_context,
+)
 from ....core.tools.permissions import read_target
-from ....core.tools.routing import ToolCall, may_repair, repair_field, retry_denial
+from ....core.tools.routing import (
+    ToolCall,
+    may_repair,
+    may_strip_missing_session,
+    policy_paused_retry_allowed,
+    repair_field,
+    retry_denial,
+)
 from ....ports.client import ClientConfig, EverosError
-from ....ports.memory import ControlBlockedError
+from ....ports.memory import ControlBlockedError, PolicyPausedError
 from .interaction import active_conversation
 from .schemas import TOOL_SCHEMAS
 from .tool_names import _NATIVE_TO_MCP
@@ -92,30 +104,126 @@ def call_mcp(
                     )
         if not mcp_args.get("project_id"):
             mcp_args.pop("project_id", None)
-    out = client.call_mcp_tool(mcp_tool, mcp_args, cwd=cwd)
+    is_write = mcp_tool not in _SUBAGENT_ALLOWED_TOOLS
+
+    def _blocked_response(err: ControlBlockedError, *, mcp_call: bool = False) -> str:
+        if is_write and mcp_call and err.after_send:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "message": (
+                        "EverOS: session privacy or connection changed while this write was in flight. "
+                        "Verify whether it took effect before retrying."
+                    ),
+                }
+            )
+        return json.dumps(
+            {
+                "ok": False,
+                "message": str(err)
+                or "Session privacy settings changed. Retry this request.",
+            }
+        )
+
+    try:
+        out = client.call_mcp_tool(mcp_tool, mcp_args, cwd=cwd)
+    except ControlBlockedError as err:
+        return _blocked_response(err, mcp_call=True)
     retry_field = repair_field(mcp_tool, call, own_sid)
     if retry_field and provider._is_missing_calling_session(out):
+        retry_dispatched = False
         try:
-            latest = provider._controls(sid, cfg).read()
+            controls = provider._controls(sid, cfg)
+            latest = controls.read()
             if may_repair(latest, state["privacy_gen"], primary=provider._primary):
+                repair_client = guarded_client(service, cfg, controls, latest)
                 with provider._lock:
                     provider._opened_sessions.discard(sid)
+                    provider._engine_session_ids[sid] = latest["engine_id"]
                 mode = "work" if cfg.memory == "agent_memory" else None
-                healed_sid, healed_project = provider._ensure_session(
-                    client, sid, mode=mode, expected_gen=gen
+                policy_paused = False
+                healed_sid = None
+                healed_project = None
+                try:
+                    healed_sid, healed_project = provider._ensure_session(
+                        repair_client,
+                        sid,
+                        mode=mode,
+                        expected_gen=gen,
+                        force_open=True,
+                        mark_blocked_history=False,
+                    )
+                except PolicyPausedError as paused_err:
+                    if not policy_paused_retry_allowed(paused_err.reason):
+                        raise
+                    policy_paused = True
+                after = controls.read()
+                if (
+                    not may_repair(
+                        after, state["privacy_gen"], primary=provider._primary
+                    )
+                    or after["destination"] != state["destination"]
+                    or (policy_paused and after["engine_id"] != state["engine_id"])
+                    or (not policy_paused and after["engine_id"] != healed_sid)
+                ):
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "message": "Session privacy settings changed. Retry this request.",
+                        }
+                    )
+                if policy_paused:
+                    pinned_project = (
+                        call.bound_project
+                        or after.get("project_id")
+                        or after.get("initial_project")
+                    )
+                    reason = retry_denial(
+                        call.bound_project, args.get("project_id"), pinned_project
+                    )
+                    if reason:
+                        return json.dumps({"ok": False, "message": reason})
+                    retry_args = {
+                        **{k: v for k, v in mcp_args.items() if k != retry_field},
+                        "project_id": pinned_project,
+                    }
+                    retry_dispatched = True
+                    out = repair_client.call_mcp_tool(mcp_tool, retry_args, cwd=cwd)
+                else:
+                    reason = retry_denial(
+                        call.bound_project, args.get("project_id"), healed_project
+                    )
+                    if reason:
+                        return json.dumps({"ok": False, "message": reason})
+                    retry_args = {
+                        **mcp_args,
+                        "project_id": healed_project,
+                        retry_field: healed_sid,
+                    }
+                    retry_dispatched = True
+                    out = repair_client.call_mcp_tool(mcp_tool, retry_args, cwd=cwd)
+            elif may_strip_missing_session(
+                latest, state["privacy_gen"], primary=provider._primary
+            ) and same_tool_context(state, latest):
+                pinned_project = (
+                    call.bound_project
+                    or latest.get("project_id")
+                    or latest.get("initial_project")
                 )
                 reason = retry_denial(
-                    call.bound_project, args.get("project_id"), healed_project
+                    call.bound_project, args.get("project_id"), pinned_project
                 )
                 if reason:
                     return json.dumps({"ok": False, "message": reason})
                 retry_args = {
-                    **mcp_args,
-                    "project_id": healed_project,
-                    retry_field: healed_sid,
+                    **{k: v for k, v in mcp_args.items() if k != retry_field},
+                    "project_id": pinned_project,
                 }
+                retry_dispatched = True
                 out = client.call_mcp_tool(mcp_tool, retry_args, cwd=cwd)
-        except (EverosError, ControlBlockedError, TimeoutError, OSError):
+        except ControlBlockedError as err:
+            return _blocked_response(err, mcp_call=retry_dispatched)
+        except (EverosError, TimeoutError, OSError):
             pass
     used = read_target(mcp_tool, mcp_args)
     if (

@@ -62,7 +62,7 @@ export async function chooseRecording(args, config, ask) {
 function relevant(config, sessionId, project) {
   if (!sessionOrigin(sessionId) || !config.isCurrent?.()) return false;
   const detail = readStateDetail(config.dataDir, sessionId);
-  if (!detail.ok || !detail.state.upload || detail.state.paused || detail.state.autoPaused ||
+  if (!detail.ok || !detail.state.upload || detail.state.autoPaused ||
       detail.state.destination === "personal" || detail.state.targetPaused ||
       sessionBinding(detail.state, connectionKey(config)) === "pause") return false;
   const active = detail.state.boundProject?.id ?? detail.state.project?.id ?? detail.state.initialProject;

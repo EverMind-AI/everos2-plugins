@@ -98,7 +98,7 @@ def _render(result: Result, cfg: ClientConfig) -> str:
             else ""
         )
         return (
-            "EverOS: upload is off for this session. No recall, saving, or memory tools will run. Already uploaded messages stay. /everos:on resumes from your next message."
+            "EverOS: upload is off for this session. Automatic recall and saving are paused; explicit memory tools remain available within session scope. Already uploaded messages stay. /everos:on resumes from your next message."
             + note
         )
     if result.action.startswith("personal_"):
@@ -116,7 +116,7 @@ def _render(result: Result, cfg: ClientConfig) -> str:
         "on": "EverOS: upload is on from your next message. Messages from while it was off are not sent; /everos:sync explicitly uploads local history.",
         "web_missing": "Connect this agent to EverOS before signing in to the web console.",
         "web_blocked": "EverOS is off here. Confirm from another connected conversation.",
-        "paused": "EverOS: upload is off for this session. No recall or automatic saving. /everos:on resumes from your next message.",
+        "paused": "EverOS: upload is off for this session. Automatic recall and saving are paused; explicit memory tools remain available within session scope. /everos:on resumes from your next message.",
         "owner": OWNER_HINT,
         "mismatch": "EverOS: identity mismatch. Review your connection before continuing.",
         "pending_approval": _PENDING_APPROVAL,

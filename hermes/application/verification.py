@@ -8,7 +8,9 @@ from typing import Any
 
 from ..core.connection.addresses import normalize_url
 from ..core.connection.identity import valid_subject_id
+from ..core.memory.scope import valid_scope
 from ..ports.client import SHORT_TIMEOUT_S, ClientConfig, EverosError
+from ..ports.memory import ControlBlockedError
 from ..ports.onboarding import (
     Access,
     Onboarding,
@@ -69,11 +71,18 @@ def run_connection_details(
     joined_project: str | None = None,
     session_project: str | None = None,
     personal: bool = False,
+    paused: bool = False,
 ) -> tuple[dict[str, Any] | None, str]:
-    try:
-        scope = client.assistant_scope()
-    except (EverosError, OSError, ValueError):
-        scope = None
+    raw_scope = identity.get("assistant_scope")
+    if valid_scope(raw_scope):
+        scope: dict[str, Any] | None = raw_scope
+    else:
+        try:
+            scope = client.assistant_scope()
+        except ControlBlockedError:
+            raise
+        except (EverosError, OSError, ValueError):
+            scope = None
     text = ports.host.connection_summary(
         identity,
         scope,
@@ -83,6 +92,7 @@ def run_connection_details(
         joined_project=joined_project,
         session_project=session_project,
         personal=personal,
+        **({"paused": True} if paused else {}),
     )
     return scope, text
 

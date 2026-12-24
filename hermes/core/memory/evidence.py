@@ -44,7 +44,7 @@ def _recording_evidence(
         or "initial_project" in state
         or state["destination"] == "personal"
     )
-    if state.get("recording_pause"):
+    if not state.get("upload", True) or state.get("recording_pause"):
         return {"capture": "paused", "recall": "paused"}
     if known:
         if scope is None:

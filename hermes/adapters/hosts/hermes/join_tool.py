@@ -6,7 +6,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from ....assembly import local, service
-from ....core.tools.access import decide_tool_access
+from ....core.tools.access import decide_tool_access, same_tool_context
 from .automation import automation_review
 from .interaction import active_conversation
 from .workflows import redeem_invite, welcome
@@ -53,7 +53,9 @@ def join_tool(
             own_session=latest["engine_id"],
             primary=provider._primary,
         )
-        if not current.allowed or latest["privacy_gen"] != state["privacy_gen"]:
+        if not current.allowed or not same_tool_context(
+            state, latest, allow_target_paused=(args == {"code": "connections"})
+        ):
             return json.dumps(
                 {
                     "ok": False,
@@ -64,7 +66,7 @@ def join_tool(
         review=True,
         offer_switch=True,
         invitation_session=local.digest(sid)
-        if active_conversation(provider, sid, state["privacy_gen"])
+        if active_conversation(provider, sid, state["privacy_gen"], require_upload=False)
         else None,
         action=args.get("action", "join"),
         expected_project=args.get("expectedProject"),

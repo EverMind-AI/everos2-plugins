@@ -1,10 +1,10 @@
 import { sessionEvent } from "./host-input.js";
 import { consumePrivateInput, consumeProjectReply, privateInput, invitationForAssistant } from "./private-input.js";
-import { switchHint } from "./session-policy.js";
+import { sessionBinding, switchHint } from "./session-policy.js";
 import { buildAgentQuery, engineHostName } from "./agent-query.js";
 import { isAgentMemoryItem } from "./agent-memory.js";
 import { parseCommand, runCommand } from "./commands.js";
-import { requestedRead, setupRequest } from "./command-input.js";
+import { setupRequest } from "./command-input.js";
 import { compactionCountForEngine, observeCompactionsInRecall } from "./compaction.js";
 import { isConnected, resolveLang } from "./config.js";
 import { supportsWorkQuery, validCachedStatus } from "./engine-status.js";
@@ -29,6 +29,7 @@ import {
   mutateState,
   readStateDetail,
   recordTurnAuth,
+  sessionIdFor,
   updateState,
 } from "./state.js";
 import { readConversationBefore, scanCompactionsIncremental, transcriptFloor } from "./transcript.js";
@@ -370,20 +371,36 @@ export async function recall(input, { config, debug, injectContext = true, prepa
     return undefined;
   }
   if (!initialDetail.state.upload || !isConnected(config) || config.needsApproval || config.profileError) {
-    const allowRead = initialDetail.state.paused && typeof turnId === "string" && turnId.trim() && requestedRead(prompt);
-    const deniedRes = recordTurnAuth(config.dataDir, sessionId, turnId, {
+    recordTurnAuth(config.dataDir, sessionId, turnId, {
       privacyGen: initialDetail.state.privacyGen ?? 0,
       denied: true,
       protect: initialDetail.state.upload,
-      allowRead,
     });
-    if (initialDetail.state.paused) {
-      const permissions = allowRead && deniedRes.written
-        ? "Only read the specific information the user requested. Send minimal lookup terms, never this conversation."
-        : "Do not call EverOS tools or send any part of this conversation.";
-      return { additionalContext: "EverOS automatic memory is paused for this conversation. " + permissions };
+    if (!initialDetail.state.upload) {
+      debug("upload is off for this session; not searched");
+      let offState = initialDetail.state;
+      const key = connectionKey(config);
+      if (
+        event.primary !== false
+        && offState.targetPaused
+        && isConnected(config)
+        && !config.needsApproval
+        && !config.profileError
+        && sessionBinding(offState, key) !== "pause"
+      ) {
+        const reconciled = ensureConnectionScope(config.dataDir, sessionId, config);
+        if (reconciled.state) offState = reconciled.state;
+      }
+      const targetSwitched = Boolean(
+        offState.targetPaused
+        || sessionBinding(offState, key) === "pause",
+      );
+      if (!injectContext || targetSwitched) return undefined;
+      return {
+        additionalContext: "EverOS automatic memory is off for this conversation. Do not call EverOS tools unless the user explicitly asks.",
+      };
     }
-    debug("upload is off for this session; not searched");
+    debug("not connected or approval needed; not searched");
     return undefined;
   }
 
@@ -417,6 +434,11 @@ export async function recall(input, { config, debug, injectContext = true, prepa
       return { systemMessage: `EverOS at ${config.url} ${describeError(failureCheckingScope)} — this prompt goes without memories.` };
     }
     debug("Automatic memory paused: no permitted destination");
+    if (!failureCheckingScope && injectContext && (decision?.reason === "outside" || decision?.reason === "project_off")) {
+      return {
+        additionalContext: "EverOS automatic memory is paused for this conversation. Do not call EverOS tools unless the user explicitly asks.",
+      };
+    }
     return undefined;
   }
   const readOnlyRecall = !decision.canCapture;

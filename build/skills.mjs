@@ -30,7 +30,7 @@ export function renderSkill(host, name, text) {
     ].join("\n"));
     if (name === "project-memory") text += "\nUse a verified EverOS project ID, never a Doubao project number. For original wording, use memory_search with the confirmed project_id, track=work, types=[\"message\"] and a short distinctive identifier. Verify the original via read.\n";
     if (name === "everos-manage") text = text.replace(/^  - `sync .*$/m, "")
-      .replace("pause or resume recall, capture, and memory tools", "pause or resume automatic capture")
+      .replace("pause or resume automatic recall and capture", "pause or resume automatic capture")
       .replace("disable project/team tools", "avoid project/team tools");
   }
   if (options.bilingualSkills) {

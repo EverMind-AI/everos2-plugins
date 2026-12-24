@@ -20,7 +20,23 @@ export function identityResult(value) {
   const result = pick(value, ["management", "is_owner", "is_team_admin", "subject", "projects", "space_id", "has_more", "next_cursor"]);
   if (result?.subject) result.subject = pick(result.subject, ["id", "name", "role", "created_at"]);
   if (Array.isArray(result?.projects)) {
-    result.projects = result.projects.map(row => pick(row, ["id", "name", "access", "archived_at"]));
+    result.projects = result.projects.map(row => {
+      const proj = pick(row, ["id", "name", "access", "archived_at"]);
+      if (
+        Array.isArray(row?.anchors)
+        && row.anchors.every(a => a && typeof a === "object" && !Array.isArray(a)
+          && typeof a.kind === "string" && typeof a.value === "string")
+      ) {
+        proj.anchors = row.anchors.map(a => pick(a, ["kind", "value"]));
+      }
+      return proj;
+    });
+  }
+  if (value?.assistant_scope && typeof value.assistant_scope === "object" && !Array.isArray(value.assistant_scope)) {
+    result.assistant_scope = pick(value.assistant_scope, ["outside_projects", "project_modes"]);
+  }
+  if (value?.session && typeof value.session === "object" && !Array.isArray(value.session)) {
+    result.session = pick(value.session, ["status", "id", "project_id", "mode", "last_seq"]);
   }
   return result;
 }

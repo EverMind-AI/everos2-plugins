@@ -1,6 +1,6 @@
 {
   "name": "everos",
-  "version": "2.0.0-dev.4",
+  "version": "2.0.0-dev.5",
   "description": "EverOS 2.0 memory for Codex. Recalls relevant work and saves conversations and tool calls within your chosen memory scope. Reuses an existing connection on this computer unless you choose a separate one.",
   "author": {
     "name": "EverMind AI"

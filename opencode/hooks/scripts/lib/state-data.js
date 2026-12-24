@@ -19,6 +19,7 @@ const ENGINE_SESSION_KEYS = [
   "engineCompactionCount",
   "pendingCompactions",
   "hasEngineTurns",
+  "opened",
   "syncIntent",
 ];
 
@@ -270,6 +271,7 @@ function parseConnectionFields(raw) {
       : {}),
     ...(committedMessageIds.length > 0 ? { committedMessageIds } : {}),
     ...(raw?.hasEngineTurns === true ? { hasEngineTurns: true } : {}),
+    ...(raw?.opened === true ? { opened: true } : {}),
     ...(transcriptCursor ? { transcriptCursor } : {}),
     ...(syncIntent ? { syncIntent } : {}),
   };
@@ -317,8 +319,8 @@ export function isValidDiskState(raw) {
   // any present non-boolean value (`"false"`, `0`, `null`, etc.) is structurally corrupt.
   if ("upload" in raw && typeof raw.upload !== "boolean") return false;
   if ("targetPaused" in raw && typeof raw.targetPaused !== "boolean") return false;
-  if ("paused" in raw && (raw.paused !== true || raw.upload !== false)) return false;
-  if ("requestedRead" in raw && (!raw.paused || typeof raw.requestedRead !== "string" || !raw.requestedRead)) return false;
+  if ("paused" in raw && typeof raw.paused !== "boolean") return false;
+  if (raw.paused === true && raw.upload !== false) return false;
   if ("protectHistory" in raw && typeof raw.protectHistory !== "boolean") return false;
   if ("privacyGen" in raw && (!Number.isInteger(raw.privacyGen) || raw.privacyGen < 0)) return false;
   if ("hadOffGap" in raw && typeof raw.hadOffGap !== "boolean") return false;
@@ -340,7 +342,6 @@ export function parseState(raw) {
     recalls: connFields.recalls,
     prompts: isPlainObject(raw?.prompts) ? raw.prompts : {},
     upload: raw?.upload !== false,
-    ...(raw?.upload === false && raw.paused === true ? { paused: true, ...(raw.requestedRead ? { requestedRead: raw.requestedRead } : {}) } : {}),
     ...(raw?.targetPaused === true ? { targetPaused: true } : {}),
     ...(raw?.protectHistory === true ? { protectHistory: true } : {}),
     ...(typeof raw?.transcriptPath === "string" && raw.transcriptPath ? { transcriptPath: raw.transcriptPath } : {}),
@@ -384,7 +385,6 @@ export function applyConnectionScope(cur, nextKey) {
     warned: cur.warned,
     prompts: cur.prompts,
     upload: cur.upload,
-    ...(cur.paused ? { paused: true } : {}),
     ...(cur.protectHistory ? { protectHistory: true } : {}),
     ...(cur.transcriptPath ? { transcriptPath: cur.transcriptPath } : {}),
     ...(cur.privacyGen ? { privacyGen: cur.privacyGen } : {}),

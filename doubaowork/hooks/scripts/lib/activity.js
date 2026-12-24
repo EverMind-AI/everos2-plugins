@@ -65,7 +65,7 @@ export async function reportActivity(client, { hostSessionId, dataDir, cwd, sign
     (candidate.privacyGen ?? 0) === (guard?.privacyGen ?? state.privacyGen ?? 0) &&
     candidate.connKey === (guard?.connKey ?? state.connKey);
   if (!projectId || !current(state)) return null;
-  const me = await client.me(signal).catch(() => null);
+  const me = await client.me(signal, { assistantScope: true, anchors: true, sessionId: session }).catch(() => null);
   if (!me) return null;
   const allowed = await automaticDestination(client, { hostSessionId, dataDir, cwd, me, signal }).catch(() => null);
   if (signal?.aborted || (!allowed?.unrestricted && allowed?.project?.id !== projectId)) return null;

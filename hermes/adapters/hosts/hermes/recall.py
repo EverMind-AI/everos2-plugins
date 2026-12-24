@@ -16,7 +16,7 @@ from ....core.memory.evidence import _search_timed_out
 from ....core.memory.ledger import AGENT_MEMORY_TYPES, AgentLedger, is_agent_memory_item
 from ....core.memory.render import resolve_lang
 from ....ports.client import AGENT_NAME, EverosError
-from ....ports.memory import ControlBlockedError
+from ....ports.memory import ControlBlockedError, PolicyPausedError
 from .connection_summary import _SWITCH_HINT
 from .recall_block import MEMORY_CLOSE, MEMORY_OPEN, _neutralize_tags, _render_recall
 from .runtime import RecallStatus, is_trivial_prompt
@@ -35,6 +35,14 @@ _CONTINUATION = re.compile(
 )
 
 _PROFILE_EVERY_RECALLS = 10
+_OFF_HINT = (
+    "EverOS automatic memory is off for this conversation. "
+    "Do not call EverOS tools unless the user explicitly asks."
+)
+_PAUSED_HINT = (
+    "EverOS automatic memory is paused for this conversation. "
+    "Do not call EverOS tools unless the user explicitly asks."
+)
 
 
 def _project_notices(
@@ -115,6 +123,10 @@ def prefetch(provider: NativeProvider, query: str, *, session_id: str = "") -> s
             controls = provider._controls(sid, cfg)
             if claim_switch_notice(controls):
                 return _SWITCH_HINT
+            if cfg.connected:
+                cur = controls.read()
+                if not cur.get("upload", True) and not cur.get("target_paused"):
+                    return _OFF_HINT
         return ""
     controls = provider._controls(sid, cfg)
     control_state = controls.read()
@@ -252,6 +264,11 @@ def prefetch(provider: NativeProvider, query: str, *, session_id: str = "") -> s
                     return ""
                 provider._recalls[sid] = control_gen
         return block
+    except PolicyPausedError as err:
+        logger.debug("[everos] prefetch paused by policy (%s)", err.reason)
+        if err.reason in ("outside", "project_off"):
+            return _PAUSED_HINT
+        return ""
     except Exception as err:
         logger.debug("[everos] prefetch skipped (%s)", type(err).__name__)
         return ""

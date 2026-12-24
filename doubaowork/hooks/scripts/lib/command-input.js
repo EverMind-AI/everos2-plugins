@@ -32,13 +32,6 @@ export function setupRequest(prompt, filter = FILTER_SETUP) {
   );
 }
 
-export function requestedRead(prompt) {
-  const text = literalInput(prompt);
-  if (!text || /[\r\n]/.test(text)) return false;
-  return /^(?:\u8bf7)?(?:\u5e2e\u6211|\u7ed9\u6211|\u5e2e\u5fd9)?(?:\u7528\s*everos\s*)?(?:\u67e5|\u641c\u7d22|\u641c\u4e00\u4e0b|\u770b\u770b|\u770b\u4e00\u4e0b|\u8bfb|\u68c0\u7d22|\u56de\u5fc6|\u627e\u4e00\u4e0b)/i.test(text)
-    || /^(?:please +|(?:can|could|would) you +)?(?:search|read|look up|retrieve|check|find|show|recall)\b/i.test(text);
-}
-
 const COMMAND = /^(?:(?:[/$]everos:|\/everos-)(off|on|personal|status)(?:\s[\s\S]*)?|\/?everos\s+(off|on|personal|status))$/i;
 export function parseCommand(prompt, { sessionControls = SESSION_CONTROLS } = {}) {
   const raw = literalInput(prompt);

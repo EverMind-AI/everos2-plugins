@@ -1,9 +1,14 @@
+/**
+ * INVARIANT: Recording switches (`/off`, pause, `outside_projects`, `project_ids`)
+ * govern automatic hook recall/capture ONLY — never block MCP tools here based on
+ * `state.upload` or `state.paused`. MCP tools are restricted solely by scope isolation
+ * (bound project / `/personal`) and real-time server ACL.
+ */
 import { sessionBinding, switchHint } from "../memory/session-policy.js";
 import { applyConnectionScope, engineSessionIdFor, readStateDetail, connectionKey } from "#everos/session-store";
-import { COMMAND_PREFIX, SESSION_CONTROLS } from "../../ports/constants.js";
+import { COMMAND_PREFIX } from "../../ports/constants.js";
 
 const PERSONAL_TOOLS = new Set(["memory_search", "read", "raw_read", "memory_rule", "memory_rule_set"]);
-const PAUSED_READS = new Set(["memory_search", "read", "raw_read", "board", "current", "wiki_index", "wiki_read", "wiki_search", "task_brief", "tasks", "inbox", "cards"]);
 const concrete = (value) => value !== undefined && value !== null && value !== "";
 
 function foreignSessionFilter(filters, ownSession) {
@@ -24,11 +29,6 @@ function isOwnSessionRef(ref, confirmedOwn) {
   const prefix = trimmed.slice(0, colon).trim().toLowerCase();
   const target = trimmed.slice(colon + 1).trim();
   return prefix === "session" && target === confirmedOwn;
-}
-
-export function canReadWhilePaused(state, tool, session, turn) {
-  return Boolean(state.paused && session && state.requestedRead &&
-    typeof turn === "string" && turn.trim() && turn === state.requestedRead && PAUSED_READS.has(tool));
 }
 
 // Do not turn the presence of a project or a named tool into read access.
@@ -104,10 +104,7 @@ export function projectScopeFor(state, connection) {
 function mergePrivacyStates(ownState, parentState, connection) {
   const scopedOwn = projectScopeFor(ownState, connection);
   const scopedParent = projectScopeFor(parentState, connection);
-  const parentOff = !parentState.upload && !parentState.paused;
-  const ownOff = !ownState.upload && !ownState.paused;
   const upload = Boolean(ownState.upload && parentState.upload);
-  const paused = !upload && !parentOff && !ownOff && Boolean(ownState.paused || parentState.paused);
   const targetPaused = Boolean(
     ownState.targetPaused
     || parentState.targetPaused
@@ -165,9 +162,6 @@ function mergePrivacyStates(ownState, parentState, connection) {
     ...ownState,
     connKey: connection ?? ownState.connKey ?? parentState.connKey,
     upload,
-    paused,
-    // Never let a subagent ride a parent's single-turn read consent.
-    requestedRead: undefined,
     destination,
     targetPaused,
     boundProject,
@@ -197,11 +191,9 @@ function privacyEntryFingerprint(dataDir, sessionId, connection) {
   return {
     id: sessionId,
     ok: true,
-    missing: Boolean(detail.missing),
-    upload: Boolean(detail.state.upload),
-    paused: Boolean(detail.state.paused),
     privacyGen: detail.state.privacyGen ?? 0,
     destination,
+    personalConfirmed: Boolean(scoped.personalConfirmed),
     targetPaused: Boolean(detail.state.targetPaused || sessionBinding(detail.state, connection) === "pause"),
     effectiveProject,
   };
@@ -233,9 +225,9 @@ function collectPrivacySessionIds(session, { primary = true, parentSession = nul
 }
 
 /**
- * Snapshot own + ancestor privacy state (including existence and privacyGen) so
- * callers can reject in-flight requests whenever privacy flips (e.g. /off -> /on
- * or missing -> /personal) during a tool invocation.
+ * Snapshot own + ancestor tool-scope state so callers reject in-flight requests
+ * whenever scope boundaries change (e.g. `/personal`, project binding, target
+ * switch, or corrupt state) without aborting on automatic recording toggles.
  */
 export function toolPrivacySnapshot(dataDir, session, { primary = true, parentSession = null, connection = null } = {}) {
   return collectPrivacySessionIds(session, { primary, parentSession })
@@ -250,11 +242,8 @@ export function toolPrivacyChanged(before, after) {
     if (
       a.id !== b.id
       || a.ok !== b.ok
-      || a.missing !== b.missing
-      || a.upload !== b.upload
-      || a.paused !== b.paused
-      || a.privacyGen !== b.privacyGen
       || a.destination !== b.destination
+      || a.personalConfirmed !== b.personalConfirmed
       || a.targetPaused !== b.targetPaused
       || a.effectiveProject !== b.effectiveProject
     ) {
@@ -285,22 +274,17 @@ export function effectiveToolState(dataDir, session, { primary = true, parentSes
   return { ok: true, missing: false, state: merged };
 }
 
-// The host normalizes the tool name and supplies only the session and turn
-// it observed. A missing capability can never turn a full stop into a pause.
-export function toolDecision({ state, tool, args, session, turn, sessionControls, own, connection, primary = true }) {
+// The host normalizes the tool name and supplies only the session facts it
+// observed. Recording switches (`upload` / `paused`) never block MCP tools;
+// only corrupt state, scope isolation, target changes, and subagent role do.
+export function toolDecision({ state, tool, args, own, connection, primary = true }) {
   if (tool === "everos_status") {
     if (primary === false) return { deny: PRIMARY_REQUIRED.everos_status };
-    return { local: true };
+    if (!state) return { local: true };
+    const statusTargetPaused = Boolean(state.targetPaused || sessionBinding(state, connection) === "pause");
+    return statusTargetPaused ? { local: true } : { manage: true };
   }
   if (!state) return { deny: `EverOS: session state is unreadable; memory tools are paused. Run ${COMMAND_PREFIX}off or ${COMMAND_PREFIX}on to reset it.` };
-  if (!state.upload) {
-    if (!sessionControls || !state.paused) {
-      return { deny: `EverOS: upload is off for this session, so its memory tools are not used. The user can turn it on with ${COMMAND_PREFIX}on.` };
-    }
-    if (primary === false || !canReadWhilePaused(state, tool, session, turn)) {
-      return { deny: "EverOS: recording is paused. Only an explicit request to read authorized content is allowed." };
-    }
-  }
   const personal = state.destination === "personal";
   if (personal) {
     const deny = personalToolDenied(tool, args, state.personalConfirmed ? own : null);
@@ -312,17 +296,16 @@ export function toolDecision({ state, tool, args, session, turn, sessionControls
   if (primary === false && !isSubagentAllowedTool(tool)) {
     return { deny: PRIMARY_REQUIRED[tool] ?? SUBAGENT_WRITE_DENY };
   }
-  if (targetPaused) {
-    // A local picker can restore the original target. No other join input
-    // may reach redemption from a conversation on a previous target.
+  if (tool === "everos_join") {
+    // The private join path owns its input; never route it through projectToolInput
+    // or expose invitation codes as remote project tool arguments.
     return { manage: true };
   }
   return personal ? { personal: true } : { project: true };
 }
 
-export function authorizeTool(tool, args, session, config, turn, { primary = true, parentSession = null } = {}) {
-  const call = { tool, args, session, turn, sessionControls: SESSION_CONTROLS, primary };
-  if (tool === "everos_status") return toolDecision(call);
+export function authorizeTool(tool, args, session, config, _turn, { primary = true, parentSession = null } = {}) {
+  const call = { tool, args, primary };
   const id = session || "unknown";
   const connection = connectionKey(config);
   const detail = effectiveToolState(config.dataDir, id, { primary, parentSession, connection });

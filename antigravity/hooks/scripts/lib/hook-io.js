@@ -293,7 +293,7 @@ function normalizeAgyInput(raw, eventName) {
   let callMcpTool = null;
   // Antigravity invokes non-eager MCP tools via lazy `call_mcp_tool` with
   // `{ ServerName, ToolName, Arguments }` inside args. Unwrap so PreToolUse
-  // guard enforces /everos:off and /everos:personal and can inject everos_join cwd.
+  // guard enforces /everos:personal and scope isolation, and can inject everos_join cwd.
   if (toolName === "call_mcp_tool" && toolInput && typeof toolInput === "object" && !Array.isArray(toolInput)) {
     const server = toolInput.ServerName ?? toolInput.serverName ?? toolInput.server_name ?? "";
     const inner = toolInput.ToolName ?? toolInput.toolName ?? toolInput.tool_name ?? "";

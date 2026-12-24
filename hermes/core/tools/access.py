@@ -1,10 +1,15 @@
-"""Decide whether a requested operation may run and what local context it may send."""
+"""Decide whether a requested operation may run and what local context it may send.
+
+INVARIANT: Recording switches (`/off`, pause, `outside_projects`, `project_ids`)
+govern automatic hook recall/capture ONLY — never block MCP tools here based on
+`state["upload"]`. MCP tools are restricted solely by scope isolation
+(bound project / `/personal` / target switch / subagent role) and real-time server ACL.
+"""
 
 from __future__ import annotations
 
 from typing import Any
 
-from ..memory.guard import permits_request
 from .permissions import personal_tool_denial
 from .routing import ToolCall, bind_call
 
@@ -96,15 +101,31 @@ def project_activity_allowed(state: dict[str, Any], *, primary: bool) -> bool:
     )
 
 
-def same_tool_context(before: dict[str, Any], current: dict[str, Any]) -> bool:
-    """Re-opening the client must not authorize a previously prepared request."""
+def same_tool_context(
+    before: dict[str, Any],
+    current: dict[str, Any],
+    *,
+    allow_target_paused: bool = False,
+) -> bool:
+    """Re-opening the client must not authorize a request across scope changes."""
+    target_ok = (
+        bool(before.get("target_paused")) == bool(current.get("target_paused"))
+        if allow_target_paused
+        else not current.get("target_paused")
+    )
+    identity_ok = (
+        current.get("identity") == before["identity"]
+        if before.get("identity")
+        else current.get("connection") == before.get("connection")
+        and not current.get("identity")
+    )
     return (
-        permits_request(current, before["privacy_gen"])
-        and (
-            not before.get("identity") or current.get("identity") == before["identity"]
-        )
+        target_ok
+        and identity_ok
         and current["engine_id"] == before["engine_id"]
         and current["destination"] == before["destination"]
+        and bool(before.get("personal_confirmed"))
+        == bool(current.get("personal_confirmed"))
         and all(
             (key in before) == (key in current) and before.get(key) == current.get(key)
             for key in ("project_id", "initial_project")
@@ -127,8 +148,9 @@ def decide_tool_access(
 ) -> ToolCall:
     """Use trusted session facts only. The service still checks project permissions.
 
-    Pausing automatic recording alone does not prohibit an explicit read.
-    A user-disabled session, in contrast, allows only local status reporting.
+    Automatic recording switches (`upload`) never disable explicit tool calls;
+    only scope isolation (`/personal`, bound project, target switch, subagent
+    role) and server ACL govern tool access.
     """
     if not primary and tool == "everos_status":
         return ToolCall(
@@ -138,17 +160,10 @@ def decide_tool_access(
             reason="primary_required",
         )
     effective = effective_state(state, parent_state, primary=primary)
-    if tool == "everos_status" and (
-        effective.get("upload") is not True or effective.get("target_paused")
-    ):
-        return ToolCall({}, False, omit_workspace=True, reason="local_status")
-    if effective.get("upload") is not True:
-        return ToolCall(
-            {},
-            False,
-            denial="EverOS: upload is off; the user can resume with /everos:on.",
-            reason="upload_off",
-        )
+    if tool == "everos_status":
+        if effective.get("target_paused"):
+            return ToolCall({}, False, omit_workspace=True, reason="local_status")
+        return ToolCall({}, False, omit_workspace=True, reason="allowed")
     denial = personal_tool_denial(
         tool, arguments, effective, own_session if primary else ""
     )

@@ -202,7 +202,7 @@ function injectContextIntoMessages(messages, contextText) {
  * - `ctx.commands.register`: exposes five human controls without a model turn
  * - `ctx.sessionQuery.readSession`: reads complete durable history for sync and privacy floors
  * - `agent/pre-step` (waterfall): intercepts legacy control text & injects recalled context
- * - `tools/pre-execute` (waterfall): enforces `/everos:off`, `/everos:personal`, and fail-closed guard
+ * - `tools/pre-execute` (waterfall): enforces `/everos:personal`, scope isolation, and fail-closed guard
  * - `session/event`: buffers `user/message`, `assistant/message`, `tool/result`, compaction events,
  *   and writes turns on `turn/end`
  * - `session/flush` & `agent/disposed`: awaits pending writes; seals session & ends live activity on dispose
@@ -465,7 +465,7 @@ export function apply(ctx) {
   };
 
   const controls = {
-    off: "Stop uploading this session to EverOS",
+    off: "Stop EverOS automatic recall and saving for this session",
     on: "Resume EverOS for new messages in this session",
     personal: "Keep this session in personal memory only",
     profile: "List, select, add or remove saved EverOS connections",

@@ -245,7 +245,7 @@ def register(ctx: Any) -> None:
     if not callable(register_command):
         return
     descriptions = {
-        "off": "Stop this session's EverOS recall, uploading, and memory tools.",
+        "off": "Pause this session's automatic EverOS recall and uploading.",
         "on": "Resume EverOS from your next message without backfilling history.",
         "personal": "Lock an unbound session to personal memory.",
         "status": "Show this session's EverOS upload and destination settings.",

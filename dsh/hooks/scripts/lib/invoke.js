@@ -7,7 +7,7 @@ import { resumeApplications } from "./claim-credential.js";
 import { afterProjectRead } from "./onboarding-outcome.js";
 import { resolveAnchors } from "./anchors.js";
 import { onboarding } from "./connect.js";
-import { ensureSessionDetail } from "./session.js";
+import { automaticDecision, ensureSessionDetail } from "./session.js";
 import { projectToolInput } from "./project-tools.js";
 import { authorizeTool, effectiveToolState, isSubagentAllowedTool, projectScopeFor, toolPrivacyChanged, toolPrivacySnapshot } from "./tool-access.js";
 import { searchInput } from "./search.js";
@@ -20,7 +20,7 @@ export async function prepareProjectUse({ config, tool, args, session, turn, sig
   const current = () => authorizeTool(tool, args, session, config, turn, { primary, parentSession });
   const access = current();
   const id = args?.project_id;
-  if (!primary || access.deny || access.local || typeof id !== "string" || !id.trim() || id === "current" || id === "*") {
+  if (!primary || tool === "everos_status" || access.deny || access.local || typeof id !== "string" || !id.trim() || id === "current" || id === "*") {
     return { config, access };
   }
   const pending = "Access has not been verified. Check everos_status. Do not reapply.";
@@ -48,7 +48,98 @@ export async function callEngineMcp(config, cwd, toolName, args, signal) {
 }
 
 function hasEngineSession(state) {
-  return Boolean(state?.wrote || state?.hasEngineTurns || state?.personalConfirmed);
+  return Boolean(state?.wrote || state?.hasEngineTurns || state?.personalConfirmed || state?.opened);
+}
+
+/**
+ * Shared 404 calling-session repair helper used by both native `invokeSessionTool`
+ * and stdio `repairMissingBridgeSession`. Never opens a recording session when
+ * recording is off (`uploadOff`) or project automatic recording is `read_only` /
+ * `project_off`; instead falls back once to a pinned `project_id` call without
+ * the nonexistent session field.
+ */
+async function attemptMissingSessionRepair({
+  config,
+  tool,
+  input,
+  hostSessionId,
+  cwd,
+  signal,
+  entryGen,
+  ownSession,
+  primary,
+  parentSession = null,
+  uploadOff = false,
+}) {
+  const sessionField = tool === "memory_search" ? "caller_session_id" : "session";
+  let stripMissingSession = uploadOff;
+  if (!uploadOff) {
+    const connScoped = ensureConnectionScope(config.dataDir, hostSessionId, config);
+    if (!connScoped.ok) return { repaired: false };
+    const repairClient = createClient(config);
+    const repairSignal = signal ?? AbortSignal.timeout(MCP_CALL_TIMEOUT_MS);
+    try {
+      const decision = await automaticDecision(repairClient, {
+        hostSessionId,
+        dataDir: config.dataDir,
+        cwd: cwd ?? null,
+        signal: repairSignal,
+        expectedPrivacyGen: entryGen,
+      });
+      if (decision.destination) {
+        await ensureSessionDetail(repairClient, {
+          hostSessionId,
+          dataDir: config.dataDir,
+          cwd: cwd ?? null,
+          memory: config.memory,
+          signal: repairSignal,
+          debug: () => {},
+          permission: decision.destination,
+          expectedPrivacyGen: entryGen,
+          forceOpen: true,
+        });
+      } else if (decision.reason === "read_only" || decision.reason === "project_off") {
+        stripMissingSession = true;
+      } else {
+        const afterDecision = readStateDetail(config.dataDir, hostSessionId);
+        if (!afterDecision.ok || !afterDecision.state.upload || (afterDecision.state.privacyGen ?? 0) !== entryGen) {
+          return { repaired: false, privacyChanged: true };
+        }
+        return { repaired: false };
+      }
+    } catch {
+      return { repaired: false };
+    }
+  }
+  if (config.isCurrent && !config.isCurrent()) return { repaired: false, connectionChanged: true };
+  const afterDetail = readStateDetail(config.dataDir, hostSessionId);
+  if (
+    !afterDetail.ok
+    || afterDetail.state.targetPaused
+    || (afterDetail.state.privacyGen ?? 0) !== entryGen
+    || (uploadOff ? afterDetail.state.upload !== false : !afterDetail.state.upload)
+  ) {
+    return { repaired: false, privacyChanged: true };
+  }
+
+  // Drop a pre-rotation or purged own session ID from `input` only when it
+  // matched `ownSession`; foreign IDs never reach this line.
+  const retryInput = input?.[sessionField] === ownSession
+    ? Object.fromEntries(Object.entries(input).filter(([k]) => k !== sessionField))
+    : input;
+  const check = authorizeTool(tool, retryInput, hostSessionId, config, undefined, { primary, parentSession });
+  if (check.deny) return { repaired: false, deny: check.deny };
+  const retryScope = projectToolInput(tool, retryInput, hostSessionId, config, { primary, parentSession });
+  if (retryScope.deny) return { repaired: false, deny: retryScope.deny };
+  let retrySent = retryScope.updatedInput ?? retryInput;
+  if (stripMissingSession) {
+    if (!retrySent?.project_id) return { repaired: false };
+    const { [sessionField]: _omit, ...withoutSession } = retrySent;
+    retrySent = withoutSession;
+  } else if (!retrySent?.[sessionField]) {
+    return { repaired: false };
+  }
+  return { repaired: true, updatedInput: retrySent };
 }
 
 // Typed tool hosts have no raw protocol envelope. They pass validated inputs
@@ -56,8 +147,8 @@ function hasEngineSession(state) {
 export async function invokeSessionTool(toolName, args, { config, cwd, hostSessionId, signal, primary = true, parentSession = null }) {
   const connKey = connectionKey(config);
   const detail = effectiveToolState(config.dataDir, hostSessionId || "unknown", { primary, parentSession, connection: connKey });
-  if (!detail.ok || !detail.state.upload) {
-    return { ok: false, text: "EverOS: memory tools are paused for this session." };
+  if (!detail.ok) {
+    return { ok: false, text: "EverOS: session state is unreadable; memory tools are paused." };
   }
   const scopedState = projectScopeFor(detail.state, connKey);
   const effectiveCwd = scopedState.destination === "personal" ? null : cwd;
@@ -109,57 +200,40 @@ export async function invokeSessionTool(toolName, args, { config, cwd, hostSessi
     const sessionField = name === "memory_search" ? "caller_session_id" : "session";
     const entryGen = initialSnap[0]?.privacyGen ?? 0;
     const latestDetail = readStateDetail(config.dataDir, hostSessionId);
-    if (!latestDetail.ok || latestDetail.missing || !latestDetail.state.upload || (latestDetail.state.privacyGen ?? 0) !== entryGen) return res;
+    if (!latestDetail.ok || latestDetail.missing || latestDetail.state.targetPaused || (latestDetail.state.privacyGen ?? 0) !== entryGen) return res;
     const latest = projectScopeFor(latestDetail.state, connectionKey(config));
     if (!hasLocalProjectBinding(latest)) return res;
     const ownSession = latest.engineSessionId || sessionIdFor(hostSessionId);
     if (sent?.[sessionField] !== ownSession) return res;
     if (config.isCurrent && !config.isCurrent()) return { ok: false, text: "Connection changed. Retry the request." };
 
-    const connScoped = ensureConnectionScope(config.dataDir, hostSessionId, config);
-    if (!connScoped.ok) return res;
-    try {
-      await ensureSessionDetail(createClient(config), {
-        hostSessionId,
-        dataDir: config.dataDir,
-        cwd: effectiveCwd ?? null,
-        memory: config.memory,
-        signal: signal ?? AbortSignal.timeout(MCP_CALL_TIMEOUT_MS),
-        debug: () => {},
-      });
-    } catch {
-      return res;
-    }
-    if (config.isCurrent && !config.isCurrent()) return { ok: false, text: "Connection changed. Retry the request." };
-    const afterDetail = readStateDetail(config.dataDir, hostSessionId);
-    if (!afterDetail.ok || !afterDetail.state.upload || (afterDetail.state.privacyGen ?? 0) !== entryGen) {
-      return { ok: false, text: "EverOS: session privacy settings changed. Retry this request." };
-    }
-
-    // Drop a pre-rotation own session ID from `input` only when it matched
-    // `ownSession`; foreign IDs never reach this line.
-    const retryInput = input?.[sessionField] === ownSession
-      ? Object.fromEntries(Object.entries(input).filter(([k]) => k !== sessionField))
-      : input;
-    const check = authorizeTool(name, retryInput, hostSessionId, config, undefined, { primary, parentSession });
-    if (check.deny) return { ok: false, text: check.deny };
-    const retryScope = projectToolInput(name, retryInput, hostSessionId, config, { primary, parentSession });
-    if (retryScope.deny) return { ok: false, text: retryScope.deny };
-    const retrySent = retryScope.updatedInput ?? retryInput;
-    if (!retrySent?.[sessionField]) return res;
+    const repair = await attemptMissingSessionRepair({
+      config,
+      tool: name,
+      input,
+      hostSessionId,
+      cwd: effectiveCwd ?? null,
+      signal,
+      entryGen,
+      ownSession,
+      primary,
+      parentSession,
+      uploadOff: latestDetail.state.upload === false,
+    });
+    if (repair.connectionChanged) return { ok: false, text: "Connection changed. Retry the request." };
+    if (repair.privacyChanged) return { ok: false, text: "EverOS: session privacy settings changed. Retry this request." };
+    if (repair.deny) return { ok: false, text: repair.deny };
+    if (!repair.repaired || !repair.updatedInput) return res;
     const retrySnap = toolPrivacySnapshot(config.dataDir, hostSessionId || "unknown", {
       primary, parentSession, connection: connKey,
     });
     if ((retrySnap[0]?.privacyGen ?? 0) !== entryGen) {
       return { ok: false, text: "EverOS: session privacy settings changed. Retry this request." };
     }
-    return callProjectTool(name, retrySent, retrySnap);
+    return callProjectTool(name, repair.updatedInput, retrySnap);
   }
 
   if (toolName === "memory_search") {
-    if (!detail.ok || !detail.state.upload) {
-      return { ok: false, text: "EverOS: memory search is paused for this session." };
-    }
     const { input: cleaned, error } = searchInput(args, config);
     if (error) return { ok: false, text: error };
     if (!cleaned.project_id) delete cleaned.project_id;
@@ -200,7 +274,7 @@ export async function repairMissingBridgeSession({ config, tool, args, hostSessi
   if (!hostSessionId || !config?.url || !config?.key) return { repaired: false };
   const sessionField = tool === "memory_search" ? "caller_session_id" : "session";
   const latestDetail = readStateDetail(config.dataDir, hostSessionId);
-  if (!latestDetail.ok || latestDetail.missing || !latestDetail.state.upload) return { repaired: false };
+  if (!latestDetail.ok || latestDetail.missing || latestDetail.state.targetPaused) return { repaired: false };
   const entryGen = expectedPrivacyGen ?? (latestDetail.state.privacyGen ?? 0);
   if ((latestDetail.state.privacyGen ?? 0) !== entryGen) return { repaired: false, privacyChanged: true };
   const connKey = connectionKey(config);
@@ -212,34 +286,18 @@ export async function repairMissingBridgeSession({ config, tool, args, hostSessi
   if (args?.[sessionField] !== ownSession) return { repaired: false };
   if (config.isCurrent && !config.isCurrent()) return { repaired: false, privacyChanged: true };
 
-  const connScoped = ensureConnectionScope(config.dataDir, hostSessionId, config);
-  if (!connScoped.ok) return { repaired: false };
-  try {
-    await ensureSessionDetail(createClient(config), {
-      hostSessionId,
-      dataDir: config.dataDir,
-      cwd: cwd ?? null,
-      memory: config.memory,
-      signal: signal ?? AbortSignal.timeout(MCP_CALL_TIMEOUT_MS),
-      debug: () => {},
-    });
-  } catch {
-    return { repaired: false };
-  }
-  if (config.isCurrent && !config.isCurrent()) return { repaired: false, privacyChanged: true };
-  const afterDetail = readStateDetail(config.dataDir, hostSessionId);
-  if (!afterDetail.ok || !afterDetail.state.upload || (afterDetail.state.privacyGen ?? 0) !== entryGen) {
-    return { repaired: false, privacyChanged: true };
-  }
-
-  const retryInput = args?.[sessionField] === ownSession
-    ? Object.fromEntries(Object.entries(args).filter(([k]) => k !== sessionField))
-    : args;
-  const check = authorizeTool(tool, retryInput, hostSessionId, config, undefined, { primary: true });
-  if (check.deny) return { repaired: false, deny: check.deny };
-  const retryScope = projectToolInput(tool, retryInput, hostSessionId, config, { primary: true });
-  if (retryScope.deny) return { repaired: false, deny: retryScope.deny };
-  const retrySent = retryScope.updatedInput ?? retryInput;
-  if (!retrySent?.[sessionField]) return { repaired: false };
-  return { repaired: true, updatedInput: retrySent };
+  const repair = await attemptMissingSessionRepair({
+    config,
+    tool,
+    input: args,
+    hostSessionId,
+    cwd: cwd ?? null,
+    signal,
+    entryGen,
+    ownSession,
+    primary: true,
+    uploadOff: latestDetail.state.upload === false,
+  });
+  if (repair.connectionChanged) return { repaired: false, privacyChanged: true };
+  return repair;
 }

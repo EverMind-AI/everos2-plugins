@@ -110,8 +110,17 @@ export function createClient(config) {
       }
       return result;
     },
-    async me(signal) {
-      const me = await call("GET", "/me", undefined, signal, true);
+    async me(signal, options = null) {
+      const include = [];
+      if (options?.assistantScope) include.push("assistant_scope");
+      if (options?.anchors) include.push("anchors");
+      const sessionId = typeof options?.sessionId === "string" && options.sessionId ? options.sessionId : null;
+      if (sessionId) include.push("session");
+      const qs = new URLSearchParams();
+      if (include.length) qs.set("include", include.join(","));
+      if (sessionId) qs.set("session_id", sessionId);
+      const path = qs.size ? `/me?${qs}` : "/me";
+      const me = await call("GET", path, undefined, signal, true);
       if ((config.subject || config.spaceId) && !sameIdentity(config, me)) {
         throw new EverosError(403, "IDENTITY_MISMATCH", "Could not verify the saved connection.");
       }

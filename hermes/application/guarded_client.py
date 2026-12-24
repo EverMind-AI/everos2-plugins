@@ -8,24 +8,41 @@ from typing import Any
 from ..core.connection.sessions import belongs_to_session, session_id_for
 from ..core.memory.guard import permits_request, prepare_batch
 from ..core.memory.rotation import next_attempt
+from ..core.project.destination import embedded_session
+from ..core.tools.access import same_tool_context
 from ..ports.memory import ControlBlockedError, PermissionLostError, SessionStore
 
 
 class GuardedClient:
     """Fence every provider HTTP operation against the user's latest command."""
 
-    def __init__(self, client: Any, controls: SessionStore, generation: int) -> None:
+    def __init__(
+        self,
+        client: Any,
+        controls: SessionStore,
+        generation: int,
+        *,
+        require_upload: bool = True,
+        expected_scope: dict[str, Any] | None = None,
+    ) -> None:
         self._client = client
         self._controls = controls
         self._generation = generation
+        self._require_upload = require_upload
+        self._expected_scope = expected_scope
         self.url, self.key = client.url, client.key
         self._subject = controls.subject
 
+    def _permits(self, state: dict[str, Any]) -> bool:
+        if self._require_upload:
+            return permits_request(state, self._generation)
+        if self._expected_scope is None:
+            return False
+        return same_tool_context(self._expected_scope, state)
+
     def capture_state(self, session_id: str) -> dict[str, Any]:
         state = self._controls.read()
-        if self._controls.session_id != session_id or not permits_request(
-            state, self._generation
-        ):
+        if self._controls.session_id != session_id or not self._permits(state):
             raise ControlBlockedError("Session privacy settings changed.")
         return state
 
@@ -41,6 +58,11 @@ class GuardedClient:
                 if recording_hashes is not None:
                     state["recording_hashes"] = recording_hashes
                 self._controls.save(state)
+            if (
+                self._expected_scope is not None
+                and "initial_project" not in self._expected_scope
+            ):
+                self._expected_scope["initial_project"] = state["initial_project"]
             return state["initial_project"]
 
     def confirm_original_project(self, project: str, hashes: list[str]) -> None:
@@ -185,7 +207,14 @@ class GuardedClient:
         state["engine_id"] = session_id
         state["project_id"] = project
         state["personal_confirmed"] = state["destination"] == "personal"
+        state["opened"] = True
         self._controls.save(state)
+        if self._expected_scope is not None:
+            self._expected_scope["engine_id"] = session_id
+            self._expected_scope["project_id"] = project
+            self._expected_scope["personal_confirmed"] = (
+                state["destination"] == "personal"
+            )
 
     def confirm_existing(
         self, session_id: str, project: str | None, result: dict[str, Any]
@@ -203,7 +232,7 @@ class GuardedClient:
         kwargs: dict[str, Any],
         state: dict[str, Any],
     ) -> None:
-        if not self._current() or not permits_request(state, self._generation):
+        if not self._current() or not self._permits(state):
             raise ControlBlockedError("Session privacy settings changed.")
         if name in ("search", "add_messages") and state.get("recording_pause"):
             raise ControlBlockedError("The original conversation is paused.")
@@ -244,6 +273,12 @@ class GuardedClient:
                 or kwargs.get("project_id") != state["project_id"]
             ):
                 raise ControlBlockedError("The session changed before recall.")
+        if (
+            name == "me"
+            and kwargs.get("session_id")
+            and not belongs_to_session(self._controls.session_id, kwargs["session_id"])
+        ):
+            raise ControlBlockedError("The requested conversation changed.")
         if name in ("get_session", "get_session_messages"):
             sid = args[0] if args else kwargs.get("session_id")
             if not belongs_to_session(self._controls.session_id, sid) or (
@@ -254,6 +289,14 @@ class GuardedClient:
             if "project_id" not in state:
                 raise ControlBlockedError("The session has not been confirmed.")
             self._validate_session(state, kwargs["session_id"], state["project_id"])
+            if "project_id" in kwargs and kwargs["project_id"] != state["project_id"]:
+                raise ControlBlockedError(
+                    "The requested session or destination changed."
+                )
+            if state["project_id"] is not None:
+                kwargs["project_id"] = state["project_id"]
+            else:
+                kwargs.pop("project_id", None)
             rows = prepare_batch(
                 state, kwargs["session_id"], kwargs.get("messages", [])
             )
@@ -288,8 +331,10 @@ class GuardedClient:
                 state["sent"][row["message_id"]] = row["timestamp"]
                 state["pending"].pop(row["message_id"], None)
             self._controls.save(state)
-        if not same_connection or not permits_request(state, self._generation):
-            raise ControlBlockedError("Session privacy settings changed.")
+        if not same_connection or not self._permits(state):
+            raise ControlBlockedError(
+                "Session privacy settings changed.", after_send=True
+            )
         if name == "recording_check":
             if (
                 state.get("recording_pause") == "pending_approval"
@@ -318,6 +363,16 @@ class GuardedClient:
             and result["project_id"] is not None
         ):
             raise ControlBlockedError("Session destination changed.")
+        if name == "me" and kwargs.get("session_id") and isinstance(result, dict):
+            want_sid = session_id_for(kwargs["session_id"])
+            _, sess = embedded_session(result, want_sid)
+            if sess is not None and (
+                "project_id" in state
+                and sess["project_id"] != state["project_id"]
+                or state["destination"] == "personal"
+                and sess["project_id"] is not None
+            ):
+                raise ControlBlockedError("Session destination changed.")
         return result
 
     def __getattr__(self, name: str) -> Any:
@@ -364,7 +419,7 @@ class GuardedClient:
                         )
                     self._subject = subject
                 if not self._current():
-                    raise ControlBlockedError("Connection changed.")
+                    raise ControlBlockedError("Connection changed.", after_send=True)
                 with self._controls.locked() as current:
                     return self._finish(name, kwargs, result, current)
 

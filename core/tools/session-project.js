@@ -92,7 +92,7 @@ export async function assignSessionProject({
         ...cur, connKey, destination: "project", boundProject: project, project,
         privacyGen, protectHistory: true, hadOffGap: true, prompts: {}, turnAuth: {},
         transcriptPath: path, privacyFloor: floor ? { ...floor, privacyGen } : undefined,
-        allowedTurns: undefined, allowedTurnsPath: undefined, requestedRead: undefined,
+        allowedTurns: undefined, allowedTurnsPath: undefined,
       };
     }, { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS });
     if (!saved.ok) return refuse("unverified");

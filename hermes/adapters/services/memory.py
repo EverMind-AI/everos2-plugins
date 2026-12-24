@@ -10,10 +10,15 @@ from typing import Any, Literal
 
 from ...core.connection.addresses import _origin
 from ...core.connection.identity import valid_subject_id
-from ...core.connection.sessions import session_id_for
+from ...core.connection.sessions import session_id_for, valid_client_id
 from ...core.memory.scope import valid_scope
 from ...core.project.access import recording_pause
-from ...core.project.anchors import anchor_key, matched_destination, valid_anchor_hashes
+from ...core.project.anchors import (
+    anchor_key,
+    matched_destination,
+    valid_anchor_hashes,
+    valid_project_anchors,
+)
 from ...infra.git import resolve_anchors
 from ...infra.http import _http_json
 from ...ports.client import (
@@ -156,9 +161,28 @@ class Everos2Client:
     ) -> dict[str, Any]:
         return self._api(method, route, body=body, identity_headers={}, timeout=timeout)
 
-    def me(self, *, timeout: float = SHORT_TIMEOUT_S) -> dict[str, Any]:
+    def me(
+        self,
+        *,
+        timeout: float = SHORT_TIMEOUT_S,
+        assistant_scope: bool = False,
+        anchors: bool = False,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
         headers: dict[str, str] = {}
-        res = self._api("GET", "/me", timeout=timeout, identity_headers=headers)
+        includes: list[str] = []
+        if assistant_scope:
+            includes.append("assistant_scope")
+        if anchors:
+            includes.append("anchors")
+        params: dict[str, str] = {}
+        if session_id:
+            includes.append("session")
+            params["session_id"] = session_id_for(session_id)
+        if includes:
+            params["include"] = ",".join(includes)
+        path = f"/me?{urllib.parse.urlencode(params)}" if params else "/me"
+        res = self._api("GET", path, timeout=timeout, identity_headers=headers)
         if not isinstance(res, dict):
             return {}
         subject = res.get("subject")
@@ -200,10 +224,7 @@ class Everos2Client:
     ) -> tuple[str | None, list[str] | None]:
         if not anchors:
             raise EverosError("The current folder is unknown")
-        if any(
-            not isinstance(pid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pid)
-            for pid in visible
-        ):
+        if any(not valid_client_id(pid) for pid in visible):
             raise EverosError("Could not verify the project list")
         # Include read-only projects. They must never fall through to personal memory.
         matches: dict[str, set[str]] = {a: set() for a in anchors}
@@ -211,23 +232,14 @@ class Everos2Client:
             project = self._api(
                 "GET", "/projects/" + urllib.parse.quote(pid, safe=""), timeout=timeout
             )
-            if (
-                not isinstance(project, dict)
-                or project.get("id") != pid
-                or not isinstance(project.get("anchors"), list)
-                or project.get("has_more")
-                or project.get("next_cursor")
-            ):
+            project_anchors = (
+                valid_project_anchors(project)
+                if isinstance(project, dict) and project.get("id") == pid
+                else None
+            )
+            if project_anchors is None:
                 raise EverosError("Could not verify the project's anchors")
-            for anchor in project["anchors"]:
-                if (
-                    not isinstance(anchor, dict)
-                    or anchor.get("kind") not in ("path", "git_remote")
-                    or not isinstance(anchor.get("value"), str)
-                    or not anchor["value"].strip()
-                    or len(anchor["value"]) > 512
-                ):
-                    raise EverosError("Could not verify the project's anchors")
+            for anchor in project_anchors:
                 match = matches.get(anchor_key(anchor["kind"], anchor["value"].strip()))
                 if match is not None:
                     match.add(pid)
@@ -456,6 +468,7 @@ class Everos2Client:
         *,
         session_id: str,
         messages: list[dict[str, Any]],
+        project_id: str | None = None,
         end_of_session: bool = False,
         timeout: float = DEFAULT_TIMEOUT_S,
     ) -> dict[str, Any]:
@@ -463,6 +476,8 @@ class Everos2Client:
             "session_id": session_id_for(session_id),
             "messages": messages,
         }
+        if isinstance(project_id, str) and project_id.strip():
+            body["project_id"] = project_id
         if end_of_session:
             body["end_of_session"] = True
         res = self._api("POST", "/memories/add", body=body, timeout=timeout)
@@ -569,8 +584,22 @@ class MemoryOperations:
     def identity(self) -> Record:
         return results.identity(self._client.identity())
 
-    def me(self, *, timeout: float = SHORT_TIMEOUT_S) -> Record:
-        return results.identity(self._client.me(timeout=timeout))
+    def me(
+        self,
+        *,
+        timeout: float = SHORT_TIMEOUT_S,
+        assistant_scope: bool = False,
+        anchors: bool = False,
+        session_id: str | None = None,
+    ) -> Record:
+        return results.identity(
+            self._client.me(
+                timeout=timeout,
+                assistant_scope=assistant_scope,
+                anchors=anchors,
+                session_id=session_id,
+            )
+        )
 
     def assistant_scope(self, *, timeout: float = SHORT_TIMEOUT_S) -> Record:
         return results.scope(self._client.assistant_scope(timeout=timeout))

@@ -24,11 +24,26 @@ def guarded_client(
     )
 
 
+def tool_client(
+    service: ServiceAdapter, cfg: ClientConfig, controls: SessionStore, state: Record
+) -> GuardedClient:
+    """Scope-fenced client for explicit tool calls independent of recording switches."""
+    if not cfg.connected or state.get("target_paused"):
+        raise ControlBlockedError("Session is not available.")
+    return GuardedClient(
+        service.client(cfg.url, cfg.key),
+        controls,
+        state["privacy_gen"],
+        require_upload=False,
+        expected_scope=dict(state),
+    )
+
+
 def subagent_read_client(
     service: ServiceAdapter, cfg: ClientConfig, state: Record
 ) -> Any:
     """Lockless read-only client for subagent queries without mutating disk state."""
-    if not cfg.connected or not permits_request(state, state["privacy_gen"]):
+    if not cfg.connected or state.get("target_paused"):
         raise ControlBlockedError("Session is not available.")
     return service.client(cfg.url, cfg.key)
 

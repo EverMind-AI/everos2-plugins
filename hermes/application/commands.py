@@ -107,7 +107,7 @@ def run_session_command(
             return Result("message", pair["message"]) if pair else Result("onboarding")
         checked = guarded_client(ports.service, cfg, controls, state)
         try:
-            identity = checked.identity()
+            identity = checked.me(assistant_scope=True)
             if identity.get("management"):
                 return Result("owner")
             if not matches_client(identity, cfg):

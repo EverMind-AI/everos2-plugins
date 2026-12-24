@@ -42,9 +42,10 @@ const PERSONAL_GUIDANCE = "This session is now personal-only. Cancel any earlier
 
 /** Where this session goes, in one line: SessionStart shows it, `status` answers with it. */
 export function statusLine(state, config) {
-  if (state.paused) return pausedLine(config);
   if (config.needsApproval || config.profileError) return onboarding(config);
-  const project = state.destination === "project" ? state.boundProject : state.project;
+  const project = state.destination === "project" ? state.boundProject
+    : state.project === null ? null
+    : (state.project ?? (state.initialProject === null ? null : state.initialProject ? { id: state.initialProject } : undefined));
   const label = displayName(project, config?.key) || "name unavailable";
   const where = state.destination === "personal" ? "personal (manually locked)"
     : state.destination === "project" ? `project ${label} (manually locked)`
@@ -52,21 +53,16 @@ export function statusLine(state, config) {
     : project === null ? "personal (auto-resolved; no matching project)"
     : "unbound/auto (not resolved)";
   const switchHint = state.upload ? `${typed("off")} stops uploading.`
-    : `This session is not uploaded; nothing of it leaves this machine. ${typed("on")} uploads it again.`;
+    : `Automatic recall and saving are off; explicit memory tools remain available within session scope. ${typed("on")} turns it back on.`;
   const uploadLine = `EverOS: upload is ${state.upload ? "on" : "off"}; destination: ${where}. ${switchHint}`;
   return config ? uploadLine + "\n" + capabilityLine(state.upload ? state : { writeMode: state.writeMode }, config) : uploadLine;
 }
 
-function pausedLine(config) {
-  return useChinese(config)
-    ? "EverOS 已暂停本次对话的自动记忆。你仍可主动查询有权限的内容。说「恢复记录」即可从下一条消息继续，暂停期间的内容不会被保存。"
-    : "EverOS: automatic memory is paused for this conversation. You can still ask to read authorized content. Say \u201cresume recording\u201d to continue from the next message. Paused messages stay private.";
-}
-
-async function off(hostSessionId, { config, debug }, pauseOnly = false) {
+async function off(hostSessionId, { config, debug }) {
   // Persist the switch BEFORE acknowledging or sealing so concurrent hooks
-  // immediately stop sending. EVERY explicit /off advances `privacyGen` even
-  // when already off, so an earlier-started async /sync or /on loses its CAS.
+  // immediately stop sending. EVERY explicit /off (or natural-language pause)
+  // advances `privacyGen` even when already off, so an earlier-started async
+  // /sync or /on loses its CAS.
   let wasWrote = false;
   let alreadyOff = false;
   const res = mutateState(
@@ -74,39 +70,23 @@ async function off(hostSessionId, { config, debug }, pauseOnly = false) {
     hostSessionId,
     (cur, meta) => {
       alreadyOff = meta.loadedOk && !cur.upload;
-      // A pause request cannot weaken a previous full off or unreadable state.
-      if (pauseOnly && !meta.loadedOk) return null;
-      if (pauseOnly && alreadyOff && !cur.paused) {
-        // Preserve full-off (do not downgrade to paused) and preserve any
-        // pending `syncIntent` for a later explicit `/sync` retry, while still
-        // advancing `privacyGen` so an in-flight deferred-upload `/sync` loses
-        // its CAS and stays off.
-        const next = { ...cur, privacyGen: (cur.privacyGen ?? 0) + 1 };
-        delete next.allowedTurns;
-        delete next.allowedTurnsPath;
-        return next;
-      }
       wasWrote = !alreadyOff && cur.wrote === true;
       const next = {
         ...cur,
         upload: false,
-        paused: pauseOnly,
-        requestedRead: undefined,
-        ...(pauseOnly ? { protectHistory: true } : {}),
         privacyGen: (cur.privacyGen ?? 0) + 1,
         hadOffGap: true,
       };
       delete next.allowedTurns;
       delete next.allowedTurnsPath;
-      delete next.syncIntent;
+      if (!alreadyOff) delete next.syncIntent;
       return next;
     },
-    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS, allowCorruptReset: !pauseOnly },
+    { timeoutMs: STATE_COMMAND_LOCK_TIMEOUT_MS, allowCorruptReset: true },
   );
   if (!res.ok) {
     return "EverOS: could not save the upload-off switch (session state is busy or unwritable). Please retry.";
   }
-  if (pauseOnly && res.state.paused) return pausedLine(config);
   if (alreadyOff) {
     return `EverOS: upload is already off for this session. ${typed("on")} turns it back on.`;
   }
@@ -130,16 +110,12 @@ async function off(hostSessionId, { config, debug }, pauseOnly = false) {
       kept = "What it sent before stays; the engine extracts it once the session has been quiet a while.";
     }
   }
-  return `EverOS: upload is off for this session. From now on nothing of it is sent: no recall, no saving, no memory tools. ${kept} ${typed("on")} turns it back on.`;
+  return `EverOS: upload is off for this session. Automatic recall and saving are paused; explicit memory tools remain available within session scope. ${kept} ${typed("on")} turns it back on.`;
 }
 
-async function on(hostSessionId, input, { config }, resumeOnly = false) {
+async function on(hostSessionId, input, { config }) {
   const pre = readStateDetail(config.dataDir, hostSessionId);
   const wasUnreadable = !pre.ok;
-  if (resumeOnly && !pre.state.paused) {
-    return pre.ok && pre.state.upload ? "EverOS: automatic recording is not paused locally. Connection permissions still apply."
-      : "EverOS: memory is fully off. Only the explicit upload-on command can reset it.";
-  }
   const entryPrivacyGen = pre.ok ? (pre.state.privacyGen ?? 0) : null;
   const transcriptPath = sessionEvent(input).transcript ?? (pre.ok ? pre.state.transcriptPath : null);
   const floor = await transcriptFloor(transcriptPath);
@@ -185,9 +161,6 @@ async function on(hostSessionId, input, { config }, resumeOnly = false) {
     return "EverOS: could not save the upload-on switch (session state is busy or unwritable). Please retry.";
   }
   if (!res.written) return "EverOS: upload is already on for this session.";
-  if (resumeOnly) return useChinese(config)
-    ? "EverOS 已解除本次对话的暂停。从下一条消息起，验证权限后才会继续记录。暂停期间的内容不会被保存。"
-    : "EverOS: this conversation resumes from your next message, subject to permission checks. No paused messages will be sent.";
   return "EverOS: upload is on again for this session, from your next message, in the same session. What was said while it was off is not sent.";
 }
 
@@ -372,8 +345,6 @@ async function sync(hostSessionId, command, input, { config, debug }) {
           upload: preState.upload,
           privacyGen: expectedGen + 1,
         };
-        if (preState.paused !== undefined) next.paused = preState.paused;
-        else delete next.paused;
         if (preState.privacyFloor !== undefined) {
           const floorWasLive = preState.privacyFloor?.privacyGen === (preState.privacyGen ?? 0);
           next.privacyFloor = floorWasLive
@@ -534,8 +505,8 @@ export async function runCommand(command, input, ctx) {
     web: () => webLogin(command, input, ctx),
     off: () => off(hostSessionId, ctx),
     on: () => on(hostSessionId, input, ctx),
-    pause: () => off(hostSessionId, ctx, true),
-    resume: () => on(hostSessionId, input, ctx, true),
+    pause: () => off(hostSessionId, ctx),
+    resume: () => on(hostSessionId, input, ctx),
     status: () => status(hostSessionId, { ...ctx, primary, parentSession }, event.cwd),
     personal: () => personal(hostSessionId, input, ctx),
     sync: () => sync(hostSessionId, command, input, ctx),

@@ -12,7 +12,7 @@ const operations = [
 export function memoryOperations(client) {
   const view = Object.fromEntries(operations.map(name => [name, client[name]]));
   view.identity = async signal => identityResult(await client.identity(signal));
-  view.me = async signal => identityResult(await client.me(signal));
+  view.me = async (signal, options) => identityResult(await client.me(signal, options));
   view.listJoinRequests = async signal => ownApplications(await client.listJoinRequests(signal));
   view.assistantScope = async signal => scopeResult(await client.assistantScope(signal));
   view.changeRecording = async (update, signal) => scopeResult(await client.changeRecording(update, signal));

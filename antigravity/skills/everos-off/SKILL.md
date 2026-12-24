@@ -1,6 +1,6 @@
 ---
 name: everos-off
-description: "Stop uploading and recalling memory for this session. Already uploaded memory remains. Only use when the user explicitly selects this control."
+description: "Stop automatic memory upload and recall for this session (explicit MCP tools remain available within session scope). Already uploaded memory remains. Only use when the user explicitly selects this control."
 ---
 
 This is the human-invoked `/everos-off` control. The EverOS PreInvocation hook executes it for the current conversation and displays the result before any model call.

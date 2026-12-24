@@ -48,7 +48,7 @@ them. Each command requires the current Hermes session ID.
 
 | Command | Behavior |
 | --- | --- |
-| `/everos:off` | Stops this session's recall, capture, sealing, consolidation and memory tools. Already uploaded messages remain. An already-started request is drained and an existing uploaded session is sealed before acknowledgement; its recall result is discarded. |
+| `/everos:off` | Stops this session's automatic recall, capture, sealing, and consolidation (explicit tools remain available within session scope). Already uploaded messages remain. An already-started request is drained and an existing uploaded session is sealed before acknowledgement; its recall result is discarded. |
 | `/everos:on` | Resumes from the next user message. Messages from the off period are skipped. |
 | `/everos:personal` | Locks an unbound or already-personal session to personal memory, without enabling upload or backfilling. Refuses a session already bound to a project. Project/team tools are disabled. |
 | `/everos:profile list` | Review saved identities without showing keys. Use `here NAME` only for Hermes, `default NAME` for the default, `add here` followed by a personal connection code or invitation from the requested service for separate access (`add here connect` uses the configured sign-in website), `remove NAME` to review removal or `cancel` to cancel the request. Only the user may choose. |

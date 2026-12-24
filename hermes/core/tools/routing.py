@@ -25,7 +25,6 @@ class ToolCall:
     reason: Literal[
         "allowed",
         "local_status",
-        "upload_off",
         "target_paused",
         "personal_only",
         "primary_required",
@@ -109,8 +108,20 @@ def bind_call(
             args, scoped, project, denial=_MISMATCH, reason="target_mismatch"
         )
     args["project_id"] = project
+    has_remote_session = opened or bool(
+        state.get("sent")
+        or state.get("opened")
+        or (
+            destination == "auto"
+            and "project_id" in state
+            and "privacy_parent" not in state
+        )
+    )
     if tool != "memory_audit" and can_send:
-        args[field] = own_session
+        if state.get("upload", True) or has_remote_session:
+            args[field] = own_session
+        else:
+            args.pop(field, None)
     return ToolCall(args, scoped, project)
 
 
@@ -139,6 +150,26 @@ def may_repair(state: dict[str, Any], generation: int, *, primary: bool = True) 
             "auto",
         )
     )
+
+
+def may_strip_missing_session(
+    state: dict[str, Any], generation: int, *, primary: bool = True
+) -> bool:
+    """When upload is off, an already-opened remote session that was purged may
+    retry once with pinned project_id and without the missing session ID,
+    never opening a new recording session."""
+    return (
+        primary
+        and not state.get("upload", True)
+        and not state.get("target_paused")
+        and state["privacy_gen"] == generation
+        and state["destination"] in ("project", "auto")
+    )
+
+
+def policy_paused_retry_allowed(reason: str) -> bool:
+    """Explicit calls may retry without a session only when project auto-recording is paused."""
+    return reason in ("read_only", "project_off")
 
 
 def retry_denial(

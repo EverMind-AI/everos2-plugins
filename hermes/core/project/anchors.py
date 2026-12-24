@@ -9,6 +9,7 @@ from os.path import normpath
 
 from ...ports.client import EverosError
 from ..connection.addresses import _SCHEME_RE
+from ..connection.sessions import valid_client_id
 
 _SCP_GIT_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(.+)$")
 
@@ -84,3 +85,53 @@ def matched_destination(
                 raise EverosError("Ambiguous project anchors")
             return next(iter(ids)), None
     return None, [hashlib.sha256(a.encode("utf-8")).hexdigest() for a in anchors]
+
+
+def valid_anchor(anchor: object) -> bool:
+    return (
+        isinstance(anchor, dict)
+        and anchor.get("kind") in ("path", "git_remote")
+        and isinstance(anchor.get("value"), str)
+        and bool(anchor["value"].strip())
+        and len(anchor["value"]) <= 512
+    )
+
+
+def valid_project_anchors(project: object) -> list[dict[str, str]] | None:
+    if not isinstance(project, dict):
+        return None
+    anchors = project.get("anchors")
+    if (
+        not isinstance(anchors, list)
+        or project.get("has_more")
+        or project.get("next_cursor")
+        or not all(valid_anchor(anchor) for anchor in anchors)
+    ):
+        return None
+    return anchors
+
+
+def match_project_anchors(
+    anchors: list[str], projects: list[dict[str, object]]
+) -> tuple[str | None, list[str] | None] | None:
+    """Match local checkout anchors against inline project anchors from identity.
+
+    Returns `None` when any project lacks validated inline anchors so the caller
+    falls back to per-project anchor lookups (older services or malformed replies
+    fail closed there).
+    """
+    if not anchors:
+        raise EverosError("The current folder is unknown")
+    matches: dict[str, set[str]] = {a: set() for a in anchors}
+    for project in projects:
+        pid = project.get("id") if isinstance(project, dict) else None
+        if not valid_client_id(pid):
+            raise EverosError("Could not verify the project list")
+        project_anchors = valid_project_anchors(project)
+        if project_anchors is None:
+            return None
+        for anchor in project_anchors:
+            match = matches.get(anchor_key(anchor["kind"], anchor["value"].strip()))
+            if match is not None:
+                match.add(pid)
+    return matched_destination(anchors, matches)

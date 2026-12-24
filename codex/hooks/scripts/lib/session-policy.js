@@ -20,11 +20,13 @@ export function sessionBinding(state, next) {
 }
 
 // Local status must finish before pending claims, network calls or rebinding.
-export function localStatusReason(detail, connection) {
+// Explicit `everos_status` MCP calls pass `allowOff: true` so recording off
+// never blocks remote status checks (only corrupt state and target switches do).
+export function localStatusReason(detail, connection, { allowOff = false } = {}) {
   if (!detail.ok) return "unreadable";
   const state = detail.state;
   if (state.targetPaused || sessionBinding(state, connection) === "pause") return "target_paused";
-  return state.upload ? null : "local";
+  return (state.upload || allowOff) ? null : "local";
 }
 
 function hasDestination(state) {

@@ -114,9 +114,20 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
     };
   }
   if (event.transcript) updateState(config.dataDir, sessionId, { transcriptPath: event.transcript });
-  if (detail.state.requestedRead) updateState(config.dataDir, sessionId, { requestedRead: undefined });
   const warnOnce = (message) => ({ message: claimWarning(config.dataDir, sessionId) ? message : null, on: false });
-  if (!detail.state.upload) return { message: statusLine(detail.state, config), on: false };
+  let noticeState = detail.state;
+  if (
+    !noticeState.upload
+    && noticeState.targetPaused
+    && isConnected(config)
+    && !config.needsApproval
+    && !config.profileError
+    && localStatusReason(detail, connectionKey(config)) === "target_paused"
+  ) {
+    const scope = ensureConnectionScope(config.dataDir, sessionId, config);
+    if (scope.state) noticeState = scope.state;
+  }
+  if (!noticeState.upload) return { message: statusLine(noticeState, config), on: false };
 
   // A target change must record the privacy gap before any claim is resumed.
   // Switching back can clear the pause, without replaying the skipped turns.
@@ -156,7 +167,11 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
   const statusTask = probeEngineStatus(client, config, deadline(ME_TIMEOUT_MS), debug);
   let me;
   try {
-    me = await client.me(deadline(ME_TIMEOUT_MS));
+    me = await client.me(deadline(ME_TIMEOUT_MS), {
+      assistantScope: true,
+      anchors: true,
+      sessionId: engineSessionIdFor(config.dataDir, sessionId),
+    });
   } catch (error) {
     debug(`Identity check failed: ${error.message}`);
     return warnOnce(`EverOS at ${config.url} ${describeError(error)} — memory is off for this session.`);

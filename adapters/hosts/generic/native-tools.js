@@ -482,15 +482,19 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
     return runWorkspaceTool(toolName, args, { config, cwd, signal, env, sessionId: hostSessionId, ask: switchPrompt, primary, parentSession });
   }
 
-  const connKey = connectionKey(config);
-  const detail = effectiveToolState(config.dataDir, hostSessionId || "unknown", { primary, parentSession, connection: connKey });
-
   if (toolName === "everos_status") {
     const live = await runWorkspaceTool(toolName, args ?? {}, { config, signal, env, sessionId: hostSessionId, primary, parentSession,
       readHooks: (observed, current) => inspectAutomation(current, null, observed) });
-    if (!live.ok || live.local || !detail.ok) return live;
+    if (!live.ok || live.local) return live;
+    const statusState = live.statusState ?? (() => {
+      const fresh = effectiveToolState(config.dataDir, hostSessionId || "unknown", {
+        primary, parentSession, connection: connectionKey(config),
+      });
+      return fresh.ok ? fresh.state : null;
+    })();
+    if (!statusState) return live;
     const conn = live.text;
-    return { ok: true, text: `${conn}\n${statusLine(detail.state, config)}` };
+    return { ok: true, text: `${conn}\n${statusLine(statusState, config)}` };
   }
 
   const input = toolName === "everos_project_context"

@@ -1,3 +1,9 @@
+/**
+ * INVARIANT: Recording switches (`/off`, pause, `outside_projects`, `project_ids`)
+ * govern automatic hook recall/capture ONLY — never block MCP tools here based on
+ * `state.upload` or `state.paused`. MCP tools are restricted solely by scope isolation
+ * (bound project / `/personal`) and real-time server ACL.
+ */
 /** Resolve each call independently. One MCP process can serve several sessions. */
 import { sessionBinding, switchHint } from "../memory/session-policy.js";
 import { effectiveToolState, projectScopeFor } from "../tools/tool-access.js";
@@ -35,17 +41,18 @@ export function projectToolInput(tool, args, sid, config, { requireExplicitWrite
   const state = projectScopeFor(resolved.state, connKey);
   // Explicit reads have their own server-side authorization. Never attach the
   // current conversation ID to a request for another project's content.
-  const scope = state.destination === "project" ? state.boundProject?.id : state.project?.id;
+  const project = state.destination === "project"
+    ? state.boundProject?.id
+    : (state.project === null ? null : (state.project?.id ?? state.initialProject));
   const explicit = typeof args?.project_id === "string" && args.project_id.trim() &&
     !["current","*"].includes(args.project_id);
-  if (state.destination !== "personal" && explicit && args.project_id !== scope &&
+  if (state.destination !== "personal" && explicit && args.project_id !== project &&
       !setup && !audit && !WRITES.has(tool) && !args.session && !args.caller_session_id) return {};
   const knownNoProject = state.project === null || (state.project === undefined && state.initialProject === null);
   if (state.destination === "personal" || (!setup && state.destination !== "project" && knownNoProject)) {
     return { deny: "EverOS: this session has no team project. Start a project session to use team tools." };
   }
   // Manual bindings predate the automatic project cache. Match upload and recall.
-  const project = state.destination === "project" ? state.boundProject?.id : state.project?.id;
   if (state.destination === "project" && !project) {
     return { deny: "EverOS: this session needs a project binding. Refresh the session." };
   }
@@ -55,8 +62,7 @@ export function projectToolInput(tool, args, sid, config, { requireExplicitWrite
   // After a restart the original project may be the only remaining pin.
   // Use it to constrain setup, never to infer a new write destination.
   if (setup) {
-    const pinned = project ?? state.initialProject;
-    return !pinned || args?.project_id === pinned ? {} : { deny: "Use the current project_id=" + pinned + " or start a new session." };
+    return !project || args?.project_id === project ? {} : { deny: "Use the current project_id=" + project + " or start a new session." };
   }
   if (!project) return {};
   const target = args?.project_id;
@@ -78,6 +84,18 @@ export function projectToolInput(tool, args, sid, config, { requireExplicitWrite
   const session = state.engineSessionId || sessionIdFor(sid);
   if ((target && target !== "current" && target !== project) || (args?.[field] && args[field] !== session)) {
     return { deny: "EverOS: the requested project or session differs from this conversation. Check the destination." };
+  }
+  const hasRemoteSession = Boolean(state.wrote || state.hasEngineTurns || state.autoConfirmed || state.opened);
+  if (state.upload === false && !hasRemoteSession) {
+    // An off session that has never opened an engine session must still pin
+    // `project_id`, without attaching a nonexistent `session` / `caller_session_id`
+    // that would trigger 404 or open an unwanted recording session.
+    if (target === project && !args?.[field]) return {};
+    if (requireExplicitWrite && WRITES.has(tool)) {
+      return { deny: `EverOS: retry this write with project_id=${project} for this conversation.` };
+    }
+    const { [field]: _omit, ...rest } = args ?? {};
+    return { updatedInput: { ...rest, project_id: project } };
   }
   if (args?.[field] === session && (target === project || (!target && !search))) return {};
   // Some hosts only support rewriting a tool call by approving it. Never

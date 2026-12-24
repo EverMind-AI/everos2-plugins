@@ -22,6 +22,7 @@ def active_conversation(
     privacy_gen: int,
     *,
     expected_project: object = _UNSPECIFIED,
+    require_upload: bool = True,
 ) -> bool:
     """Only a live primary conversation can consume a user choice or a one-time offer."""
     if not sid or len(sid) > 512 or sid in ("hermes-session", "unknown", "default"):
@@ -36,11 +37,21 @@ def active_conversation(
             or state.get("initial_project")
             or provider._project_by_session.get(sid)
         )
+        allowed = (
+            project_activity_allowed(state, primary=provider._primary)
+            if require_upload
+            else bool(
+                provider._primary
+                and not state.get("target_paused")
+                and state["destination"] != "personal"
+            )
+        )
+        gen_ok = (not require_upload) or state["privacy_gen"] == privacy_gen
         return (
             provider._session_id == sid
             and (expected_project is _UNSPECIFIED or project == expected_project)
-            and state["privacy_gen"] == privacy_gen
-            and project_activity_allowed(state, primary=provider._primary)
+            and gen_ok
+            and allowed
         )
 
 
@@ -49,7 +60,7 @@ def recording_current(provider: NativeProvider, sid: str, privacy_gen: int) -> b
         from gateway.session_context import get_session_env
 
         return sid == get_session_env("HERMES_SESSION_ID") and active_conversation(
-            provider, sid, privacy_gen
+            provider, sid, privacy_gen, require_upload=False
         )
     except Exception:
         return False

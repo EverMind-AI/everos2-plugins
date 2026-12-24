@@ -4,7 +4,7 @@ import { normalizeRemote, resolveAnchors } from "../project/anchors.js";
 import { maybeConsolidate, scheduleIdleConsolidation } from "./consolidate.js";
 import { ADD_MAX_MESSAGES, AGENT_NAME, COMMAND_PREFIX } from "../../ports/constants.js";
 import { assistantScope } from "#everos/memory-client";
-import { memoryPolicy, verifiedProjects } from "../connection/connection-policy.js";
+import { memoryPolicy, validScope, verifiedProjects } from "../connection/connection-policy.js";
 import { sessionBinding } from "./session-policy.js";
 import { applyConnectionScope, connectionKey, engineSessionIdFor, mutateState, nextEngineSessionId, readState, readStateDetail, recordTurnAuth, replaceEngineIdentity, requestToolRefresh, sessionIdFor } from "#everos/session-store";
 
@@ -58,14 +58,18 @@ async function openWithAnchors(client, id, anchors, mode, signal, debug, sourceH
 }
 
 /** Keep where the engine put the session, for the status line and the status command. */
-function noteProject(dataDir, hostSessionId, projectId, mode) {
+function noteProject(dataDir, hostSessionId, projectId, mode, { opened = false, expectedConnKey = null, expectedEngineId = null } = {}) {
   const saved = mutateState(dataDir, hostSessionId, (state) => {
     const known = state.boundProject ?? state.project;
+    const markOpened = opened
+      && (!expectedConnKey || state.connKey === expectedConnKey)
+      && (!expectedEngineId || (state.engineSessionId ?? sessionIdFor(hostSessionId)) === expectedEngineId);
     return { ...state,
       project: projectId === undefined ? undefined
         : projectId ? { id: projectId, name: known?.id === projectId ? known.name : projectId } : null,
       autoConfirmed: state.destination === "auto" && projectId !== undefined && state.initialProject === projectId,
       personalConfirmed: state.destination === "personal" && projectId === null,
+      ...(markOpened ? { opened: true } : {}),
       ...(["auto", "chat", "work"].includes(mode) ? { writeMode: mode } : {}),
     };
   });
@@ -158,6 +162,40 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
   }
 }
 
+/** Skip steady-state POST /sessions when live /me confirms the already-bound session. */
+function canSkipOpenSession(allowed, { hostSessionId, dataDir, memory, replayingHistory, sourceHost }) {
+  if (replayingHistory || sourceHost !== AGENT_NAME || allowed?.unrestricted) return null;
+  const server = allowed?.serverSession;
+  if (server?.status !== "ok") return null;
+  if (!Number.isInteger(server.last_seq) || server.last_seq < 0) return null;
+  const state = readState(dataDir, hostSessionId);
+  const engineId = state.engineSessionId || sessionIdFor(hostSessionId);
+  if (server.id !== engineId) return null;
+  if (!allowed.connKey || state.connKey !== allowed.connKey) return null;
+  const expectedProject = allowed.project?.id ?? null;
+  if (server.project_id !== expectedProject) return null;
+  const wantedMode = wantedWriteMode(memory);
+  const modeOk = !wantedMode || server.mode === wantedMode || (typeof server.mode === "string" && state.writeMode === server.mode);
+  if (!modeOk) return null;
+  const confirmed = state.destination === "auto"
+    ? state.autoConfirmed === true
+      && state.initialProject === expectedProject
+      && (expectedProject === null ? state.project === null : state.project?.id === expectedProject)
+    : state.destination === "personal"
+      ? state.personalConfirmed === true && expectedProject === null && state.project === null
+      : state.destination === "project"
+        ? state.boundProject?.id === expectedProject
+          && state.project?.id === expectedProject
+          && (state.opened === true || state.hasEngineTurns === true || state.wrote === true || Boolean(state.writeMode))
+        : false;
+  if (!confirmed) return null;
+  return {
+    id: engineId,
+    project: expectedProject,
+    lastSeq: server.last_seq,
+  };
+}
+
 /**
  * Open the host session's engine session (create-or-return), with its agent and
  * anchors, and return its id. One host session is one engine session, for its
@@ -167,13 +205,20 @@ export async function openSession(client, { hostSessionId, dataDir, cwd, memory,
  * Auto mode keeps an existing session's destination on 409. Explicit locks
  * refuse conflicts; personal mode verifies the engine binding in openSession.
  */
-export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false, sourceHost = AGENT_NAME, allowDeferredUpload = false, expectedPrivacyGen }) {
+export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, permission, replayingHistory = false, sourceHost = AGENT_NAME, allowDeferredUpload = false, expectedPrivacyGen, forceOpen = false }) {
   const allowed = permission ?? await automaticDestination(client, { hostSessionId, dataDir, cwd, signal, replayingHistory, allowDeferredUpload, expectedPrivacyGen });
   if (!allowed) {
     // Stop may be the only live hook. A failed replay did not observe a new
     // private turn, so it must neither create nor clear a privacy gap.
     if (!replayingHistory) recordTurnAuth(dataDir, hostSessionId, null, { denied: true, protect: true });
     throw recordingDenied("automatic_memory_off", "Automatic memory is off for this session.");
+  }
+  if (!forceOpen) {
+    const confirmed = canSkipOpenSession(allowed, { hostSessionId, dataDir, memory, replayingHistory, sourceHost });
+    if (confirmed) {
+      debug?.(`session ${confirmed.id}: confirmed via /me, skipping POST /sessions`);
+      return confirmed;
+    }
   }
   let project;
   let lastSeq = 1;
@@ -185,7 +230,11 @@ export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd,
     if (readState(dataDir, hostSessionId).destination === "personal" && project !== null) {
       throw sessionConflict("conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
     }
-    noteProject(dataDir, hostSessionId, project, session?.mode);
+    noteProject(dataDir, hostSessionId, project, session?.mode, {
+      opened: true,
+      expectedConnKey: allowed.connKey,
+      expectedEngineId: session?.id,
+    });
     debug(`session ${session.id}: project ${project ?? "none"}`);
   } catch (error) {
     if (!allowed.unrestricted && ((!replayingHistory && serviceFailure(error) === "gone") || serviceFailure(error) === "destination_changed")) {
@@ -206,7 +255,11 @@ export async function ensureSessionDetail(client, { hostSessionId, dataDir, cwd,
       throw sessionConflict("conflict", "personal mode requires an engine-confirmed personal session; start a new session or forget this session in Console");
     }
     // Unknown is not personal, and must not reuse an earlier cached project.
-    noteProject(dataDir, hostSessionId, project);
+    noteProject(dataDir, hostSessionId, project, undefined, {
+      opened: project !== undefined,
+      expectedConnKey: allowed.connKey,
+      expectedEngineId: engineSessionIdFor(dataDir, hostSessionId),
+    });
     debug(`session ${engineSessionIdFor(dataDir, hostSessionId)} exists, opened differently (${error.message}); writing to it`);
   }
   return { id: engineSessionIdFor(dataDir, hostSessionId), project, lastSeq };
@@ -245,28 +298,68 @@ export async function whereSessionGoes(client, opts) {
   return (await sessionLocation(client, opts)).project;
 }
 
+function initialProjectOf(state) {
+  return state.initialProject !== undefined ? state.initialProject
+    : state.project === null ? null : state.project?.id;
+}
+
+function expectedProjectId(state) {
+  if (state.destination === "personal") return undefined;
+  if (state.destination === "project") return state.boundProject?.id || undefined;
+  const id = initialProjectOf(state);
+  return typeof id === "string" && id ? id : undefined;
+}
+
+function validProjectId(value) {
+  return value === null || (typeof value === "string" && value.trim().length > 0);
+}
+
 export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me, signal, replayingHistory = false }) {
   const state = readState(dataDir, hostSessionId);
   const { destination, boundProject, writeMode } = state;
   // Earlier plugins stored the confirmed session destination in project.
   // Losing access to that session must not turn it into a personal one.
-  const initialProject = state.initialProject !== undefined ? state.initialProject
-    : state.project === null ? null : state.project?.id;
+  const initialProject = initialProjectOf(state);
+  const engineId = engineSessionIdFor(dataDir, hostSessionId);
+  const embeddedSession = me?.session && me.session.id === engineId && (me.session.status === "ok" || me.session.status === "missing")
+    ? me.session
+    : null;
+  const okServerSession = embeddedSession?.status === "ok" ? embeddedSession : undefined;
   if (state.autoPaused) return { project: undefined, writeMode };
-  if (destination === "personal") return { project: null, writeMode };
-  if (destination === "project") return { project: boundProject, writeMode };
+  if (destination === "personal") return { project: null, writeMode, ...(okServerSession ? { serverSession: okServerSession } : {}) };
+  if (destination === "project") return { project: boundProject, writeMode, ...(okServerSession ? { serverSession: okServerSession } : {}) };
   const named = (id) => (id ? { id, name: me?.projects?.find((p) => p.id === id)?.name ?? id } : null);
+  let existing = null;
   let missing = false;
-  try {
-    const existing = await client.getSession(engineSessionIdFor(dataDir, hostSessionId), signal);
+  if (embeddedSession) {
+    if (embeddedSession.status === "ok") existing = embeddedSession;
+    else missing = true;
+  } else {
+    try {
+      existing = await client.getSession(engineId, signal);
+    } catch (error) {
+      if (replayingHistory && serviceFailure(error) === "gone") throw error;
+      if (serviceFailure(error) !== "missing" && !(serviceFailure(error) === "gone" && initialProject !== undefined)) return { project: undefined, writeMode };
+      missing = serviceFailure(error) === "missing";
+    }
+  }
+  if (existing) {
+    if (!validProjectId(existing.project_id)) return { project: undefined, writeMode };
     const existingMode = ["auto", "chat", "work"].includes(existing.mode) ? existing.mode : writeMode;
     const hasEngineTurns = Number.isInteger(existing.last_seq) && existing.last_seq > 0;
     if (initialProject !== undefined && initialProject !== existing.project_id) return { project: undefined, writeMode };
-    return { project: existing.project_id === undefined ? undefined : named(existing.project_id), writeMode: existingMode, hasEngineTurns };
-  } catch (error) {
-    if (replayingHistory && serviceFailure(error) === "gone") throw error;
-    if (serviceFailure(error) !== "missing" && !(serviceFailure(error) === "gone" && initialProject !== undefined)) return { project: undefined, writeMode };
-    missing = serviceFailure(error) === "missing";
+    return {
+      project: named(existing.project_id),
+      writeMode: existingMode,
+      hasEngineTurns,
+      serverSession: {
+        status: "ok",
+        id: existing.id ?? engineId,
+        project_id: existing.project_id,
+        mode: existing.mode,
+        last_seq: existing.last_seq,
+      },
+    };
   }
   // An older hook pinned null even when it never opened a session. With no
   // original checkout or server record, a later directory cannot prove that
@@ -291,13 +384,17 @@ export async function workspaceLocation(client, { cwd, me, signal, writeMode, re
   if (!Array.isArray(mine) || !anchors.length) return { project: undefined, writeMode };
 
   let held;
-  try {
-    held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
-    if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
+  if (mine.every((p) => p?.id && Array.isArray(p.anchors))) {
+    held = mine;
+  } else {
+    try {
+      held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
+      if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
+        return { project: undefined, writeMode };
+      }
+    } catch {
       return { project: undefined, writeMode };
     }
-  } catch {
-    return { project: undefined, writeMode };
   }
   const hitsFor = (attempt) => new Set(attempt.map((a) => spelled(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
   const personalCheck = [...hitsFor(anchors)].map(anchor => createHash("sha256").update(anchor).digest("hex"));
@@ -339,10 +436,20 @@ export async function automaticDecision(client, options) {
   const { hostSessionId, dataDir, signal, allowDeferredUpload = false, expectedPrivacyGen } = options;
   const start = readStateDetail(dataDir, hostSessionId);
   if (!start.ok || !uploadAllowed(start.state, { allowDeferredUpload, expectedPrivacyGen }) || start.state.targetPaused) return paused("local");
-  const scope = await assistantScope(client, signal);
-  if (!scope) return paused("scope");
-  const me = options.me ?? await client.me(signal);
+  const engineId = engineSessionIdFor(dataDir, hostSessionId);
+  const initial = initialProjectOf(start.state);
+  const needAnchors = start.state.destination === "auto"
+    && (initial === undefined || (
+      initial === null
+      && !start.state.autoConfirmed
+      && !start.state.hasEngineTurns
+      && !start.state.wrote
+      && (start.state.awaitingProject || start.state.protectHistory)
+    ));
+  const me = options.me ?? await client.me(signal, { assistantScope: true, anchors: needAnchors, sessionId: engineId });
   if (!verifiedProjects(me)) return paused("identity");
+  const scope = validScope(me?.assistant_scope) ? me.assistant_scope : await assistantScope(client, signal);
+  if (!scope) return paused("scope");
   const where = await sessionLocation(client, { ...options, me });
   if (where.project === undefined) return paused("unresolved");
   const id = where.project?.id ?? null;
@@ -372,7 +479,10 @@ export async function automaticDecision(client, options) {
       saved.state.destination !== start.state.destination ||
       (saved.state.destination === "auto" && saved.state.initialProject !== id)) return paused("changed");
   if (saved.state.personalCheck === "blocked") return paused("former_project");
-  const check = saved.state.recordingAnchors ?? saved.state.personalCheck;
+  const confirmedPersonal = saved.state.autoConfirmed === true && where.serverSession?.status === "ok";
+  const check = saved.state.personalCheck === "verified" && !saved.state.awaitingProject && confirmedPersonal
+    ? null
+    : (saved.state.recordingAnchors ?? saved.state.personalCheck);
   if (policy.canRecall && !policy.canCapture) {
     return paused(reason, { canRecall: true, canCapture: false, mode: policy.mode, recallProject: where.project });
   }
@@ -405,9 +515,14 @@ export async function automaticDecision(client, options) {
   }
   if (reason) return paused(reason);
   if (saved.written && id && saved.state.protectHistory) requestToolRefresh(dataDir);
-  const { personalCheck: _private, retryAnchors: _retry, ...destination } = where;
+  const { personalCheck: _private, retryAnchors: _retry, serverSession, ...destination } = where;
   return {
-    destination: { ...destination, connKey: saved.state.connKey, privacyGen: saved.state.privacyGen },
+    destination: {
+      ...destination,
+      connKey: saved.state.connKey,
+      privacyGen: saved.state.privacyGen,
+      ...(serverSession ? { serverSession } : {}),
+    },
     canRecall: true,
     canCapture: true,
     mode: policy.mode,
@@ -459,26 +574,29 @@ export async function writeTurn(
   }
   const engineIdBefore = engineSessionIdFor(dataDir, hostSessionId);
   if (!sessionOpened) {
-    await ensureSession(client, { hostSessionId, dataDir, cwd, memory, signal, debug });
+    await ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug });
   }
-  const engineIdAfter = engineSessionIdFor(dataDir, hostSessionId);
-  if (skipIfRotated && engineIdAfter !== engineIdBefore) {
-    debug?.("writeTurn skipped: already-committed turn will not be re-uploaded into 410-rotated session");
-    return 0;
-  }
-  const rotated = engineIdAfter !== sessionIdFor(hostSessionId);
-  const effectiveMessages = rotated
-    ? messages.map((m) => {
-      if (m?.role !== "compaction") return m;
-      if (!m.content && !m.attachments?.length) return m;
-      const { attachments: _attachments, ...rest } = m;
-      return { ...rest, content: "" };
-    })
-    : messages;
-  const written = await addMessages(client, {
+  const buildEffective = () => {
+    const engineIdAfter = engineSessionIdFor(dataDir, hostSessionId);
+    if (skipIfRotated && engineIdAfter !== engineIdBefore) {
+      debug?.("writeTurn skipped: already-committed turn will not be re-uploaded into 410-rotated session");
+      return null;
+    }
+    const rotated = engineIdAfter !== sessionIdFor(hostSessionId);
+    return rotated
+      ? messages.map((m) => {
+        if (m?.role !== "compaction") return m;
+        if (!m.content && !m.attachments?.length) return m;
+        const { attachments: _attachments, ...rest } = m;
+        return { ...rest, content: "" };
+      })
+      : messages;
+  };
+  let effectiveMessages = buildEffective();
+  if (!effectiveMessages) return 0;
+  const addOpts = {
     hostSessionId,
     dataDir,
-    messages: effectiveMessages,
     automatic: true,
     stillCurrent,
     signal,
@@ -487,7 +605,21 @@ export async function writeTurn(
     expectedConnKey,
     onBatchCommitted,
     onPersistenceFailure,
-  });
+  };
+  let written;
+  try {
+    written = await addMessages(client, { ...addOpts, messages: effectiveMessages, throwOnInitialGone: true });
+  } catch (error) {
+    if (serviceFailure(error) !== "gone") throw error;
+    if (stillCurrent?.() === false || !authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
+      debug?.("writeTurn aborted: upload/privacy generation changed before 410 recovery");
+      return 0;
+    }
+    await ensureSessionDetail(client, { hostSessionId, dataDir, cwd, memory, signal, debug, forceOpen: true });
+    effectiveMessages = buildEffective();
+    if (!effectiveMessages) return 0;
+    written = await addMessages(client, { ...addOpts, messages: effectiveMessages });
+  }
   if (written > 0 && config && stillCurrent?.() !== false && !signal?.aborted && authStillValid(dataDir, hostSessionId, { expectedPrivacyGen, expectedConnKey })) {
     const engineStatus = readStateDetail(dataDir, hostSessionId).state?.engineStatus ?? null;
     await maybeConsolidate(client, config, { mode: "capture", engineStatus, debug, signal });
@@ -523,6 +655,7 @@ export async function addMessages(
     onRemoteUncertain,
     onBatchCommitted,
     onPersistenceFailure,
+    throwOnInitialGone = false,
   },
 ) {
   const id = engineSessionIdFor(dataDir, hostSessionId);
@@ -538,14 +671,20 @@ export async function addMessages(
       throw sessionConflict("conflict", "personal session destination is unconfirmed");
     }
     if ((binding.engineSessionId ?? sessionIdFor(hostSessionId)) !== id) break;
+    const projectId = expectedProjectId(binding);
     const end = Math.min(messages.length, start + ADD_MAX_MESSAGES);
     const batch = messages.slice(start, end);
     let observed = false;
     try {
-      const saved = await client.add({ session_id: id, messages: batch, end_of_session: false }, signal);
+      const saved = await client.add({
+        session_id: id,
+        ...(projectId ? { project_id: projectId } : {}),
+        messages: batch,
+        end_of_session: false,
+      }, signal);
       observed = automatic && saved?.session_id === id && Number.isSafeInteger(saved.last_seq) && saved.last_seq > 0;
     } catch (error) {
-      if (replayingHistory && serviceFailure(error) === "gone") throw error;
+      if ((replayingHistory || (throwOnInitialGone && start === 0 && committed === 0)) && serviceFailure(error) === "gone") throw error;
       const status = error?.status;
       // Only treat structured engine 4xx/500/503 JSON rejections (with a real
       // error code) or pre-send CONNECTION_CHANGED as confirmed non-commits.
@@ -611,7 +750,13 @@ export async function sealDetail(client, { hostSessionId, dataDir, signal, debug
     return false;
   }
   const id = state.engineSessionId ?? sessionIdFor(hostSessionId);
-  const data = await client.add({ session_id: id, messages: [], end_of_session: true }, signal);
+  const projectId = expectedProjectId(state);
+  const data = await client.add({
+    session_id: id,
+    ...(projectId ? { project_id: projectId } : {}),
+    messages: [],
+    end_of_session: true,
+  }, signal);
   // A delayed response must not consume a newer turn's pending seal.
   mutateState(dataDir, hostSessionId, cur =>
     cur.writeRevision === state.writeRevision && cur.engineSessionId === state.engineSessionId &&
