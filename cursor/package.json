@@ -1,6 +1,6 @@
 {
   "name": "everos-cursor-plugin",
-  "version": "2.0.0-dev.6",
+  "version": "2.0.0-dev.7",
   "private": true,
   "description": "EverOS 2.0 memory plugin for Cursor: automatic recall, turn capture and session seal over the EverOS HTTP API and MCP.",
   "type": "module",

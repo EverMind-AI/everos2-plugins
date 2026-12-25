@@ -1,4 +1,4 @@
-import { serviceFailure, sessionConflict, recordingDenied } from "./service-errors.js";
+import { serviceFailure, sessionConflict, recordingDenied, writeRejected } from "./service-errors.js";
 import { createHash } from "node:crypto";
 import { normalizeRemote, resolveAnchors } from "./anchors.js";
 import { maybeConsolidate, scheduleIdleConsolidation } from "./consolidate.js";
@@ -685,20 +685,7 @@ export async function addMessages(
       observed = automatic && saved?.session_id === id && Number.isSafeInteger(saved.last_seq) && saved.last_seq > 0;
     } catch (error) {
       if ((replayingHistory || (throwOnInitialGone && start === 0 && committed === 0)) && serviceFailure(error) === "gone") throw error;
-      const status = error?.status;
-      // Only treat structured engine 4xx/500/503 JSON rejections (with a real
-      // error code) or pre-send CONNECTION_CHANGED as confirmed non-commits.
-      // Network drops, timeouts, 502/504, non-JSON proxy 503s, and post-send
-      // CONNECTION_CHANGED have uncertain remote commit outcomes.
-      const confirmedRejection = Number.isInteger(status)
-        && status >= 400
-        && status !== 502
-        && status !== 504
-        && Boolean(error?.code);
-      const preSendSwitch = error?.code === "CONNECTION_CHANGED" && !error?.afterSend;
-      if (!confirmedRejection && !preSendSwitch) {
-        onRemoteUncertain?.();
-      }
+      if (!writeRejected(error)) onRemoteUncertain?.();
       debug?.(`add failed at offset ${start}: ${error.message}`);
       break;
     }

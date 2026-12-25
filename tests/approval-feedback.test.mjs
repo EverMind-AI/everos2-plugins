@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { loadConfig } from "../codex/hooks/scripts/lib/config.js";
+import { existingRequest } from "../codex/hooks/scripts/lib/complete-invitation.js";
+import { redeemInvite } from "../codex/hooks/scripts/lib/redeem-invite.js";
+import { resumeApplications } from "../codex/hooks/scripts/lib/claim-credential.js";
+import { askPerson } from "../adapters/hosts/interaction/choice.mjs";
+
+test("an unfinished personal review is never presented as an administrator decision", () => {
+  for (const lastStatus of ["awaiting_confirmation", "needs_confirmation", "unverified"]) {
+    const result = existingRequest({ lastStatus, project_id: "p", proof: "private-receipt" });
+    assert.equal(result.data.status, lastStatus);
+    assert.doesNotMatch(result.message, /waiting for admin/i);
+    assert.doesNotMatch(JSON.stringify(result), /private-receipt/);
+  }
+  assert.equal(existingRequest({request_id:"legacy"}).data.status, "pending_approval");
+});
+
+test("an expired or dismissed history choice does not count as a decision", async () => {
+  await assert.rejects(askPerson(() => "timed_out", {}), /expir|timed out/i);
+  await assert.rejects(askPerson(() => "unanswered", {}), /no choice/i);
+  assert.equal(await askPerson(() => "cancel", {}), false);
+  assert.equal(await askPerson(() => 0, {}), true);
+});
+
+for (const fault of ["timeout", "unreadable", "server error"]) {
+  test("after a submission " + fault + ", recover the original request without repeating the write", async t => {
+    const home = mkdtempSync(join(tmpdir(), "everos-recovery-"));
+    t.after(() => rmSync(home, {recursive:true, force:true}));
+    const env = { HOME:home, LANG:"en" };
+    const calls = [];
+    let progress = "pending_approval";
+    const project = {project_id:"p", project_name:"Example"};
+    const payload = data => Response.json({data});
+    const fetchImpl = async (url, options) => {
+      const op = new URL(url).pathname.split("/").pop();
+      calls.push(op);
+      if (op === "preview") return payload({...project, require_approval:true, supports_application_status:true});
+      if (op === "redeem") {
+        assert.ok(JSON.parse(options.body).proof_hash);
+        if (fault === "timeout") throw new Error("submission interrupted");
+        if (fault === "unreadable") return new Response("invalid");
+        return new Response(null, {status:503});
+      }
+      if (op === "status" && JSON.parse(options.body).proof) {
+        return payload({...project, subject_id:"user", request_id:"R", status:progress});
+      }
+      throw new Error("Unexpected request");
+    };
+    const submit = () => redeemInvite({rawCode:"abcdef".repeat(5), url:"https://example.test",
+      config:loadConfig(env), env, review:true, fetchImpl});
+    const first = await submit();
+    assert.deepEqual(calls, ["preview", "redeem"]);
+    assert.equal(first.ok, false);
+    assert.match(first.message, /original|existing application/i);
+    assert.doesNotMatch(first.message, /fresh code|refused|waiting for admin/i);
+    assert.equal((await submit()).data.status, "unverified");
+    const read = trigger => resumeApplications({config:loadConfig(env), trigger, env, fetchImpl});
+    assert.deepEqual(await read("message"), []);
+    assert.equal((await read("status"))[0].status, "pending_approval");
+    assert.equal((await submit()).data.status, "pending_approval");
+    assert.deepEqual(calls, ["preview", "redeem", "status"]);
+    // The status endpoint can prove approval but cannot reissue the lost key.
+    progress = "joined";
+    assert.equal((await read("status"))[0].status, "needs_confirmation");
+    assert.equal((await submit()).data.status, "needs_confirmation");
+    assert.deepEqual(calls, ["preview", "redeem", "status", "status"]);
+    assert.ok(!loadConfig(env).key);
+  });
+}

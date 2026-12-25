@@ -9,6 +9,14 @@ import { verifyDestination } from "./transfer.mjs";
 import { directoryLookup } from "../../project/workspace-evidence.mjs";
 import { safeLabel } from "#everos/history-workspaces";
 
+const spaceId = /^[A-Za-z0-9_-]{1,128}$/;
+export const offerScopeFields = {
+  space_id: {
+    type: "string", pattern: spaceId.source,
+    description: "For offer only. Pass the Memory Space ID from the request or verified welcome when present.",
+  },
+};
+
 export function validateProject(project) {
   if (typeof project !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(project)) {
     throw new Error("A valid project ID is required.");
@@ -63,7 +71,7 @@ export async function projectInfo(context, project, expectedSpace) {
   // The client reads the authoritative space from the authenticated response
   // header. Compare it to the request, even when two spaces reuse a project ID.
   if (expectedSpace !== undefined || me.space_id || context.config.spaceId) {
-    if (typeof expectedSpace !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(expectedSpace) ||
+    if (typeof expectedSpace !== "string" || !spaceId.test(expectedSpace) ||
         !context.config.subject || me.space_id !== expectedSpace) {
       throw new Error("Cannot verify the requested Memory Space and account. Check the connection before scanning.");
     }

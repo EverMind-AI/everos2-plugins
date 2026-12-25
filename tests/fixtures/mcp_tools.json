@@ -1,0 +1,317 @@
+{
+  "tools": [
+    {
+      "name": "board",
+      "input_schema": {
+        "properties": {
+          "active": {},
+          "assignee": {},
+          "branch": {},
+          "created_before": {},
+          "created_since": {},
+          "cursor": {},
+          "has_delivery": {},
+          "has_handoff": {},
+          "inbox_author_id": {},
+          "inbox_limit": {},
+          "inbox_newest_first": {},
+          "inbox_offset": {},
+          "inbox_outside": {},
+          "inbox_reason": {},
+          "limit": {},
+          "mine": {},
+          "mr": {},
+          "parent_id": {},
+          "project_id": {},
+          "query": {},
+          "section": {},
+          "semantic": {},
+          "session": {},
+          "sort": {},
+          "stale_days": {},
+          "status": {},
+          "unassigned": {},
+          "updated_before": {},
+          "updated_since": {},
+          "view": {}
+        }
+      }
+    },
+    {
+      "name": "current",
+      "input_schema": {
+        "properties": {
+          "as_of": {},
+          "attr": {},
+          "entity": {},
+          "project_id": {},
+          "scope": {},
+          "session": {}
+        }
+      }
+    },
+    {
+      "name": "decide",
+      "input_schema": {
+        "properties": {
+          "action": {},
+          "confirm": {},
+          "edits": {},
+          "id": {},
+          "project_id": {},
+          "reason": {},
+          "ref": {},
+          "session": {},
+          "winner_item_id": {}
+        }
+      }
+    },
+    {
+      "name": "memory_audit",
+      "input_schema": {
+        "properties": {
+          "agent_id": {},
+          "bundle": {},
+          "contains": {},
+          "cursor": {},
+          "expand": {},
+          "include_documents": {},
+          "include_turns": {},
+          "limit": {},
+          "project_id": {},
+          "query": {},
+          "scope_kind": {},
+          "session_id": {},
+          "since": {},
+          "types": {},
+          "until": {},
+          "user_id": {}
+        }
+      }
+    },
+    {
+      "name": "memory_correct",
+      "input_schema": {
+        "properties": {
+          "items": {},
+          "said": {}
+        }
+      }
+    },
+    {
+      "name": "memory_purge",
+      "input_schema": {
+        "properties": {
+          "confirm_token": {},
+          "dry_run": {},
+          "said": {},
+          "targets": {}
+        }
+      }
+    },
+    {
+      "name": "memory_rule",
+      "input_schema": {
+        "properties": {
+          "action": {},
+          "expected_version": {},
+          "forbid": {},
+          "rule_id": {},
+          "said": {},
+          "scope_id": {},
+          "scope_kind": {},
+          "text": {}
+        }
+      }
+    },
+    {
+      "name": "memory_search",
+      "input_schema": {
+        "properties": {
+          "agent_id": {},
+          "attachments": {},
+          "audience": {},
+          "budget": {},
+          "caller_session_id": {},
+          "filters": {},
+          "paths": {},
+          "project_id": {},
+          "query": {},
+          "tier": {},
+          "top_k": {},
+          "track": {},
+          "types": {},
+          "user_id": {}
+        }
+      }
+    },
+    {
+      "name": "push",
+      "input_schema": {
+        "properties": {
+          "action": {},
+          "at": {},
+          "attr": {},
+          "boundary": {},
+          "content": {},
+          "corrects_id": {},
+          "decision_stage": {
+            "enum": [
+              "proposed",
+              "accepted",
+              "rejected",
+              "deferred",
+              "superseded"
+            ]
+          },
+          "entity": {},
+          "entity_type": {},
+          "kind": {
+            "enum": [
+              "fact",
+              "decision",
+              "rule",
+              "experience"
+            ]
+          },
+          "origin_id": {},
+          "project_id": {},
+          "purge": {},
+          "quote": {},
+          "rationale": {},
+          "scope": {},
+          "search_keys": {},
+          "session": {},
+          "sources": {},
+          "stance": {
+            "enum": [
+              "propose",
+              "object",
+              "state",
+              "relay",
+              "decide",
+              "retract"
+            ]
+          },
+          "supersedes_id": {},
+          "topics": {},
+          "valid_from": {},
+          "valid_to": {},
+          "value": {}
+        }
+      }
+    },
+    {
+      "name": "read",
+      "input_schema": {
+        "properties": {
+          "end": {},
+          "limit": {},
+          "project_id": {},
+          "query": {},
+          "ref": {},
+          "refs": {},
+          "session": {},
+          "start": {}
+        }
+      }
+    },
+    {
+      "name": "session_append",
+      "input_schema": {
+        "properties": {
+          "end_of_session": {},
+          "messages": {},
+          "mode": {},
+          "project_id": {},
+          "retry_extraction_task_id": {},
+          "session_id": {}
+        }
+      }
+    },
+    {
+      "name": "session_open",
+      "input_schema": {
+        "properties": {
+          "agent": {},
+          "anchors": {},
+          "id": {},
+          "members_listed": {},
+          "mode": {},
+          "parent_session_id": {},
+          "project_id": {}
+        }
+      }
+    },
+    {
+      "name": "task",
+      "input_schema": {
+        "properties": {
+          "action": {},
+          "area": {},
+          "branch": {},
+          "done_when": {},
+          "due": {},
+          "evidence": {},
+          "id": {},
+          "link": {},
+          "new": {},
+          "owner": {},
+          "parent": {},
+          "priority": {},
+          "project_id": {},
+          "session": {},
+          "statement": {},
+          "status": {},
+          "title": {}
+        }
+      }
+    },
+    {
+      "name": "task_deliver",
+      "input_schema": {
+        "properties": {
+          "branch": {},
+          "commit": {},
+          "id": {},
+          "note": {},
+          "pr": {},
+          "project_id": {},
+          "repo": {},
+          "session": {}
+        }
+      }
+    },
+    {
+      "name": "task_handoff",
+      "input_schema": {
+        "properties": {
+          "branch": {},
+          "dropped": {},
+          "files": {},
+          "id": {},
+          "next": {},
+          "project_id": {},
+          "release_session": {},
+          "session": {},
+          "summary": {},
+          "to": {},
+          "verified": {}
+        }
+      }
+    },
+    {
+      "name": "wiki_create",
+      "input_schema": {
+        "properties": {
+          "aliases": {},
+          "focus": {},
+          "project_id": {},
+          "refresh": {},
+          "session": {},
+          "topic": {}
+        }
+      }
+    }
+  ]
+}

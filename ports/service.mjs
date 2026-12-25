@@ -16,7 +16,7 @@ export const ServiceAdapter = {
   exchange: ["exchangeInvitation", "savedIdentity"],
   claims: ["accessClaims"],
   capabilities: ["capabilityLine", "engineHostName", "probeEngineStatus", "supportsWorkQuery", "validCachedStatus"],
-  errors: ["workspaceFailure", "errorHint", "recordingDenied", "serviceFailure", "sessionConflict"],
+  errors: ["workspaceFailure", "errorHint", "recordingDenied", "serviceFailure", "writeRejected", "sessionConflict"],
 };
 
 /**

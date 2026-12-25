@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="520" viewBox="0 0 1040 520">
+  <title>助手插件的运行与构建</title>
+  <desc>各助手把事件交给共同核心。核心通过接口使用助手能力、服务和本机存储。构建时按注册表为每个助手生成可独立安装的插件。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="#557086"/>
+    </marker>
+    <style>
+      text { font: 16px "PingFang SC", "Noto Sans CJK SC", sans-serif; fill: #193148; text-anchor: middle }
+      .heading { font-size: 20px; font-weight: 600; text-anchor: start }
+      .name { font-size: 18px; font-weight: 600 }
+      .code { font: 14px Menlo, monospace; fill: #35546b }
+      .line { fill: none; stroke: #557086; stroke-width: 2; marker-end: url(#arrow) }
+      .plain { fill: white; stroke: #bccdd8 }
+      .adapter { fill: #e8f6f2; stroke: #7bb3a8 }
+      .rule { fill: #e6f0ff; stroke: #87acdc }
+    </style>
+  </defs>
+  <rect width="1040" height="520" rx="16" fill="#f4f7fa"/>
+  <path d="M676 24V496" stroke="#cedbe4"/>
+  <text class="heading" x="25" y="42">运行时 · 谁负责决定</text>
+  <text class="heading" x="702" y="42">构建时 · 每个助手独立安装</text>
+  <g class="line">
+    <path d="M338 145V174"/>
+    <path d="M338 253V282"/>
+    <path d="M338 352V374H120V400"/>
+    <path d="M338 352V400"/>
+    <path d="M338 374H556V400"/>
+    <path d="M858 145V174"/>
+    <path d="M858 253V282"/>
+    <path d="M858 352V400"/>
+  </g>
+  <rect class="adapter" x="24" y="65" width="628" height="80" rx="10"/>
+  <text class="name" x="338" y="96">助手适配层 · 解析事件和会话，识别本人操作</text>
+  <text class="code" x="338" y="122">adapters/hosts/</text>
+  <rect class="rule" x="24" y="175" width="628" height="78" rx="10"/>
+  <text class="name" x="338" y="206">共同核心 · 决定如何接入、哪些会话可以记录</text>
+  <text class="code" x="338" y="232">core/onboarding/  ·  core/connection/  ·  core/memory/</text>
+  <rect class="plain" x="24" y="283" width="628" height="69" rx="10"/>
+  <text class="name" x="338" y="311">接口 · 声明核心可以调用的操作</text>
+  <text class="code" x="338" y="336">ports/  ·  #everos/…</text>
+  <rect class="adapter" x="24" y="401" width="192" height="94" rx="10"/>
+  <text class="name" x="120" y="429">助手交互</text>
+  <text x="120" y="454">展示选择与核验</text>
+  <text class="code" x="120" y="479">adapters/hosts/</text>
+  <rect class="adapter" x="233" y="401" width="210" height="94" rx="10"/>
+  <text class="name" x="338" y="429">服务适配</text>
+  <text x="338" y="454">协议与权限核验</text>
+  <text class="code" x="338" y="479">adapters/services/</text>
+  <rect class="adapter" x="460" y="401" width="192" height="94" rx="10"/>
+  <text class="name" x="556" y="429">本机设施</text>
+  <text x="556" y="454">存储与网络</text>
+  <text class="code" x="556" y="479">infra/</text>
+  <rect class="plain" x="701" y="65" width="314" height="80" rx="10"/>
+  <text class="name" x="858" y="96">声明助手能力和模块来源</text>
+  <text class="code" x="858" y="122">build/plugin-registry.mjs</text>
+  <rect class="plain" x="701" y="175" width="314" height="78" rx="10"/>
+  <text class="name" x="858" y="206">核对接口与依赖方向</text>
+  <text class="code" x="858" y="232">build/bindings.mjs</text>
+  <rect class="plain" x="701" y="283" width="314" height="69" rx="10"/>
+  <text class="name" x="858" y="311">生成独立包和历史导入工具</text>
+  <text class="code" x="858" y="336">sync-shared.mjs · build-history.mjs</text>
+  <rect class="rule" x="701" y="401" width="314" height="94" rx="10"/>
+  <text class="name" x="858" y="429">各自携带运行所需文件</text>
+  <text x="858" y="454">无需安装其他助手的插件</text>
+  <text class="code" x="858" y="479">codex/  ·  claude-code/  ·  …</text>
+</svg>

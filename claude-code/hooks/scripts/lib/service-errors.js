@@ -11,6 +11,15 @@ const reasons = new Map([
 ]);
 export const serviceFailure = error => reasons.get(error?.code) ?? failures.get(error?.status);
 
+// Only a structured service rejection or a switch before transmission
+// confirms that a write failed. A proxy timeout may follow a successful write.
+export function writeRejected(error) {
+  const status = error?.status;
+  const rejected = Number.isInteger(status) && status >= 400 &&
+    status !== 502 && status !== 504 && Boolean(error?.code);
+  return rejected || (error?.code === "CONNECTION_CHANGED" && !error?.afterSend);
+}
+
 // Keep the old numeric field for clients that display it. Only this adapter
 // translates wire errors; core callers branch on the normalized outcome.
 export function workspaceFailure(error) {

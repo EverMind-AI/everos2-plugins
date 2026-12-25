@@ -2,9 +2,10 @@
 
 ## 1. Check
 
-Use Node.js 20 or later. Work in the trusted EverOS plugin bundle directory
-containing `scripts/install.mjs` and `workbuddy/`. In an EverOS source checkout
-this is `clients/plugins/`. Run the commands for the user in the same
+Use Node.js 20 or later. Use the root of the trusted
+[plugin repository](https://github.com/EverMind-AI/everos2-plugins) or a bundle
+containing `scripts/install.mjs` and `workbuddy/`.
+Run the commands for the user in the same
 environment as WorkBuddy, including any `WORKBUDDY_CONFIG_DIR` override.
 
 ```sh

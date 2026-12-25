@@ -13,6 +13,11 @@ current tools are available, resend the invitation once only if the original
 was lost and you know no application was submitted. For an existing or
 uncertain application, ask the assistant to check its progress.
 
+[EverMind-AI/everos2-plugins](https://github.com/EverMind-AI/everos2-plugins)
+is the source and installation repository for all supported assistants.
+Contributors can start with the [architecture](ARCHITECTURE.md),
+[local checks](#verification) and [release checklist](RELEASING.md).
+
 ## Set up your assistant
 
 Find your assistant in the [installation guide index](CONNECT.md#prepare).
@@ -66,7 +71,7 @@ capture did not save turns. The project installation above is a different,
 verified loading route; it does not fix the native-plugin route. Cursor IDE
 `/add-plugin` is also a separate path and was not exercised in that CLI check.
 
-> **Private / intranet fallback (Claude Code HTTPS only)**: a running engine also serves `/plugins/marketplace.json` (native HTTPS Claude Code marketplace) directly from this directory.
+> **Private / intranet fallback (Claude Code HTTPS only)**: an engine may serve a separately packaged `/plugins/marketplace.json`. Verify the version there independently.
 
 The table describes Claude Code and Codex. Other assistants use the same
 recording rules through the events they support. For example,
@@ -554,14 +559,28 @@ or missing hints show both paths. The hint never authorizes a hook.
 
 ## Verification
 
-The behavior and engine integration suites run in the source repository.
-To check the standalone packages in this distribution, run the following from the repository root.
+For development, use Node.js 24, Python 3.12 and Git. From a clean checkout,
+run the following commands in a POSIX shell. These are test dependencies.
+Users installing a plugin can follow [Connect](CONNECT.md) directly.
 
 ~~~sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -r tests/requirements.txt
 npm ci --ignore-scripts --prefix scripts
-node scripts/sync-shared.mjs --check
-node scripts/build-history.mjs --check
+npm test
 ~~~
+
+[GitHub Actions](.github/workflows/plugins.yml) runs the same checks on pull
+requests and pushes to `main`. `npm run check` verifies generated packages.
+`npm run test:js` covers architecture and JavaScript hosts. `npm run test:python`
+covers Hermes and shared behavior contracts. Fixtures exercise the protocol
+locally. A passing suite does not establish compatibility with a particular
+running server or prove that a live assistant invoked a hook.
+
+After editing shared sources, run `npm run build` and inspect the generated
+changes before testing. [Source ownership](ARCHITECTURE.md#where-to-make-a-change)
+and [publishing](RELEASING.md) describe what belongs in a release.
 
 ### Distribute one agent
 
@@ -580,6 +599,3 @@ For managed desktop hosts, include `scripts/install.mjs` alongside the
 exported directory for setup. The installed runtime is self-contained.
 Marketplace installs also need the hidden marketplace manifests from the repository root alongside the agent directories.
 The workspace history CLI, developer tests and sync script stay in the checkout.
-
-This repository distributes the plugins maintained in the source project.
-Public releases are synchronized manually.

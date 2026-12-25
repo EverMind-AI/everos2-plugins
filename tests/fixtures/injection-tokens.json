@@ -1,0 +1,58 @@
+[
+  {
+    "text": "",
+    "tokens": 0
+  },
+  {
+    "text": "这是一个测试。",
+    "tokens": 8
+  },
+  {
+    "text": "这是十个汉字的估计",
+    "tokens": 11
+  },
+  {
+    "text": "生产环境发布前需要核验。",
+    "tokens": 13
+  },
+  {
+    "text": "锂钴镍锰钒钛钨钼铌钽锆铍铈镧镨钕",
+    "tokens": 32
+  },
+  {
+    "text": "𠀀🚀🧩",
+    "tokens": 12
+  },
+  {
+    "text": "fooBar HTTP v3.2 /foo/bar?lang=en",
+    "tokens": 19
+  },
+  {
+    "text": "<states task=\"retry\">\n- Verify API 123456789 [S23ac]\n</states>",
+    "tokens": 29
+  },
+  {
+    "text": " café\tCLI  3.14\r\nΚαλημέρα",
+    "tokens": 19
+  },
+  {
+    "text": "メモリ 제약 및 경험",
+    "tokens": 16
+  },
+  {
+    "text": "\tThe quick brown fox jumps over the lazy dog",
+    "tokens": 11
+  },
+  {
+    "text": "nginx zstd grpc glib clang tmux psql zlib brotli service-1",
+    "tokens": 22
+  },
+  {
+    "text": "interoperation",
+    "tokens": 4
+  },
+  {
+    "text": "qzvxqwzkvqpwfx",
+    "tokens": 12
+  }
+]

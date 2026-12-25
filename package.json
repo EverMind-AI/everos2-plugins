@@ -1,6 +1,6 @@
 {
   "name": "everos2-plugins",
-  "version": "2.0.0-dev.6",
+  "version": "2.0.0-dev.7",
   "private": true,
   "description": "EverOS 2.0 assistant plugins and shared build tools.",
   "license": "Apache-2.0",
@@ -76,5 +76,12 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/sync-shared.mjs --build && node scripts/build-history.mjs",
+    "check": "node scripts/sync-shared.mjs --check && node scripts/build-history.mjs --check",
+    "test:js": "node --test --test-concurrency=4 tests/*.test.mjs */tests/*.test.js",
+    "test:python": "python3 -m pytest -q hermes/tests tests/contracts",
+    "test": "npm run check && npm run test:js && npm run test:python"
   }
 }

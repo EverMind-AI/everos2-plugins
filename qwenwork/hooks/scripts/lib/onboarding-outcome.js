@@ -132,7 +132,7 @@ export async function welcome(config, me, scope, projectId, sessionId, observed)
     }).catch(() => null);
     if (!claim || !current()) return {};
     if (claim.history && me.space_id) result.space_id = me.space_id;
-    if (claim.history) result.history = "Show the verified result and any cited project update first. Offer to resume the last five days of this project once. Use everos_project_history offer for the first private choice, or the installed import-history guide. Use this project_id and, for Cloud, space_id. Never scan before consent or import before a separate review.";
+    if (claim.history) result.history = "Show the verified result and any cited project update first. Offer to resume the last five days of this project once. Use everos_project_history offer for the first private choice, or the installed import-history guide. Use this project_id and include space_id when supplied. Never scan before consent or import before a separate review.";
   }
   return result;
 }

@@ -3,7 +3,7 @@
 import { consumePreview } from "#everos/history-store";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { projectInfo, validateProject } from "./project-scope.mjs";
+import { offerScopeFields, projectInfo, validateProject } from "./project-scope.mjs";
 import { askPerson, reviewQuestion } from "#everos/history-choice";
 import { atomicJson, hash, manifestPath, preview, readJson, start, taskContext } from "./tasks.mjs";
 
@@ -60,7 +60,7 @@ export async function cliPreview(context, { project, scope, workspace, days, sou
 }
 
 function validateArgs(args) {
-  const keys = { offer: ["days", "space_id"], preview: ["workspace"], import: ["preview_id", "numbers"] };
+  const keys = { offer: ["days", ...Object.keys(offerScopeFields)], preview: ["workspace"], import: ["preview_id", "numbers"] };
   if (!args || typeof args !== "object" || typeof args.action !== "string" || !Object.hasOwn(keys, args.action) ||
       Object.keys(args).some(k => !["action", "project_id", ...keys[args.action]].includes(k))) {
     throw new Error("Use offer, preview or import with only the inputs for that action.");

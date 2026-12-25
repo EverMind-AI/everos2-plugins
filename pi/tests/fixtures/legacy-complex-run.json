@@ -1,0 +1,112 @@
+{
+  "baseline": "77e7229e",
+  "sid": "pi-complex-upgrade",
+  "raw": [
+    {
+      "role": "system",
+      "content": "System/tool declarations",
+      "timestamp": 1797000000100
+    },
+    {
+      "role": "user",
+      "content": "Read the file",
+      "timestamp": 1797000000100
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "toolCall",
+          "id": "call-1",
+          "name": "read",
+          "arguments": {
+            "path": "notes.txt"
+          }
+        }
+      ],
+      "timestamp": 1797000000101,
+      "usage": {
+        "input": 1,
+        "output": 1
+      }
+    },
+    {
+      "role": "toolResult",
+      "toolCallId": "call-1",
+      "content": [
+        {
+          "type": "text",
+          "text": "the file"
+        }
+      ],
+      "timestamp": 1797000000102
+    },
+    {
+      "role": "user",
+      "content": "Also explain it",
+      "timestamp": 1797000000103
+    },
+    {
+      "role": "assistant",
+      "content": "This is a note.",
+      "timestamp": 1797000000104,
+      "usage": {
+        "input": 2,
+        "output": 2
+      }
+    }
+  ],
+  "remote": [
+    {
+      "message_id": "pi-complex-upgrade:1797000000100:3543e5e3468105ff0db726beff2a0915:1",
+      "role": "user",
+      "sender_id": "user",
+      "content": "Read the file",
+      "timestamp": 1797000000101,
+      "seq": 1
+    },
+    {
+      "message_id": "pi-complex-upgrade:1797000000100:3543e5e3468105ff0db726beff2a0915:2",
+      "role": "assistant",
+      "sender_id": "pi",
+      "content": "",
+      "timestamp": 1797000000102,
+      "tool_calls": [
+        {
+          "id": "call-1",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\":\"notes.txt\"}"
+          }
+        }
+      ],
+      "seq": 2
+    },
+    {
+      "message_id": "pi-complex-upgrade:1797000000100:3543e5e3468105ff0db726beff2a0915:3",
+      "role": "tool",
+      "sender_id": "pi",
+      "tool_call_id": "call-1",
+      "content": "the file",
+      "timestamp": 1797000000103,
+      "seq": 3
+    },
+    {
+      "message_id": "pi-complex-upgrade:1797000000100:3543e5e3468105ff0db726beff2a0915:4",
+      "role": "user",
+      "sender_id": "user",
+      "content": "Also explain it",
+      "timestamp": 1797000000104,
+      "seq": 4
+    },
+    {
+      "message_id": "pi-complex-upgrade:1797000000100:3543e5e3468105ff0db726beff2a0915:5",
+      "role": "assistant",
+      "sender_id": "pi",
+      "content": "This is a note.",
+      "timestamp": 1797000000105,
+      "seq": 5
+    }
+  ]
+}

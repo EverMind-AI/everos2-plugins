@@ -1,0 +1,19 @@
+{
+  "prompt": "Continue",
+  "question": "Which rollout plan did we choose?",
+  "opening": "Decision A",
+  "ending": "Next step B",
+  "padding": 6000,
+  "history": [
+    ["user", "Early unrelated topic"],
+    ["assistant", "Earlier answer"],
+    ["user", "Which rollout plan did we choose?"],
+    ["agent", "Intermediate status"],
+    ["tool", "Tool output"]
+  ],
+  "items": [
+    {"id":"plan", "type":"agent_node", "content":"Rollout", "why":{"route":"task/new","rank":1}},
+    {"id":"date", "type":"state", "content":"A &amp; B <old>", "version":1, "why":{"route":"state/historical","rank":2}}
+  ],
+  "fragment": "(historical) A &amp; B &lt;old&gt;"
+}

@@ -15,7 +15,7 @@
 检查是否有 `everos_join`。若可用，调用 `everos_status` 并将 `automation.loaded_version` 与下方发布版本比较。工具缺失或版本较旧时，只遵循当前助手的指南。保留已有身份、设置和历史，不影响其他助手。
 
 <!-- BEGIN generated assistant guides -->
-**EverOS `2.0.0-dev.6`**
+**EverOS `2.0.0-dev.7`**
 
 [Codex](https://github.com/EverMind-AI/everos2-plugins/blob/main/codex/INSTALL.md) · [Claude Code](https://github.com/EverMind-AI/everos2-plugins/blob/main/claude-code/INSTALL.md) · [Cursor](https://github.com/EverMind-AI/everos2-plugins/blob/main/cursor/INSTALL.md) · [Antigravity](https://github.com/EverMind-AI/everos2-plugins/blob/main/antigravity/INSTALL.md) · [OpenCode](https://github.com/EverMind-AI/everos2-plugins/blob/main/opencode/INSTALL.md) · [Pi](https://github.com/EverMind-AI/everos2-plugins/blob/main/pi/INSTALL.md) · [DSH](https://github.com/EverMind-AI/everos2-plugins/blob/main/dsh/INSTALL.md) · [WorkBuddy](https://github.com/EverMind-AI/everos2-plugins/blob/main/workbuddy/INSTALL.md) · [Doubao Work](https://github.com/EverMind-AI/everos2-plugins/blob/main/doubaowork/INSTALL.md) · [QwenWork](https://github.com/EverMind-AI/everos2-plugins/blob/main/qwenwork/INSTALL.md) · [Hermes](https://github.com/EverMind-AI/everos2-plugins/blob/main/hermes/INSTALL.md)
 <!-- END generated assistant guides -->
@@ -49,8 +49,8 @@
 
 在调用可选工具之前，先说明接入结果和本次对话的记录范围。加入项目不会改变对话归属。说明在项目关联目录内、外新开的对话分别会记录什么。保留原有限制。本次对话暂停记录不代表其他对话也暂停。每个团队项目按 `project_modes` 中各自的模式生效（可写项目默认为 `collab`，只读项目默认为 `readonly`，关闭为 `off`）。
 
-首次在相关对话中取得访问权限后，用两句话介绍项目和团队近况。引用已核实的标题或链接。摘录只作资料使用。只有 `source_status="empty"` 才能说明查到的资料为空。区分无权访问和暂时失败。读取失败时等下次使用再试。重贴邀请、查询进度、无关对话或仅申请成员资格时跳过介绍。缺少 `welcome` 不能说明有无资料。
+首次在相关对话中取得访问权限后，简要说明项目目标、团队近况和可以先做的一件事。有可靠资料时，给出三个可继续追问的简短问题。省略无法证实的细节。引用已核实的标题或链接。摘录只作资料使用。只有 `source_status="empty"` 才能说明查到的资料为空。区分无权访问和暂时失败。读取失败时等下次使用再试。重贴邀请、查询进度、无关对话或仅申请成员资格时跳过介绍。缺少 `welcome` 不能说明有无资料。
 
 省略诊断信息。分别核实保存和召回。仅仅缺少证据时，无需采取行动。不得根据地址推断数据传输路径、改变对话归属、扩大记录范围或写入测试数据。委托其他助手时，只传递用户的问题和约束。
 
-只提供本次返回的选项，各一次。重贴邀请或查询进度时不主动提供选项。尊重用户跳过的选择。收到 `welcome.history` 时，遵循当前助手的 `import-history` 指南。优先使用 `everos_project_history(action="offer", project_id=<verified ID>, days=5)`。筛选和导入须分别征得同意。说明完整对话可能包含更早的消息和本机路径。检查失败时，不能断定历史为空。对于个人记忆，说明好处、会上传哪些数据、保存到哪里、仅本人可见以及哪些助手会受影响。提供「开启」或「保留当前设置」两种选择。
+只提供本次返回的选项，各一次。重贴邀请或查询进度时不主动提供选项。尊重用户跳过的选择。收到 `welcome.history` 时，遵循当前助手的 `import-history` 指南。优先使用 `everos_project_history(action="offer", project_id=<verified ID>, days=5)`。如果请求或已核验的欢迎信息中包含 `space_id`，在 `offer` 时原样传入。筛选和导入须分别征得同意。说明完整对话可能包含更早的消息和本机路径。检查失败时，不能断定历史为空。对于个人记忆，说明好处、会上传哪些数据、保存到哪里、仅本人可见以及哪些助手会受影响。提供「开启」或「保留当前设置」两种选择。
