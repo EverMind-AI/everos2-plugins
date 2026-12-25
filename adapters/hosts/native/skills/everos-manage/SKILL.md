@@ -42,7 +42,8 @@ linked directory on the user's request.
 For a verified new invitation, use the project introduction only when relevant.
 Follow the installed [import-history guide](../import-history/SKILL.md).
 When available, use `everos_project_history` with `action=offer` and the
-verified project ID as the first choice. Do not ask twice or scan in advance.
+verified `project_id`. For Cloud also pass the verified `space_id` from the
+welcome. Do not ask twice or scan in advance.
 With consent, find the project directory and request a preview. Import only
 the selected conversations after a separate personal confirmation.
 When the user asks to change recording outside projects, use

@@ -56,10 +56,18 @@ async function loadProject(client, id) {
   return data;
 }
 
-export async function projectInfo(context, project) {
+export async function projectInfo(context, project, expectedSpace) {
   validateProject(project);
   assertCurrent(context);
   const me = await verifyDestination(context.config);
+  // The client reads the authoritative space from the authenticated response
+  // header. Compare it to the request, even when two spaces reuse a project ID.
+  if (expectedSpace !== undefined || me.space_id || context.config.spaceId) {
+    if (typeof expectedSpace !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(expectedSpace) ||
+        !context.config.subject || me.space_id !== expectedSpace) {
+      throw new Error("Cannot verify the requested Memory Space and account. Check the connection before scanning.");
+    }
+  }
   assertWritable(me, project);
   const data = await loadProject(createClient(context.config), project);
   // Return only normalized repository hints. Never hand a remote URL,
@@ -73,6 +81,7 @@ export async function projectInfo(context, project) {
   }
   assertCurrent(context);
   return { project_id: project, name: projectLabel(data),
+    ...(expectedSpace ? { space_verified: true, write_verified: true } : {}),
     scope: projectScope(context, me, data), repositories: [...repositories],
     has_git_remote: data.anchors.some(a => a.kind === "git_remote") };
 }

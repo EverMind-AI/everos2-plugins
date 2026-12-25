@@ -1,4 +1,5 @@
 import { sessionEvent } from "./host-input.js";
+import { firstProjectRead } from "./onboarding-outcome.js";
 import { applicationNotice } from "./pending-join.js";
 import { localStatusReason, switchHint } from "./session-policy.js";
 import { onboarding } from "./connect.js";
@@ -146,9 +147,13 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
       const notice = applicationNotice(progress, useChinese(config));
       if (notice) return { message: notice, on: false };
     }
-    if (progress.some(row => row.status === "joined")) {
+    if (progress.some(row => row.status === "joined" && row.changed)) {
       const zh = useChinese(config);
-      return { message: zh ? "EverOS 已核实之前的申请。可继续使用。" : "EverOS verified your earlier request. You can continue.", on: false };
+      return {
+        message: zh ? "EverOS 已确认加入。回到邀请对话继续，或在项目目录里新开对话。" : "EverOS verified your membership. Continue in the invitation chat or start a new chat in the project folder.",
+        context: 'If resuming the original invitation, use everos_status(purpose="continue") to verify access and obtain welcome guidance. Never assume this conversation belongs to that project.',
+        on: false,
+      };
     }
   }
   if (config.needsApproval || config.profileError) return warnOnce(onboarding(config));
@@ -232,6 +237,8 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
       debug(`Project navigation for ${project.id} failed: ${error.message}`);
       parts.push(`Project overview unavailable. If needed, ${nativeOnly ? "everos_read" : "read"}(ref="wiki:index.md") opens the directory.`);
     }
+    const firstRead = firstProjectRead(config, me, sessionId, project.id, nativeOnly);
+    if (firstRead) parts.push(firstRead);
     parts.unshift(teamRules(project, sessionId, config.dataDir, { nativeOnly, handoffs }));
     context = parts.join("\n\n");
   }

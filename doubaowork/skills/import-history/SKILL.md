@@ -8,16 +8,29 @@ metadata:
 
 # Pick up earlier work
 
+## Import into a named project
+
+For a Web request with Space ID and Project ID, use the project workflow below,
+even if the user already belongs to the project. Pass both IDs to the plugin:
+include `space_id` on `offer`, or `--space "<space-id>"` on `project-info`.
+Use the requested days. The plugin verifies the connected account, requested
+space and project write access **before** offering the private scan.
+Trust `space_verified` and `write_verified` on success. Never read credentials,
+call the API yourself or ask the user to verify IDs. Stop on failed verification.
+Use the same private confirmations as below. A confirmed import stores selected
+full conversations privately. Only eligible project knowledge can be shared.
+For a local Cloud target use only the specified EverOS server.
+
 ## After joining a project
 
-Offer this once, only when the plugin offers history for the verified
+For an unsolicited offer after joining, offer once only when the plugin offers history for the verified
 writable project in this conversation. Skip progress checks, membership-only
 joins, pending requests, read-only access, repeated invitations and unrelated
 chats. Honor a later explicit request separately. Keep this conversation’s
 project and memory settings unchanged.
 
 Use `everos_project_history` in the current assistant with the verified
-`project_id` throughout. Do not ask the person to run a command.
+`project_id` throughout. For Cloud use the requested or verified welcome space ID on the offer. Do not ask the person to run a command.
 
 1. `action="offer"` asks whether to find recent work on this project
    (5 days by default, 1–7 on request). The assistant's model may see project
@@ -47,13 +60,13 @@ automatic offer. On an explicit request use this assistant’s own bundled
 script below with the same two private choices. Never fall back after a decline or use
 `--approved` for an invitation. Keep identifiers out of the chat.
 
-- Offer: `node "<skill-dir>/scripts/history.mjs" project-info --host doubaowork --project "<id>" --days 5`.
+- Offer: `node "<skill-dir>/scripts/history.mjs" project-info --host doubaowork --project "<id>" --space "<space-id>" --days 5`. Omit `--space` for self-hosted projects without a space ID.
 - Preview: `node "<skill-dir>/scripts/history.mjs" agent-preview --host doubaowork --project "<id>" --scope "<returned scope>" --workspace "<checkout>" --days 5`.
 - Import: use steps 4–5 below with only the invited project's rows, add
   `--project "<id>"` to `start` and let the native dialog confirm the batch.
   Keep the day count consistent. If private confirmation is unavailable, stop.
 
-## Standalone import on explicit request
+## Standalone import without a target project
 
 Use this plugin's bundled `scripts/history.mjs`, relative to this SKILL.md.
 Run it with the host's existing shell tool and `--host doubaowork`.
@@ -249,8 +262,10 @@ Render the returned facts in the user's language. A short text snapshot is
 enough: "Uploaded 12/20 sessions; extraction completed 8/12; last update …".
 Use `upload` and `extraction` separately; never invent a percent, ETA or progress
 bar. State offline/failed items and the original-device resume instruction.
-When finished, lead with the result and where to open the saved sessions.
-Explain any action the user needs. Omit internal steps from routine summaries.
+When finished, lead with the result. For Cloud, offer to check progress here
+with `status`. Do not suggest a menu path unless the connected client confirms
+it. Extraction counts alone do not establish that a project summary or Wiki
+page was published. Explain any action needed and omit internal steps.
 Interpret `consolidation.state` literally when asked or if action is needed:
 - `pending`: consolidation has not been successfully submitted yet; it may
   be waiting or retrying. A null `task_id` does not confirm a submission.
@@ -262,5 +277,5 @@ Interpret `consolidation.state` literally when asked or if action is needed:
 
 Consolidation is not a third progress stage; the import does not wait for its
 model job. Describe extraction's `not_applicable` as saved without extraction,
-using only a returned reason. The same progress is available under Import
-history on the existing Sessions page in the desktop and web clients.
+using only a returned reason. On self-hosted clients with an Import history
+view, the Sessions page can also show progress.

@@ -12,22 +12,22 @@ const requireDays = days => {
   if (!Number.isInteger(days) || days < 1 || days > 7) throw new Error("Choose a whole number from 1 to 7 days.");
 };
 
-export async function offerReview(context, project, days, ask) {
+export async function offerReview(context, project, days, ask, expectedSpace) {
   requireDays(days);
-  const info = await projectInfo(context, project);
+  const info = await projectInfo(context, project, expectedSpace);
   if (!info.has_git_remote) return { ok: false, message: "This project has no Git remote anchor. Skip the automatic recommendation." };
   if (!await askPerson(ask, reviewQuestion(context, info, days))) {
     return { ok: false, state: "skipped", message: "Review skipped. Continue working without scanning or importing history." };
   }
-  const current = await projectInfo(context, project);
+  const current = await projectInfo(context, project, expectedSpace);
   if (current.scope !== info.scope) throw new Error("Project changed while waiting for confirmation.");
   return { ok: true, info };
 }
 
 // The ordinary preview file can start as a consent receipt for a separate
 // CLI invocation. Consume it once before looking at any local history.
-export async function cliOffer(context, project, days) {
-  const result = await offerReview(context, project, days);
+export async function cliOffer(context, project, days, expectedSpace) {
+  const result = await offerReview(context, project, days, undefined, expectedSpace);
   if (!result.ok) return result;
   const { scope, ...info } = result.info;
   const id = randomUUID();
@@ -60,7 +60,7 @@ export async function cliPreview(context, { project, scope, workspace, days, sou
 }
 
 function validateArgs(args) {
-  const keys = { offer: ["days"], preview: ["workspace"], import: ["preview_id", "numbers"] };
+  const keys = { offer: ["days", "space_id"], preview: ["workspace"], import: ["preview_id", "numbers"] };
   if (!args || typeof args !== "object" || typeof args.action !== "string" || !Object.hasOwn(keys, args.action) ||
       Object.keys(args).some(k => !["action", "project_id", ...keys[args.action]].includes(k))) {
     throw new Error("Use offer, preview or import with only the inputs for that action.");
@@ -119,7 +119,7 @@ export function createHistoryHandler({ host, ask, launch, submit }) {
       if (args.action === "offer") {
         approvals.delete(session);
         const days = args.days ?? 5;
-        const result = await offerReview(context, project, days, choose);
+        const result = await offerReview(context, project, days, choose, args.space_id);
         // The tool handled the choice successfully. Only an actual grant
         // below can issue a preview capability or return repository hints.
         if (result.state === "skipped") return { ok: true, state: result.state, message: result.message };

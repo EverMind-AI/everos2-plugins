@@ -128,10 +128,13 @@ async function submit(context, register) {
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    host: { type: "string" }, source: { type: "string" }, workspace: { type: "string" }, days: { type: "string" }, scope: { type: "string" },
+    host: { type: "string" }, space: { type: "string" }, source: { type: "string" }, workspace: { type: "string" }, days: { type: "string" }, scope: { type: "string" },
     plan: { type: "string" }, description: { type: "string" }, approved: { type: "boolean" }, project: { type: "string" }, preview: { type: "string" }, numbers: { type: "string" }, choices: { type: "string" }, id: { type: "string" }, help: { type: "boolean" },
   } });
-  if (values.help) return { usage: "history.mjs project-info|preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; project-info --project ID; agent-preview --workspace PATH --days N (--approved or --project ID --scope SCOPE) [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE [--project ID]; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all registered history sources (SQLite and Zstandard logs)." };
+  if (values.help) return { usage: "history.mjs project-info|preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; project-info --project ID [--space CLOUD_SPACE_ID]; agent-preview --workspace PATH --days N (--approved or --project ID --scope SCOPE) [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE [--project ID]; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all registered history sources (SQLite and Zstandard logs)." };
+  if (values.space !== undefined && positionals[0] !== "project-info") {
+    throw new Error("Pass --space only with project-info.");
+  }
   if (values.scope !== undefined && positionals[0] !== "agent-preview") {
     throw new Error("Use scope only with agent-preview.");
   }
@@ -142,7 +145,7 @@ async function main() {
       !Object.hasOwn(adapters, values.source))) throw new Error("Choose a supported --source for preview or agent-preview.");
   const context = taskContext(values.host);
   switch (positionals[0]) {
-    case "project-info": return cliOffer(context, values.project, Number(values.days ?? 5));
+    case "project-info": return cliOffer(context, values.project, Number(values.days ?? 5), values.space);
     case "agent-preview":
       if (values.project !== undefined || values.scope !== undefined) {
         if (values.approved) throw new Error("An invitation requires the person's private review choice.");
