@@ -8,6 +8,9 @@ import { openReview } from "./web-login.js";
 
 const page = "/plugins/workspace";
 const effects = {
+  discover_local: ["Find repositories in this folder without linking them", "只查找该目录下的仓库，不建立关联"],
+  link_local: ["Link selected locations for new chats on this device", "仅在本机关联所选位置，新对话按项目设置使用记忆"],
+  unlink_local: ["Remove selected local links only", "仅解除本机关联，保留团队设置和已有对话"],
   init: ["Set up the project, location, tools and memory sources", "设置项目、目录、工具与记忆来源"],
   create: ["Create a paused source", "创建暂停的来源"],
   pause: ["Pause this source", "暂停此来源"],

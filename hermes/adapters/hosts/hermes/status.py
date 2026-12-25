@@ -297,6 +297,7 @@ def status_tool(
             joined_context(cfg, args.get("project_id"), identity),
             state.get("project_id") or project_id,
             continuing=True,
+            cwd=provider._resolve_cwd(),
             invitation_session=local.digest(sid),
             verified=(identity, scope),
             active=active,

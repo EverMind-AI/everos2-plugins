@@ -10,6 +10,7 @@ from ..core.memory.scope import recording_block, verified_projects, writable
 from ..core.project.assignment import requires_new_session
 from ..ports.client import SHORT_TIMEOUT_S, ClientConfig, EverosError
 from ..ports.memory import ResourceMissingError, SessionStore
+from .local_links import local_project
 from ..ports.onboarding import (
     Onboarding,
 )
@@ -84,11 +85,15 @@ def run_assign_project(
                 and existing.get("project_id") == project
                 else bound
             )
+        anchors = ports.host.resolve_anchors(cwd)
         found, hashes = client.match_anchors(
-            ports.host.resolve_anchors(cwd),
+            anchors,
             {p["id"] for p in projects},
             SHORT_TIMEOUT_S,
         )
+        linked = local_project(ports.local, client.url, identity, anchors, found)
+        if linked and linked != project:
+            return bound
         if found and found != project:
             return bound
         if not found:

@@ -135,8 +135,8 @@ export function pauseMessage(reason, zh) {
   }
   const message = {
     pending_approval: [
-      "Your request to join this project is waiting for admin approval. New messages will sync once approved.",
-      "你的加入项目申请正在等待管理员审批，审批通过后将自动开始同步新对话。",
+      "Your request to join this project is waiting for admin approval. This chat has not been reassigned.",
+      "你的加入项目申请正在等待管理员审批，当前对话的归属没有改变。",
     ],
     outside: [
       "This folder is not linked to a team project and personal memory outside projects is off, so this chat stays local and is not saved. Send \"open EverOS web\" to turn it on in Settings → Automatic memory.",
@@ -153,6 +153,10 @@ export function pauseMessage(reason, zh) {
     check_unavailable: [
       "This EverOS service cannot verify project access. Please update the service first.",
       "当前 EverOS 服务无法核实项目权限，请先升级服务。",
+    ],
+    location_conflict: [
+      "Project links conflict or have changed. Automatic memory is paused. Check the team and local links before starting a new chat.",
+      "项目关联冲突或已变更，已暂停自动记忆。请核对团队和本机关联，再开新对话。",
     ],
     unresolved: [
       "Could not match this folder to a project. Check the linked repository or start a new conversation inside the project folder.",

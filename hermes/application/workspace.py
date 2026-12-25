@@ -19,6 +19,7 @@ from ..core.tools.workspace import PROJECT_TOOLS
 from ..ports.interaction import Interaction
 from ..ports.onboarding import Onboarding
 from .interaction import incomplete_choice
+from .local_links import manage
 
 
 class Workspace:
@@ -77,7 +78,7 @@ class Workspace:
             {**self.identity, "plan": result["plan"]}, ensure_ascii=False, indent=2
         )
         action = (
-            "Set up project and memory sources"
+            args.get("action", "Set up project and memory sources")
             if tool == "everos_project_init"
             else "Connector: " + args["action"]
         )
@@ -153,6 +154,21 @@ class Workspace:
             raise WorkspaceError("Use the current project ID or start a new session.")
         self.args = args
         if tool == "everos_project_init":
+            if "action" in args:
+                if (
+                    args["action"] not in spec["properties"]["action"]["enum"]
+                    or ("selection" in args and args["action"] == "discover_local")
+                    or ("descendants" in args and args["action"] != "link_local")
+                ):
+                    raise WorkspaceError("Invalid local action.")
+                try:
+                    return manage(self, cwd)
+                except (OSError, ValueError) as error:
+                    raise WorkspaceError(
+                        "Verify the location and review again."
+                    ) from error
+            if "selection" in args or "descendants" in args:
+                raise WorkspaceError("Choose a local action.")
             return self._init_project(cwd)
         if args.get("action") not in _ACTIONS:
             raise WorkspaceError("Choose a connector action.")

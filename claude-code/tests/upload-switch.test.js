@@ -196,17 +196,23 @@ test("upload on again: the next turn goes into the same session, which reopens; 
   } finally { await engine.close(); }
 });
 
-test("SessionStart resolves the project the first turn will open the session in, stays quiet, and opens nothing", async () => {
+test("SessionStart reports location conflicts and only routes unambiguous projects", async () => {
   const other = repo("https://gitlab.com/team/other.git");
   const engine = await startFakeEngine({
-    // the path names another project: the remote alone decides, as on open
     anchors: { [ANCHOR]: "P", "git_remote=gitlab.com/team/other": "Q", [`path=${other}`]: "R" },
     projectNames: { P: "Booking", Q: "Other", R: "Checkout" },
   });
   try {
-    for (const [cwd, project, name] of [[repo(), "P", "Booking"], [other, "Q", "Other"]]) {
+    for (const [cwd, project, name] of [[repo(), "P", "Booking"], [other, undefined, undefined]]) {
       const box = sandbox({ url: engine.url, key: KEY });
       const { json } = await run("session-start", start(cwd), box);
+      if (!project) {
+        assert.match(json.systemMessage, /links conflict/);
+        assert.doesNotMatch(json.hookSpecificOutput?.additionalContext ?? "", /EverOS project "/);
+        await run("capture", stop(cwd), box);
+        assert.equal(engine.sessions.size, 0);
+        continue;
+      }
       assert.equal(json.systemMessage, undefined);
       assert.match(json.hookSpecificOutput.additionalContext, new RegExp(`EverOS project "${name}"`));
       assert.equal(engine.sessions.size, 0, "nothing opened at start");

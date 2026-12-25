@@ -1,6 +1,6 @@
 import { serviceFailure, sessionConflict, recordingDenied, writeRejected } from "#everos/errors";
-import { createHash } from "node:crypto";
-import { normalizeRemote, resolveAnchors } from "../project/anchors.js";
+import { classify, linkSnapshot, permittedLocation, projectLocations } from "../project/local-links.js";
+import { resolveAnchors } from "../project/anchors.js";
 import { maybeConsolidate, scheduleIdleConsolidation } from "./consolidate.js";
 import { ADD_MAX_MESSAGES, AGENT_NAME, COMMAND_PREFIX } from "../../ports/constants.js";
 import { assistantScope } from "#everos/memory-client";
@@ -274,13 +274,7 @@ export async function sessionProject(client, opts) {
   return project;
 }
 
-/** An anchor as the engine compares it (`normalize_anchor`): a remote as `host/path`, a path without trailing slashes. */
-function spelled(kind, value) {
-  const text = String(value ?? "").trim();
-  if (kind === "git_remote") return `${kind}=${normalizeRemote(text)}`;
-  if (kind === "path") return `${kind}=${text.replace(/[/\\]+$/, "") || text.slice(0, 1)}`;
-  return `${kind}=${text}`;
-}
+export { anchorSpelling } from "../project/anchors.js";
 
 /**
  * Where the session goes, for the line SessionStart shows: the project the
@@ -290,7 +284,7 @@ function spelled(kind, value) {
  *
  * Match before checking write access. Filtering out a viewer's project first
  * could send a conversation in its repository to personal memory instead.
- * For multiple matches prefer the Git origin, otherwise pause.
+ * Conflicting team or local matches pause a new session.
  *
  * Returns {id, name}, null (no project), or undefined (the engine could not say).
  */
@@ -379,40 +373,25 @@ export async function sessionLocation(client, { hostSessionId, dataDir, cwd, me,
 // This lookup deliberately ignores the session pin. A checkout may change
 // while the conversation continues to belong to its original project.
 export async function workspaceLocation(client, { cwd, me, signal, writeMode, retry = false, state }) {
-  const anchors = resolveAnchors(cwd);
-  const mine = me?.projects;
-  if (!Array.isArray(mine) || !anchors.length) return { project: undefined, writeMode };
-
-  let held;
-  if (mine.every((p) => p?.id && Array.isArray(p.anchors))) {
-    held = mine;
-  } else {
-    try {
-      held = await Promise.all(mine.map((p) => client.getProject(p.id, signal)));
-      if (held.some((p, i) => !p?.id || p.id !== mine[i].id || !Array.isArray(p.anchors))) {
-        return { project: undefined, writeMode };
-      }
-    } catch {
-      return { project: undefined, writeMode };
-    }
-  }
-  const hitsFor = (attempt) => new Set(attempt.map((a) => spelled(a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1))));
-  const personalCheck = [...hitsFor(anchors)].map(anchor => createHash("sha256").update(anchor).digest("hex"));
-  if (retry && state.recordingAnchors.join() !== personalCheck.join()) return { project: undefined, writeMode };
-  const hits = (attempt) => {
-    const wanted = hitsFor(attempt);
-    return held.filter((p) => (p.anchors ?? []).some((a) => wanted.has(spelled(a.kind, a.value))));
-  };
-  if (anchors.join("\n") !== resolveAnchors(cwd).join("\n")) return { project: undefined, writeMode };
-  const all = hits(anchors);
-  if (!all.length) {
-    // /me no longer lists a project after removal. Do not send a path, Git
-    // remote, or conversation to find out if this fallback is safe.
-    return { project: null, writeMode, personalCheck };
-  }
-  const found = all.length > 1 ? hits(anchors.slice(0, 1)) : all;
-  return { project: found.length === 1 ? { id: found[0].id, name: found[0].name } : undefined, writeMode,
-    ...(retry ? { retryAnchors: personalCheck } : {}) };
+  const pause = {project:undefined,writeMode};
+  if (!Array.isArray(me?.projects)) return pause;
+  try {
+    const snapshot = linkSnapshot(client,me);
+    const projects = await projectLocations(client,me.projects,signal);
+    const facts = classify(cwd,projects,snapshot.rows);
+    const {project, hashes:personalCheck, status} = facts;
+    if (status==="conflict") return {...pause,reason:"location_conflict"};
+    if (status==="unknown" ||
+        (retry && state.recordingAnchors.join()!==personalCheck.join())) return pause;
+    if ((status==="local_link" || (facts.pathFallback && project.access!=="viewer")) &&
+        !await permittedLocation(client,facts,signal)) return pause;
+    if (JSON.stringify(snapshot)!==JSON.stringify(linkSnapshot(client,me)) ||
+        JSON.stringify(facts)!==JSON.stringify(classify(cwd,projects,snapshot.rows))) return pause;
+    if (!project) return {project:null,writeMode,personalCheck};
+    return {project:{id:project.id,name:project.name},writeMode,
+      ...(status==="local_link" ? {localOnly:true} : {}),
+      ...(retry ? {retryAnchors:personalCheck} : {})};
+  } catch { return pause; }
 }
 
 export async function automaticDestination(client, options) {
@@ -451,7 +430,7 @@ export async function automaticDecision(client, options) {
   const scope = validScope(me?.assistant_scope) ? me.assistant_scope : await assistantScope(client, signal);
   if (!scope) return paused("scope");
   const where = await sessionLocation(client, { ...options, me });
-  if (where.project === undefined) return paused("unresolved");
+  if (where.project === undefined) return paused(where.reason ?? "unresolved");
   const id = where.project?.id ?? null;
   const policy = memoryPolicy(scope, me, id);
   const reason = policy.reason;

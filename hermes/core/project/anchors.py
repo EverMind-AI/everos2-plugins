@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 import urllib.parse
 from os.path import normpath
 
@@ -77,13 +78,12 @@ def anchor_key(kind: str, value: str) -> str:
 def matched_destination(
     anchors: list[str], matches: dict[str, set[str]]
 ) -> tuple[str | None, list[str] | None]:
-    """Respect checkout order. An ambiguous match must never become personal."""
-    for anchor in anchors:
-        ids = matches[anchor]
-        if ids:
-            if len(ids) != 1:
-                raise EverosError("Ambiguous project anchors")
-            return next(iter(ids)), None
+    """Conflicting repository and path matches pause before opening a session."""
+    ids = {pid for anchor in anchors for pid in matches[anchor]}
+    if len(ids) > 1:
+        raise EverosError("Ambiguous project anchors")
+    if ids:
+        return next(iter(ids)), None
     return None, [hashlib.sha256(a.encode("utf-8")).hexdigest() for a in anchors]
 
 
@@ -111,6 +111,16 @@ def valid_project_anchors(project: object) -> list[dict[str, str]] | None:
     return anchors
 
 
+def anchor_matches(anchors: list[str]) -> dict[str, set[str]]:
+    """Group only known macOS aliases, without probing server-provided paths."""
+    matches: dict[str, set[str]] = {a: set() for a in anchors}
+    if sys.platform == "darwin":
+        for key in anchors:
+            if key.startswith(("path=/private/var/", "path=/private/tmp/")):
+                matches[key.replace("path=/private/", "path=/", 1)] = matches[key]
+    return matches
+
+
 def match_project_anchors(
     anchors: list[str], projects: list[dict[str, object]]
 ) -> tuple[str | None, list[str] | None] | None:
@@ -122,7 +132,7 @@ def match_project_anchors(
     """
     if not anchors:
         raise EverosError("The current folder is unknown")
-    matches: dict[str, set[str]] = {a: set() for a in anchors}
+    matches = anchor_matches(anchors)
     for project in projects:
         pid = project.get("id") if isinstance(project, dict) else None
         if not valid_client_id(pid):

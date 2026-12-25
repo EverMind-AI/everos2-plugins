@@ -16,7 +16,9 @@ The session's personal destination overrides earlier team guidance.
 A project this session is in may have a compiled wiki: a landing page and a few
 pages about the repository, written from its files, commits, pull requests,
 issues and documents, every page citing its evidence. It is reachable through
-the collab MCP tools, which the project's admin switches on.
+the collab MCP tools when enabled. New projects on the current engine enable
+them at creation. Existing projects keep their settings. A project admin can
+turn them on or off.
 
 Use team memory for questions that depend on the project's history, shared
 rules or sources. Skip it for standalone tasks. For private preferences or

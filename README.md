@@ -158,19 +158,36 @@ you accept the new rule in connection settings. This affects all assistants
 using the same credential. It never changes the personal setting or imports
 past conversations. Ask your assistant to check your connection if unsure.
 
+After a verified invitation, the assistant can check whether the current
+folder is linked to the invited project. Joining keeps the current chat in
+place. Members can link or unlink a local folder for new chats on this
+device, including a folder without Git. A team source is a suggestion until
+confirmed. Ask the assistant to find repositories under a chosen parent,
+then select the roots to link. Nested repositories stay separate. Conflicting
+assignments pause automatic routing. Shared locations remain in Project details. You can ask about a project you have access
+to even without a local checkout. The invitation check does not import
+conversations, change recording settings or look for other repositories.
+
 For a new connection or invitation, follow the [agent guide](CONNECT.md).
 
 ### Review recent sessions with your agent
 
 After joining a project you can choose to review recent conversations for that
-specific project. You need write access. The default is five days. The assistant
-may find the right checkout after you agree to screening, even if you started
-outside the repository. The plugin verifies the target and each candidate
+specific project. You need write access. The assistant first gets the project
+name, repository hints and short filtered profile and Wiki excerpts. These
+may be processed by the host model in the cloud. After you agree, the plugin finds recent folders from
+30 days of supported assistants' session metadata and timestamps. The
+assistant compares short folder labels with the project background and explains
+likely matches separately from verified Git matches. It can also see activity
+counts. Choose several repositories
+or plain folders for a one-time review of the last five days. Each conversation
+that depends on a folder choice instead of a verified team Git remote needs
+your individual selection before the final batch confirmation. The plugin verifies the target and each candidate
 again before import. Your current conversation stays where it is. A rules-only preview
 keeps message excerpts out of the agent's context. With your permission, the
 current agent can also review titles, available previews and up to four short
 user questions per candidate (300 characters combined), plus a short project
-profile or README excerpt. The host model may run in the cloud.
+summary supplemented by README excerpts from the chosen folders. The host model may run in the cloud.
 
 The agent proposes a single batch. Short questions, research and unfinished
 work can qualify. Ask to see skipped items or change the selection by number.

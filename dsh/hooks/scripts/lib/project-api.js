@@ -1,4 +1,5 @@
 import { workspaceRequest } from "./client-view.js";
+import { createClient } from "./everos.js";
 import { invokeTool } from "./mcp-transport.js";
 import { projectIntroduction } from "./introduction.js";
 
@@ -63,5 +64,12 @@ export async function projectSources(config, projectId, observed, signal) {
     home ? value : source(config, "read", {project_id:projectId, ref:"wiki:index.md"}, signal),
     tasks ? value : source(config, "board", {project_id:projectId, section:"tasks", view:"compact", sort:"updated_desc", limit:2}, signal),
   ]);
+  // A refusal alone is not evidence that an admin disabled project tools.
+  // The authenticated settings read also checks membership of this project.
+  if (wiki?.denied && board?.denied) {
+    const settings = await projectClient(createClient(config), signal)
+      .readFeature(projectId, "mcp").catch(() => null);
+    if (settings?.on === false) return { source_status: "tools_off", sources: [] };
+  }
   return projectIntroduction(projectId, wiki, board, config.key);
 }

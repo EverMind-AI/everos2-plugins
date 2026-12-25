@@ -54,6 +54,7 @@ def _ensure_session(
                     before_reply,
                     messages,
                 ),
+                local=local,
                 resolve_anchors=local.resolve_anchors,
                 known=known,
                 expected=expected,

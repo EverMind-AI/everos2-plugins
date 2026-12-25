@@ -11,5 +11,5 @@ export function pluginVersion(source = "disk") {
 
 // The build embeds this value in the module. A changed package.json is
 // evidence about disk only, including when files are replaced piecemeal.
-export const loadedVersion = "2.0.0-dev.7";
+export const loadedVersion = "2.0.0-dev.8";
 export const historySkill = () => fileURLToPath(new URL("../../../skills/import-history/SKILL.md", import.meta.url));

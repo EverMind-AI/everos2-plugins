@@ -60,3 +60,8 @@ test("status never substitutes identifiers or credential-bearing labels for disp
   assert.equal(useChinese({ lang: "auto" }, { LANG: "zh_CN.UTF-8" }), true);
   assert.equal(useChinese({ lang: "auto" }, {}), false);
 });
+
+test("pending approval never promises future capture", () => {
+  assert.match(pauseMessage("pending_approval", false), /not been reassigned/);
+  assert.match(pauseMessage("pending_approval", true), /归属没有改变/);
+});

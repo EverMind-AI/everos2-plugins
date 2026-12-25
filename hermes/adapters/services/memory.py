@@ -15,6 +15,7 @@ from ...core.memory.scope import valid_scope
 from ...core.project.access import recording_pause
 from ...core.project.anchors import (
     anchor_key,
+    anchor_matches,
     matched_destination,
     valid_anchor_hashes,
     valid_project_anchors,
@@ -227,7 +228,7 @@ class Everos2Client:
         if any(not valid_client_id(pid) for pid in visible):
             raise EverosError("Could not verify the project list")
         # Include read-only projects. They must never fall through to personal memory.
-        matches: dict[str, set[str]] = {a: set() for a in anchors}
+        matches = anchor_matches(anchors)
         for pid in visible:
             project = self._api(
                 "GET", "/projects/" + urllib.parse.quote(pid, safe=""), timeout=timeout
@@ -483,6 +484,11 @@ class Everos2Client:
         res = self._api("POST", "/memories/add", body=body, timeout=timeout)
         return res if isinstance(res, dict) else {}
 
+    def import_status(self, batch: str, *, timeout: float) -> dict[str, Any]:
+        identifier = urllib.parse.quote(batch, safe="")
+        res = self._api("GET", f"/imports/{identifier}", timeout=timeout)
+        return res if isinstance(res, dict) else {}
+
     def navigation(
         self, project_id: str, session_id: str, *, timeout: float
     ) -> dict[str, Any]:
@@ -566,6 +572,7 @@ class MemoryOperations:
         self.resolve_automatic_project = client.resolve_automatic_project
         self.match_anchors = client.match_anchors
         self.recording_check = client.recording_check
+        self.location_check = client.recording_check
         self.status = client.status
         self.get_session = client.get_session
         self.get_session_messages = client.get_session_messages
@@ -576,6 +583,7 @@ class MemoryOperations:
         self.consolidate = client.consolidate
         self.get_task = client.get_task
         self.add_messages = client.add_messages
+        self.import_status = client.import_status
         self.navigation = client.navigation
         self.end_activity = client.end_activity
         self.call_mcp_tool = client.call_mcp_tool

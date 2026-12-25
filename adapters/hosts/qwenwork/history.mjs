@@ -120,12 +120,21 @@ export function qwenMtime(item) {
     item.hookFile ? lstatSync(item.hookFile).mtimeMs : 0);
 }
 
-export function discoverQwen(root, workspace, add, warnings, counters) {
+export function discoverQwen(root, workspace, add, warnings, counters, locate) {
   const file = flashFile(root);
   if (!existsSync(file)) return;
   let db;
   try {
     db = openFlash(file);
+    if (locate) {
+      for (const row of db.prepare(
+        "SELECT s.id, s.directory, MAX(m.time_created) AS time_updated FROM session s JOIN message m ON m.session_id=s.id " +
+        "WHERE coalesce(s.parent_id,'')='' AND s.revert IS NULL GROUP BY s.id, s.directory",
+      ).iterate()) {
+        if (validPathId(row.id)) locate(row.id,row.directory,Number(row.time_updated));
+      }
+      return;
+    }
     const index = hookIndex(root);
     for (const row of db.prepare("SELECT id,directory FROM session WHERE coalesce(parent_id,'')='' AND revert IS NULL").all()) {
       if (!validPathId(row.id) || !within(workspace, row.directory)) continue;

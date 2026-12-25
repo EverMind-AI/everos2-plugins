@@ -23,7 +23,7 @@ function clean(value, limit) {
 // Keep skipped numbers for on-demand details without exposing their excerpts.
 export function agentOmission(entry) {
   const screen = entry.prescreen;
-  if (entry.fixed || !entry.project_id || screen.reason !== "git_remote" || !screen.model_eligible) return screen.reason;
+  if (entry.fixed || !entry.project_id || !["git_remote","manual_root"].includes(screen.reason) || !screen.model_eligible) return screen.reason;
   if (screen.warning && !["technical_term", "workspace_path"].includes(screen.warning)) return screen.warning;
   return null;
 }
@@ -58,7 +58,40 @@ function brief(text) {
     .map(line => clean(line.replace(/^#+\s*/, ""), 180)).filter(Boolean).join(" ")].slice(0, 300).join("");
 }
 
-export async function agentPacket(preview, evidence, client, projects, matches) {
+// Share the evidence budget between the project and its individual checkouts.
+// Directory numbers refer to the private selection, never to absolute paths.
+function combine(parts, limit = 300) {
+  const pieces = parts.filter(Boolean);
+  let remaining = limit;
+  return pieces.map((piece, index) => {
+    const budget = Math.floor((remaining + 1) / (pieces.length - index)) - 1;
+    if (budget < 1) return "";
+    const text = [...piece].slice(0, budget).join("");
+    remaining -= [...text].length + 1;
+    return text;
+  }).filter(Boolean).join("\n");
+}
+
+export async function projectBackground(client, id, includeWiki = true) {
+  const read = async kind => {
+    try {
+      const value = await historyContext(client, id, kind, deadline(2000));
+      if (value?.project_id != null && value.project_id !== id) return null;
+      return value;
+    } catch { return null; } // Optional context never grants review or import access.
+  };
+  const [data, wiki] = await Promise.all([read("profile"), includeWiki ? read("wiki") : null]);
+  const sections = data?.profile?.approved_sections;
+  const profile = brief(data?.markdown) || (Array.isArray(sections) ?
+    brief(sections.map(section => section?.text).filter(t => typeof t === "string").join("\n")) : "");
+  const pages = wiki?.project_id === id && Array.isArray(wiki.pages) ?
+    brief(wiki.pages.slice(0, 12).map(page => [page?.title, page?.description]
+      .filter(v => typeof v === "string").join(" ")).join("\n")) : "";
+  return { id, source: profile ? "profile" : pages ? "repository_wiki" : "name",
+    description: combine([profile, pages]) };
+}
+
+export async function agentPacket(preview, evidence, client, projects, matches, suppliedDescription, background) {
   const rows = [], omitted = new Map(), ids = new Set();
   preview.entries.forEach((entry, index) => {
     const number = index + 1;
@@ -75,12 +108,24 @@ export async function agentPacket(preview, evidence, client, projects, matches) 
   });
   const backgrounds = await Promise.all([...ids].map(async id => {
     const name = clean(projects.find(p => p.id === id)?.name, 96) || id;
-    let description = "", source = "profile";
-    try {
-      const data = await historyContext(client, id, "profile", deadline(2000));
-      description = brief(data?.markdown) || brief(data?.profile?.approved_sections?.map(s => s.text).join("\n"));
-    } catch { /* Optional context only. */ }
-    if (!description && matches.length === 1 && matches[0].id === id &&
+    const projectBrief = preview.invitation && background?.id === id
+      ? background : await projectBackground(client, id, !!preview.invitation);
+    let { source, description } = projectBrief;
+    if (preview.invitation?.roots) {
+      const notes = [];
+      for (const [i, root] of preview.invitation.roots.entries()) {
+        if (!preview.entries.some(entry => entry.root_numbers.includes(i + 1))) continue;
+        const note = brief(readWorkspaceBrief(root.dir));
+        if (note) notes.push("#" + (i + 1) + " " + note);
+      }
+      const extra = brief(suppliedDescription);
+      if (!description && (notes.length || extra)) source = notes.length ? "readme" : "user";
+      // Allocate the README space before clipping each checkout so a long
+      // first README cannot hide all following folders.
+      const context = combine([description, extra], notes.length ? 150 : 300);
+      const readmes = combine(notes, 300 - [...context].length - Number(!!context));
+      description = [context, readmes].filter(Boolean).join("\n");
+    } else if (!description && matches.length === 1 && matches[0].id === id &&
         matches[0].anchors.some(a => a.kind === "git_remote")) {
       description = brief(readWorkspaceBrief(preview.workspace));
       source = "readme";
@@ -88,6 +133,12 @@ export async function agentPacket(preview, evidence, client, projects, matches) 
     return { id, name, source: description ? source : "name", description };
   }));
   return { mode: "agent_review", preview_id: preview.id, days: preview.days, total: preview.entries.length,
-    projects: backgrounds, columns: ["number", "git_project", "host", "messages", "utc", "warning", "title", "preview", "first", "last", "middle1?", "middle2?"],
+    ...(preview.invitation?.roots && {
+      manual_numbers:preview.entries.flatMap((e,i)=>e.prescreen.reason==="manual_root" ? [i+1] : []),
+      locations:preview.entries.map((e,i)=>({number:i+1,roots:e.root_numbers,reason:e.prescreen.reason})),
+      groups:preview.invitation.roots.map((root,i)=>({number:i+1,label:root.label,manual:root.manual,
+        sessions:preview.entries.filter(e=>e.root_numbers.includes(i+1)).length})),
+    }),
+    projects: backgrounds, columns: ["number", preview.invitation?.roots ? "project" : "git_project", "host", "messages", "utc", "warning", "title", "preview", "first", "last", "middle1?", "middle2?"],
     rows, omitted: Array.from(omitted, ([reason, numbers]) => ({ reason, numbers })), warnings: preview.warnings };
 }

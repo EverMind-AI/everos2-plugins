@@ -84,6 +84,11 @@ test("QwenWork Stop links empty step placeholders to the right calls, PreCompact
   t.after(() => engine.close());
   const box = sandbox({ url: engine.url, key: KEY });
   const { dir, file, list, workspace } = fixture(t, box.home, { inlineTools: true });
+  const metadata = await discover(null, ["qwenwork"], {
+    sourceRoots: { qwenwork: dir }, locationsSince: Date.now() - 86400000,
+  });
+  assert.deepEqual(metadata.locations.map(row => row.directory), [workspace]);
+  assert.doesNotMatch(JSON.stringify(metadata), /private reasoning|run the build/);
   anchors["path=" + workspace] = "demo";
   const hooks = JSON.parse(fs.readFileSync(path.join(dir, "settings.json"))).hooks;
   async function hook(event) {

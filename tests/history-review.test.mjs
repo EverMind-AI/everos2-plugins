@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import childProcess, { execFileSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { inspectDirectory, preview, start } from "../scripts/history/tasks.mjs";
+import { inspectDirectory, preview, start, resume } from "../scripts/history/tasks.mjs";
 import { projectInfo } from "../scripts/history/project-scope.mjs";
 import { cliPreview, offerReview, projectTool } from "../scripts/history/project-interaction.mjs";
 import { importQuestion } from "../scripts/history/choice.mjs";
@@ -31,15 +32,24 @@ function fixture(t) {
     const route = new URL(url).pathname.slice("/api/v3".length);
     const ok = data => Response.json({ data });
     if (route === "/me") return ok({ subject: { id: "ada" }, projects });
+    if (route === "/me/recording-check") return ok({pause:false});
     if (route.endsWith("/profile")) return ok({markdown: engine.profile || ""});
     if (route.endsWith("/repository-wiki")) return ok(engine.wiki ?? {pages:[]});
-    if (route === "/imports" && opts.method === "GET") return ok({ items: [] });
+    if (route === "/imports" && opts.method === "GET") {
+      const offset = Number(new URL(url).searchParams.get("offset"));
+      const all = engine.imports ?? [];
+      return ok({ items: all.slice(offset, offset + 2).map(({ id, state }) => ({ id, state })), total: all.length });
+    }
+    if (route.startsWith("/imports/") && opts.method === "GET") {
+      return ok(engine.imports.find(item => route === "/imports/" + item.id));
+    }
     if (route.startsWith("/projects/")) return ok(projects.find(p => route.endsWith("/" + p.id)));
     if (route.startsWith("/sessions/")) return engine.bound ? ok({ project_id: null, last_seq: 1 })
       : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
     posts.push({ route, body: JSON.parse(opts.body), redirect: opts.redirect });
     engine.onPost?.(posts.length);
     if (engine.down) throw new Error("unavailable");
+    if (route === "/imports") return ok({id:"batch"});
     return ok({ verdict: engine.verdict, reviewer: engine.reviewer, reason: engine.reason, draft: engine.draft });
   });
   function session(id, cwd = workspace, tools = [], text = "private raw fixture text") {
@@ -580,7 +590,7 @@ test("the person controls review, and import confirmation covers every selected 
   });
   assert.equal(ok.ok, true);
   engine.projects[0].anchors = [{ kind: "path", value: "/project" }];
-  assert.equal((await offerReview(ctx, "P", 5, reject)).ok, false);
+  assert.equal((await offerReview(ctx, "P", 5, () => 0)).ok, true);
   engine.projects[0].access = "viewer";
   await assert.rejects(offerReview(ctx, "P", 5, reject), /write access/);
   const entries = Array.from({ length: 16 }, (_, i) => ({
@@ -610,6 +620,66 @@ test("the CLI consumes a project review once, only on a verified checkout", asyn
   assert.equal(result.rows.length, 1);
   await assert.rejects(cliPreview(ctx, input), /Confirm review/);
   assert.deepEqual(posts, []);
+});
+
+test("project context precedes consent, ranks folder evidence and survives into a scoped README review", async t => {
+  const { ctx, workspace, engine, session, posts } = fixture(t);
+  const home = path.dirname(workspace);
+  const roots = path.join(home, "sources.json");
+  fs.writeFileSync(roots, JSON.stringify(ctx.sourceRoots));
+  const original = process.env;
+  process.env = { PATH: original.PATH, HOME: home, EVEROS_KEY: ctx.config.key, EVEROS_URL: ctx.config.url,
+    EVEROS_HISTORY_SOURCES: roots, PLUGIN_DATA: path.join(home, "data") };
+  t.after(() => { process.env = original; });
+  const web = path.join(workspace, "P"), docs = path.join(workspace, "SEA-payment");
+  fs.mkdirSync(docs);
+  fs.writeFileSync(path.join(web, "README.md"), "Card limits frontend");
+  fs.writeFileSync(path.join(docs, "README.md"), "Transfer settlement notes");
+  session("bank", web, [], "Handle pending card limits");
+  session("spec", docs, [], "Describe the transfer flow");
+  // A repository listed as a source only must stay outside verified Git matches.
+  const mobile = path.join(workspace, "Q");
+  engine.projects.pop();
+  engine.projects[0].repository_hints = [
+    createHash("sha256").update("git_remote=example.org/team/Q").digest("hex"),
+  ];
+  session("mobile", mobile, [], "Handle payments on mobile");
+  engine.profile = "Digital banking for Southeast Asia";
+  engine.wiki = {project_id:"P",pages:[{title:"Cross-border transfers"}]};
+  const prompts = [];
+  const { run } = projectTool({host:"codex", ask: (_, prompt) => { prompts.push(prompt); return 0; }});
+  const call = (action, args={}) => run({project_id:"P",action,...args},{sessionId:"current"});
+  const initial = await call("context");
+  assert.equal(initial.ok, true, initial.message);
+  assert.match(initial.data.background.description, /Digital banking/);
+  assert.match(initial.data.background.description, /Cross-border/);
+  assert.doesNotMatch(JSON.stringify(initial), /SEA-payment|settlement|Card limits|pending card|scope|candidates/);
+  assert.equal((await call("preview",{locations:[1]})).ok, false);
+  assert.deepEqual(prompts, []);
+  const grant = await call("offer");
+  assert.equal(grant.ok, true, grant.message);
+  assert.deepEqual(grant.data.background, initial.data.background);
+  assert.deepEqual(grant.data.candidates.map(r => [r.label, r.team_git, r.status]), [
+    ["P", true, "linked"], ["Q", false, "candidate"], ["SEA-payment", false, "unlinked"],
+  ]);
+  assert.doesNotMatch(JSON.stringify(grant), /settlement|Card limits|pending card/);
+  const result = await call("preview", { locations: [1, 2, 3] });
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.data.manual_numbers.length, 2);
+  assert.deepEqual(result.data.groups.map(g => g.manual), [false, true, true]);
+  assert.match(result.data.projects[0].description,/Digital banking/);
+  assert.match(result.data.projects[0].description,/Card limits frontend/);
+  assert.match(result.data.projects[0].description,/Transfer settlement notes/);
+  assert.equal(globalThis.fetch.mock.calls.filter(c=>String(c.arguments[0]).endsWith("/profile")).length,1);
+  assert.equal(prompts.length,2);
+  assert.deepEqual(posts,[]);
+  // A changed team association invalidates the cached brief before any local offer.
+  assert.equal((await call("context")).ok, true);
+  engine.projects[0].anchors = [];
+  assert.equal((await call("offer")).ok, false);
+  assert.equal(prompts.length, 2);
+  engine.projects[0].access="viewer";
+  assert.equal((await call("context")).ok,false);
 });
 
 test("private host interaction binds both choices to one conversation and active identity", async t => {
@@ -665,6 +735,15 @@ test("private host interaction binds both choices to one conversation and active
   assert.equal((await call("import", { ...input, numbers: [1, 1] })).ok, false);
   assert.equal((await call("import", { ...input, project_id: "Q" })).ok, false);
   assert.deepEqual(choices, ["offer"]);
+  const partial = projectTool({host:"codex", submit: async () => ({
+    id: "earlier", state: "failed", partial_failure: true,
+    upload: {total: 4, completed: 3, failed: 1}, extraction: {completed: 1, pending: 2},
+  })});
+  const reported = await partial.run({action:"import",project_id:"P",...input}, {sessionId:"now"});
+  assert.equal(reported.data.partial_failure, true);
+  assert.equal(reported.data.upload.completed, 3);
+  assert.equal(reported.data.extraction.pending, 2);
+  assert.match(reported.message, /only failed/);
   answer = () => "cancel";
   const cancelled = await call("import", input);
   assert.equal(cancelled.ok, true);
@@ -738,6 +817,23 @@ test("invited project review never exposes another repository or the initiating 
   assert.deepEqual(posts, []);
   await start(ctx, result.preview_id, selected, { ask: () => 0 });
   assert.deepEqual(posts.map(p => p.route), ["/imports"]);
+  const digest = parts => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+  const owner = digest([ctx.config.url, null, "ada"]);
+  const file = path.join(ctx.dir,"reminders",digest([owner,"codex","P"]),result.preview_id+".json");
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,"utf8")), {id:"batch"});
+  const task = path.join(ctx.dir,"tasks",result.preview_id+".json");
+  const before = fs.readFileSync(task,"utf8");
+  engine.imports = [{id:"batch",request_id:result.preview_id, resume_available:false,
+    sessions: posts[0].body.sessions}];
+  await assert.rejects(resume(ctx,"batch"),/progress/);
+  engine.imports[0].resume_available = true;
+  engine.projects[0].access = "viewer";
+  await assert.rejects(resume(ctx,"batch"),/write access/);
+  assert.equal(fs.readFileSync(task,"utf8"),before);
+  engine.projects[0].access = "member";
+  assert.equal((await resume(ctx,"batch")).state,"queued");
+  assert.equal(JSON.parse(fs.readFileSync(task,"utf8")).retry,true);
+  assert.equal(posts.length,1);
   assert.deepEqual(posts[0].body.sessions.map(s => [s.project_id, s.source_session_id]), [["P", "kept"]]);
 });
 
@@ -797,4 +893,111 @@ test("an invitation preview cannot outlive membership, project evidence, content
   await assert.rejects(commit(), /changed/);
   assert.deepEqual(posts, []);
   assert.ok(!fs.existsSync(path.join(ctx.dir, "tasks")));
+});
+
+test("invitation import requires team Git even with local links and stops on a competing local project", async t => {
+  const { projectWorkspace } = await import("../scripts/history/project-scope.mjs");
+  const { createClient } = await import("../codex/hooks/scripts/lib/memory-api.js");
+  const { linkSnapshot } = await import("../codex/hooks/scripts/lib/local-links.js");
+  const { localLinks, localFolder } = await import("../codex/hooks/scripts/lib/git.js");
+  const { ctx, engine, workspace, posts } = fixture(t);
+  ctx.config.linkDir = path.join(ctx.dir, "links");
+  const client = createClient(ctx.config);
+  const me = await client.identity();
+  const { owner } = linkSnapshot(client, me);
+  const git = path.join(workspace, "P");
+  const local = { ...localFolder(git), git: true, children: false,
+    origin: createHash("sha256").update("git_remote=example.org/team/P").digest("hex") };
+  const { scope } = await projectInfo(ctx, "P");
+  const lookup = () => projectWorkspace(ctx, me, client, "P", scope, git);
+  assert.equal((await lookup()).projects[0].id, "P");
+  const conflict = [{ ...local, project: "Q" }];
+  assert.equal(localLinks(ctx.config.linkDir, owner, { before: [], after: conflict }), true);
+  await assert.rejects(lookup, /Git remote/);
+  const same = [{ ...local, project: "P" }];
+  assert.equal(localLinks(ctx.config.linkDir, owner, { before: conflict, after: same }), true);
+  assert.equal((await lookup()).projects[0].id, "P");
+  engine.projects[0].anchors = [];
+  const changed = await projectInfo(ctx, "P");
+  await assert.rejects(projectWorkspace(ctx, me, client, "P", changed.scope, git), /Git remote/);
+  assert.deepEqual(posts, []);
+});
+
+test("joint invitation review de-duplicates two team checkouts and requires a personal choice for docs", async t => {
+  const { workspace, ctx, engine, session, posts } = fixture(t);
+  const web = path.join(workspace, "P"), api = path.join(workspace, "Q");
+  const docs = path.join(workspace, "docs");
+  fs.mkdirSync(docs);
+  engine.projects[0].anchors.push(...engine.projects.pop().anchors);
+  session("both", web, [["exec_command",{workdir:api}]], "Compare both project APIs");
+  session("notes", docs, [], "Review the requirements for this release");
+  session("mixed", web, [["exec_command",{workdir:docs}]], "Document the release");
+  session("escape", web, [["exec_command",{workdir:workspace}]], "Explore another project");
+  const params = await invitation(ctx);
+  const selection = [web,api,docs];
+  const packet = await preview(ctx, selection, 5, {...params, askRoots:async()=>0});
+  assert.equal(packet.rows.length,3);
+  assert.equal(packet.manual_numbers.length,2);
+  assert.equal(new Set(packet.rows.map(row=>row[0])).size,3);
+  const choices = packet.manual_numbers.map(number=>({number,destination:"project",project_id:"P"}));
+  const skipped = await start(ctx,packet.preview_id,choices,{project:"P",ask:async()=>1});
+  assert.ok(["empty","cancelled"].includes(skipped.state));
+  assert.ok(!posts.some(r=>r.route==="/imports"));
+});
+
+test("declined directory confirmation cannot read recent conversations", async t => {
+  const { workspace,ctx,session }=fixture(t);
+  const docs=path.join(workspace,"docs");
+  fs.mkdirSync(docs);
+  session("unselected",docs,[],"Write requirements");
+  const result=await preview(ctx,[docs],5,{...await invitation(ctx),askRoots:async()=>1});
+  assert.equal(result.state,"skipped");
+  assert.equal(result.rows,undefined);
+});
+
+test("project preview separates existing imports across pages without reviewing their messages", async t => {
+  const {workspace,ctx,engine,session,posts} = fixture(t);
+  const web = path.join(workspace, "P");
+  const source = id => createHash("sha256").update("codex:" + id).digest("hex");
+  const names = ["active", "interrupted", "failed", "done", "private", "fresh"];
+  for (const id of names) session(id, web, [], "Payment design for " + id);
+  engine.imports = names.slice(0,-1).map((id,i) => ({
+    id: "batch-" + id, state: ["uploading","offline","failed","failed","uploading"][i],
+    sessions: [{ host: "codex", source_key: source(id), session_id: id,
+      project_id: id === "private" ? null : "P", destination: id === "private" ? "personal" : "project",
+      upload_state: id === "done" ? "uploaded" : id === "failed" ? "failed" : "pending",
+      extraction_state: "pending" }],
+  }));
+  const packet = await preview(ctx,[web],5,{...await invitation(ctx),askRoots:()=>0});
+  assert.equal(packet.rows.length,1);
+  assert.match(JSON.stringify(packet.rows),/Payment design for fresh/);
+  assert.doesNotMatch(JSON.stringify(packet), /batch-private|Payment design for (active|interrupted|failed|done|private)/);
+  assert.deepEqual(packet.previous_imports.map(b=>[b.id,b.action,b.count]), [
+    ["batch-active","status",1],["batch-interrupted","resume",1],["batch-failed","resume",1],
+  ]);
+  assert.equal(packet.skipped.existing,5);
+  assert.deepEqual(posts,[]);
+});
+
+test("foreground desktop passes partial failure through the actual worker", async t => {
+  const {ctx,workspace,engine} = fixture(t);
+  const original = process.env;
+  process.env = {PATH: original.PATH, HOME:path.dirname(workspace), PLUGIN_DATA:ctx.dir,
+    EVEROS_KEY:ctx.config.key, EVEROS_URL:ctx.config.url};
+  t.after(()=>{process.env = original;});
+  const {createProjectHistory} = await import("../adapters/hosts/history/worker.mjs");
+  const {taskContext,atomicJson,manifestPath,hash} = await import("../scripts/history/tasks.mjs");
+  const host="workbuddy";
+  const context=taskContext(host);
+  const entries = [{source_key:"s",project_id:"P",destination:"project",reviewed:true,prescreen:{model_eligible:true,reason:"git_remote"}}];
+  const prepared = {host,fingerprint:context.fingerprint,entries,id:"req",
+    invitation:{project:"P",initiator:hash("current")}};
+  atomicJson(manifestPath(context,"previews","req"), prepared);
+  atomicJson(manifestPath(context,"tasks","req"), {...prepared,request_id:"req",batch_id:"batch",
+    state:"uploaded",choices_digest:hash([{source_key:"s",destination:"project", project_id:"P"}])});
+  engine.imports = [{id:"batch", request_id:"req",state:"failed",partial_failure:true,
+    upload:{completed:1,total:2,failed:1},extraction:{completed:1,total:1}}];
+  const reply = await createProjectHistory({host}).run({action:"import", project_id:"P",
+    preview_id:"req",numbers:[1]},{sessionId:"current"});
+  assert.equal(reply.data?.partial_failure,true,reply.message);
 });

@@ -425,7 +425,8 @@ input.on("line", async (line) => {
           const publicData = publicJoinResult(result.data);
           if (publicData) {
             if (mcpClient.presentStatus) mcpClient.presentStatus(answer.result, publicData);
-            else answer.result.structuredContent = result.welcome ? {...publicData, welcome:result.welcome} : publicData;
+            else answer.result.structuredContent = { ...publicData,
+              ...(result.setup && {setup: result.setup}), ...(result.welcome && {welcome: result.welcome}) };
           }
         }
         process.stdout.write(`${JSON.stringify(answer)}\n`);

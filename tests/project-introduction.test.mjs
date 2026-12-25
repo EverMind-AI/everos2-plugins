@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -23,7 +23,7 @@ const wiki = {
 const task = {id: "T1", project_id: "P", name: "Map the shoreline", status: "in_progress", updated_at: "2026-04-02T09:30:00Z"};
 const board = {project_id: "P", section: "tasks", tasks: {items:[task]}};
 
-async function lab(t, {session = "invitation", access = "member", invitation = false, approval = false, fresh = false} = {}) {
+async function lab(t, {session = "invitation", access = "member", invitation = false, approval = false, fresh = false, space} = {}) {
   const home = mkdtempSync(join(tmpdir(), "everos-welcome-"));
   t.after(() => rmSync(home, {recursive: true, force: true}));
   const env = {HOME:home, EVEROS_AUTH__CLIENT_CONFIG:join(home, "client.json"), EVEROS_NO_BROWSER:"1"};
@@ -31,11 +31,18 @@ async function lab(t, {session = "invitation", access = "member", invitation = f
   const me = {subject:{id:"person"}, projects:invitation ? [] : [project]};
   const scope = {outside_projects:false, project_modes:{}};
   const reads = [];
-  const service = {me, scope, reads, offers:0, mode:"ok", submits:0, approve:() => { me.projects = [project]; }};
+  const service = {me, scope, reads, space, checks:0, offers:0, mode:"ok", submits:0, approve:() => { me.projects = [project]; }};
   const receipt = {project_id:"P", project_name:"Atlas", subject_id:"person"};
   const server = createServer(async (req, res) => {
+    if (service.space) res.setHeader("X-EverOS-Space-Id", service.space);
     const send = data => res.end(JSON.stringify({data}));
+    if (req.url === "/api/v3/projects/P") {
+      service.checks++;
+      if (!service.detail) return res.writeHead(503).end();
+      return send(service.detail);
+    }
     if (req.url === "/api/v3/me") return send(me);
+    if (req.url === "/api/v3/collab/projects/P/mcp" && req.method === "GET") return send({on:service.tools});
     if (req.url === "/api/v3/me/assistant-scope") return send(scope);
     if (req.url === "/api/v3/me/assistant-scope/prompt") return send({offer: ++service.offers === 1});
     if (req.url === "/api/v3/me/join-requests") return send({items:[]});
@@ -65,18 +72,25 @@ async function lab(t, {session = "invitation", access = "member", invitation = f
   await once(server, "listening");
   t.after(() => { server.close(); server.closeAllConnections(); });
   const url = "http://127.0.0.1:" + server.address().port;
-  if (fresh) env.EVEROS_URL = url;
+  if (space) {
+    env.EVEROS_CLOUD_URL = url;
+    env.LANG = "zh_CN.UTF-8";
+    writeFileSync(env.EVEROS_AUTH__CLIENT_CONFIG, JSON.stringify({
+      default:"default", assistants:{codex:"default"},
+      profiles:{default:{url, key:"isolated-credential", subject:"person", space_id:space}},
+    }));
+  } else if (fresh) env.EVEROS_URL = url;
   else writeFileSync(env.EVEROS_AUTH__CLIENT_CONFIG, JSON.stringify({url, key:"isolated-credential", subject:"person"}));
   const config = loadConfig(env);
-  const row = {server:url, subject_id:"person", project_id:"P", origin: digest(session)};
+  const row = {server:url, subject_id:"person", project_id:"P", origin: digest(session), ...(space && {space_id:space})};
   if (!invitation) rememberCompletion(config, row);
   const status = async (sessionId, args = {purpose:"continue", project_id:"P"}) => {
-    const response = await runWorkspaceTool("everos_status", args, {config:loadConfig(env), sessionId, env});
+    const response = await runWorkspaceTool("everos_status", args, {config:loadConfig(env), sessionId, env, cwd:home});
     assert.equal(response.ok, true, response.text);
     return JSON.parse(response.text);
   };
   const args = {code:"a".repeat(32), action:"join", expectedProject:"Atlas", name:"New Member"};
-  const accept = (action = "join") => handleInvitation({...args, action}, {config:loadConfig(env), env, sessionId:session});
+  const accept = (action = "join") => handleInvitation({...args, action}, {config:loadConfig(env), env, sessionId:session, cwd:home});
   return Object.assign(service, {config, row, env, status, accept, args});
 }
 
@@ -269,6 +283,37 @@ test("identity, project membership and conversation must still be valid at deliv
   assert.ok(hasIntroduction(s.config, s.row));
 });
 
+test("disabled project tools allow a separate one-time history choice, without consuming the introduction", async t => {
+  const s = await lab(t);
+  s.mode = "denied";
+  const unverified = (await s.status("invitation")).welcome;
+  assert.equal(unverified.source_status, "denied");
+  assert.ok(!unverified.history);
+  s.tools = false;
+  const disabled = (await s.status("invitation")).welcome;
+  assert.equal(disabled.source_status, "tools_off");
+  assert.deepEqual(disabled.sources, []);
+  assert.ok(disabled.history);
+  assert.ok(!(await s.status("invitation")).welcome?.history);
+  s.tools = true;
+  s.mode = "ok";
+  const later = (await s.status("invitation")).welcome;
+  assert.equal(later.source_status, "ready");
+  assert.ok(later.sources.length && !later.history);
+});
+
+for (const [access, mode] of [["viewer"], ["member", "readonly"], ["member", "off"]]) {
+  test(`disabled tools do not allow history for ${mode ?? access}`, async t => {
+    const s = await lab(t, {access});
+    s.mode = "denied";
+    s.tools = false;
+    if (mode) s.scope.project_modes.P = mode;
+    const result = (await s.status("invitation")).welcome;
+    assert.equal(result.source_status, "tools_off");
+    assert.ok(!result.history);
+  });
+}
+
 test("a refused request suppresses sources and all offers, a genuine viewer never gets history", async t => {
   const s = await lab(t, {access:"viewer"});
   s.mode = "denied";
@@ -367,7 +412,10 @@ for (const host of ["codex","claude-code"]) {
     const s = await lab(t, {invitation:true});
     const answer = await packagedJoin(host, s, "new-thread");
     assert.match(answer.content[0].text, /A reference map of islands/);
-    if (host === "codex") assert.equal(answer.structuredContent.welcome.sources[1].ref, "task:T1");
+    if (host === "codex") {
+      assert.equal(answer.structuredContent.welcome.sources[1].ref, "task:T1");
+      assert.equal(answer.structuredContent.setup.assistant, "verified");
+    }
     else assert.equal(answer.structuredContent, undefined);
     const replay = await packagedJoin(host === "codex" ? "claude-code" : "codex", s, "another-thread");
     assert.doesNotMatch(JSON.stringify(replay), /reference map|project_history|source_status|personal_memory/);
@@ -376,3 +424,107 @@ for (const host of ["codex","claude-code"]) {
     assert.equal(s.offers, 0);
   });
 }
+
+for (const mode of ["readonly", "off", "unknown"]) {
+  test("invitation does not offer a history scan in " + mode + " mode", async t => {
+    const s = await lab(t, {invitation:true});
+    s.scope.project_modes.P = mode;
+    const result = await s.accept();
+    assert.equal(result.data.status, "joined");
+    assert.equal(result.welcome?.source_status, "ready");
+    assert.equal(result.welcome.history, undefined);
+    assert.equal(s.submits, 1);
+  });
+}
+
+test("joined from a matching Git checkout reports the new-chat location without moving this chat", async t => {
+  const s = await lab(t, {invitation:true, fresh:true});
+  const cwd = s.env.HOME;
+  execFileSync("git", ["init","-q"], {cwd});
+  execFileSync("git", ["remote","add","origin","git@example.invalid:team/bank.git"], {cwd});
+  s.detail = {id:"P", anchors:[{kind:"git_remote", value:"https://example.invalid/team/bank"}]};
+  assert.equal((await s.accept("inspect")).setup, undefined);
+  assert.equal(s.checks, 0);
+  const result = await s.accept();
+  assert.equal(result.setup.folder, "linked");
+  assert.equal(result.setup.conversation, "unassigned");
+  assert.equal(result.setup.project_mode, "collab");
+  assert.equal(result.setup.assistant, "verified");
+  assert.match(result.message, /new chat|新对话/i);
+  assert.doesNotMatch(JSON.stringify(result.setup), /example.invalid|everos-welcome|test-credential/);
+  assert.ok(readStateDetail(s.config.dataDir, "invitation").missing);
+  assert.equal((await s.accept()).setup, undefined);
+  assert.equal(s.checks, 1);
+});
+
+for (const [kind, anchors, expected] of [
+  ["unconfigured", [], "no_links"],
+  ["elsewhere", [{kind:"path", value:"/some/other/folder"}], "not_linked"],
+  ["failed", null, "unknown"],
+]) {
+  test("folder " + kind + " does not invalidate project access or change chat assignment", async t => {
+    const s = await lab(t, {invitation:true});
+    if (anchors) s.detail = {id:"P", anchors};
+    const result = await s.accept();
+    assert.equal(result.setup.folder, expected);
+    if (expected === "no_links") assert.match(result.welcome.history, /30 days/);
+    assert.equal(result.data.status, "joined");
+    assert.equal(result.welcome.source_status, "ready");
+    assert.equal(s.submits, 1);
+  });
+}
+
+test("resume only the approved original invitation and report the linked non-Git folder", async t => {
+  const s = await lab(t, {invitation:true, approval:true});
+  s.detail = {id:"P", anchors:[{kind:"path",value:realpathSync(s.env.HOME)}]};
+  assert.equal((await s.accept()).setup, undefined);
+  s.approve();
+  assert.equal((await s.status("invitation", {})).setup, undefined);
+  assert.equal((await s.status("unrelated")).setup, undefined);
+  assert.equal(s.checks, 0);
+  const result = await s.status("invitation");
+  assert.equal(result.setup.folder, "linked");
+  assert.equal(result.setup.membership, "joined");
+  assert.match(result.welcome.history, /30 days/);
+  assert.equal(s.submits, 1);
+  assert.equal(s.checks, 1);
+});
+
+test("a chat already assigned elsewhere keeps its destination, with no welcome or history", async t => {
+  const s = await lab(t, {invitation:true});
+  updateState(s.config.dataDir, "invitation", {destination:"project", boundProject:{id:"Q"}});
+  const before = readStateDetail(s.config.dataDir, "invitation");
+  const result = await s.accept();
+  assert.equal(result.setup.conversation, "other_project");
+  assert.equal(result.welcome, undefined);
+  assert.deepEqual(readStateDetail(s.config.dataDir, "invitation"), before);
+  assert.equal(s.reads.length, 0);
+});
+
+test("an existing personal conversation is not treated as the invited project", async t => {
+  const s = await lab(t, {invitation:true});
+  updateState(s.config.dataDir, "invitation", {project:null, initialProject:null, wrote:true});
+  const result = await s.accept();
+  assert.equal(result.setup.conversation, "personal");
+  assert.equal(result.welcome, undefined);
+  assert.equal(s.checks, 0);
+  assert.equal(s.reads.length, 0);
+});
+
+test("Cloud approval continuation verifies the space before reporting a folder match", async t => {
+  const space = "11111111-1111-4111-8111-111111111111";
+  const s = await lab(t, {space});
+  s.detail = {id:"P", anchors:[{kind:"path", value:realpathSync(s.env.HOME)}]};
+  s.space = "22222222-2222-4222-8222-222222222222";
+  const wrong = await runWorkspaceTool("everos_status", {purpose:"continue", project_id:"P"},
+    {config:loadConfig(s.env), sessionId:"invitation", cwd:s.env.HOME, env:s.env});
+  assert.equal(JSON.parse(wrong.text).setup, undefined);
+  assert.equal(s.checks, 0);
+  assert.equal(s.reads.length, 0);
+  s.space = space;
+  const correct = await s.status("invitation");
+  assert.equal(correct.setup.folder, "linked");
+  assert.match(correct.message, /当前目录已关联/);
+  assert.match(correct.welcome.history, /30 days/);
+  assert.equal(s.checks, 1);
+});

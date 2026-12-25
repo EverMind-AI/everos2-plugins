@@ -35,6 +35,8 @@ def system_prompt_block(provider: NativeProvider) -> str:
     history_hint = (
         f" For optional recent-workspace history imports, progress or resume requests, "
         f"read the import-history skill at {str(history_skill)!r}. "
+        "For an unfinished project history import notice, offer progress, resume or skip once. "
+        "Keep the ID private. Only act on explicit request, never rescan. "
         "It uses the bundled script and existing terminal tool; preview and confirm first."
         if shutil.which("node")
         else " History import scripts require Node.js; it is not on PATH. Do not claim an import has started."

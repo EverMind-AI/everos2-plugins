@@ -32,6 +32,7 @@ class GuardedClient:
         self._expected_scope = expected_scope
         self.url, self.key = client.url, client.key
         self._subject = controls.subject
+        self.verified_owner = None
 
     def _permits(self, state: dict[str, Any]) -> bool:
         if self._require_upload:
@@ -418,6 +419,8 @@ class GuardedClient:
                             "EverOS identity changed. Check the current account."
                         )
                     self._subject = subject
+                    if subject and not result.get("management"):
+                        self.verified_owner = (subject, result.get("space_id"))
                 if not self._current():
                     raise ControlBlockedError("Connection changed.", after_send=True)
                 with self._controls.locked() as current:

@@ -10,7 +10,7 @@ import { activityMtime, stamp } from "#everos/history-catalog";
 import { createClient, deadline, describeError } from "#everos/memory-client";
 import { applyConnectionScope, connectionKey, mutateState, readStateDetail, sessionIdFor } from "#everos/session-store";
 import { atomicJson } from "#everos/history-store";
-import { belongsToProject, checkSelection, matchesProject, projectWorkspace } from "./project-scope.mjs";
+import { belongsToProject, checkSelection, inReview, projectWorkspace } from "./project-scope.mjs";
 import { hash, taskContext } from "./tasks.mjs";
 import { localState, readSnapshot, verifyDestination } from "./transfer.mjs";
 import { historyOwner } from "../history-owner.js";
@@ -41,8 +41,10 @@ export async function uploadTask(context, file, task, lifetime) {
   if (task.host !== context.host || task.fingerprint !== context.fingerprint ||
       (task.owner && task.owner !== owner)) throw new Error("The verified import destination changed.");
   const client = createClient(context.config);
-  const checked = task.invitation && await projectWorkspace(context, me, client,
-    task.invitation.project, task.invitation.scope, task.workspace);
+  const workspace=task.invitation?.roots?.map(r=>r.dir) ?? task.workspace;
+  const recheck=identity=>projectWorkspace(context,identity,client,
+    task.invitation.project,task.invitation.scope,workspace,task.invitation.revision);
+  let checked=task.invitation && await recheck(me);
   let stopped;
   let chain = Promise.resolve();
   const save = () => atomicJson(file, task);
@@ -93,6 +95,10 @@ export async function uploadTask(context, file, task, lifetime) {
       try {
         if (checked) {
           checkSelection(task, item, item.project_id);
+          if (checked.roots) {
+            checked=await recheck(await verifyDestination(context.config));
+            await checked.checkDirectories(item.review_dirs);
+          }
           const saved = remote.sessions.find(s => s.source_key === item.source_key);
           if (saved?.session_id !== item.session_id || saved.project_id !== item.project_id) {
             throw new Error("Registered session no longer matches the confirmed project.");
@@ -123,8 +129,8 @@ export async function uploadTask(context, file, task, lifetime) {
         if (checked && (!belongsToProject(item, state, task.invitation.project, checked.lookup) ||
             stamp(item) !== item.stamp)) throw new Error("Project session changed; preview again.");
         const snapshotItem = { ...item, stamp: stamp(item) };
-        const scan = await readSnapshot(snapshotItem, task.workspace, adapters[item.host].transcript,
-          checked ? cwd => matchesProject(checked.lookup(cwd), task.invitation.project) : undefined);
+        const scan = await readSnapshot(snapshotItem, workspace, adapters[item.host].transcript,
+          checked ? cwd => inReview(checked.lookup(cwd), task.invitation.project) : undefined);
         if (!scan) throw new Error("Session contains an off command.");
         const opened = await client.openSession({ id: item.session_id,
           project_id: item.project_id, agent: { name: item.host },

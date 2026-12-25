@@ -7,10 +7,16 @@ from typing import Any
 from ..project.workspace import _ACTIONS
 
 
+LOCAL_ACTIONS = ["discover_local", "link_local", "unlink_local"]
+
+
 def _tool(name: str, description: str, params: str) -> dict[str, Any]:
     fields = {k: {"type": "string"} for k in params.split()}
     if "action" in fields:
-        fields["action"] = {"type": "string", "enum": _ACTIONS}
+        fields["action"] = {
+            "type": "string",
+            "enum": _ACTIONS if name == "everos_connector" else LOCAL_ACTIONS,
+        }
     return {
         "name": name,
         "description": description
@@ -19,7 +25,7 @@ def _tool(name: str, description: str, params: str) -> dict[str, Any]:
             "type": "object",
             "properties": fields,
             "additionalProperties": False,
-            "required": ["action"] if "action" in fields else [],
+            "required": ["action"] if name == "everos_connector" else [],
         },
     }
 
@@ -27,8 +33,8 @@ def _tool(name: str, description: str, params: str) -> dict[str, Any]:
 PROJECT_TOOLS = [
     _tool(
         "everos_project_init",
-        "Initialize the current repository. Review location and project tools, group chat and agent memory settings.",
-        "name project_id cwd confirm",
+        "Use project_id and discover_local to find repositories, then link_local or unlink_local on this device. Selection is a JSON array of relative roots, descendants=exact excludes ordinary subfolders. Omit action for team initialization. Review location and project tools, group chat and agent memory settings.",
+        "name project_id cwd confirm action selection descendants",
     ),
     _tool(
         "everos_connector",

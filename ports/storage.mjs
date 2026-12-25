@@ -22,7 +22,7 @@ export const LocalState = {
   "consolidation-store": [
     "consolidateStatePath", "mutateConsolidationEntry", "readConsolidationEntry", "retryDelay", "storageBackoff",
   ],
-  "history-manifest": ["adoptManifests"],
+  "history-manifest": ["adoptManifests", "importReminders"],
   "history-store": [
     "atomicJson", "consumePreview", "importLocation", "directoryForImport", "hasCheckpoint", "importDeviceId", "localTasks", "manifestPath",
     "previousCheckpoint", "readJson", "statSync",
@@ -30,6 +30,6 @@ export const LocalState = {
   "history-workspaces": ["workspaceAnchors", "anchorSpelling", "readWorkspaceBrief", "safeLabel"],
   "history-fields": ["readControl", "writeControl"],
   repository: ["tracked"],
-  git: ["gitOutput", "checkoutEvidence"],
+  git: ["gitOutput", "checkoutEvidence", "localFolder", "localLinks", "discoverRepositories"],
   tokens: ["clipToTokens", "estimateHistoryTokens", "estimateTokens", "safeSliceEnd"],
 };

@@ -76,10 +76,11 @@ linked directory on the user's request.
 
 For a verified new invitation, use the project introduction only when relevant.
 Follow the installed [import-history guide](../import-history/SKILL.md).
-When available, use `everos_project_history` with `action=offer` and the
-verified `project_id`. For Cloud also pass the verified `space_id` from the
-welcome. Do not ask twice or scan in advance.
-With consent, find the project directory and request a preview. Import only
+Use `everos_project_history` with `action=context` when supported to understand
+the project before `action=offer`. Pass the verified `project_id` and, for
+Cloud, the welcome's `space_id` to both. Do not ask twice or scan in advance.
+With consent, recommend likely folders separately from verified Git matches
+and request a preview of the chosen locations. Import only
 the selected conversations after a separate personal confirmation.
 When the user asks to change recording outside projects, use
 `everos_recording_settings` or the service's own control and read back
@@ -99,7 +100,7 @@ For importing recent local workspace sessions (typically 1-7 days), checking imp
 
 ## 4. Connection, workspace setup, and session controls
 
-- **Project & connectors**: use `everos_project_init` to bind or initialize a workspace project and `everos_connector` to inspect or manage project connectors.
+- **Project & connectors**: for a local folder use `everos_project_init` with an explicit project ID and action `link_local` or `unlink_local`. On request use `discover_local` in a chosen parent and let the person select relative roots before linking. Omit action only for requested shared initialization. Use `everos_connector` to inspect or manage project connectors.
 - **User-only session controls** (typed by the user, handled before model inference):
   - `off` / `on`: pause or resume automatic recall and capture for this session (without backfilling the off gap; explicit tools remain available within session scope).
   - `personal`: lock an unbound session to personal memory and disable project/team tools.

@@ -20,5 +20,5 @@ export async function handleInvitation(args, {
       if (guide) result.message += "\n" + guide;
     } catch { /* No host evidence. Membership is still verified. */ }
   }
-  return joinOutcome(result, { sessionId, env, action: request.action });
+  return joinOutcome(result, { sessionId, cwd, env, action: request.action });
 }

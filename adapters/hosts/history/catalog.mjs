@@ -121,17 +121,17 @@ async function metadata(host, file, recent = false) {
   return found ? { ...found, time: last ? new Date(last).toISOString() : null } : null;
 }
 
-function agyCatalog(root, workspace, add, missing, recent, agentReview) {
+function agyCatalog(root, workspace, add, missing, recent, agentReview, locate) {
   const dbPath = path.join(root, "conversation_summaries.db");
   if (!fs.existsSync(dbPath)) return;
   const { DatabaseSync } = process.getBuiltinModule?.("node:sqlite") ?? {};
   if (!DatabaseSync) throw new Error("SQLite unavailable");
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const snippet = agentReview && db.prepare("PRAGMA table_info(conversation_summaries)").all()
+    const snippet = !locate && agentReview && db.prepare("PRAGMA table_info(conversation_summaries)").all()
       .some(col => col.name === "preview") ? ", CASE WHEN length(preview) <= 512 THEN preview END AS snippet" : "";
     const query = db.prepare(
-      "SELECT conversation_id, workspace_uris, last_modified_time, title" + snippet + " FROM conversation_summaries " +
+      "SELECT conversation_id, workspace_uris, last_modified_time" + (locate ? "" : ", title") + snippet + " FROM conversation_summaries " +
       "WHERE coalesce(parent_conversation_id, '') = ''",
     );
     for (const row of query.iterate()) {
@@ -141,6 +141,7 @@ function agyCatalog(root, workspace, add, missing, recent, agentReview) {
       try {
         dirs = JSON.parse(row.workspace_uris).map(uri => fileURLToPath(uri));
       } catch { continue; }
+      if (locate) { for (const dir of dirs) locate(id,dir,Date.parse(row.last_modified_time)); continue; }
       if (!dirs.length || !(recent ? dirs.some(dir => within(workspace, dir)) : dirs.every(dir => within(workspace, dir)))) continue;
       const log = path.join(root, "brain", id, ".system_generated", "logs");
       const file = ["transcript.jsonl", "transcript_full.jsonl"].map(name => path.join(log, name))
@@ -186,8 +187,13 @@ function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : (value ? [value] : []);
 }
 
-export async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts, agentReview = false } = {}) {
+export async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts, agentReview = false, locationsSince, excludeSession } = {}) {
+  // Directory discovery uses session headers, timestamps and host indexes.
+  // No transcript snippets, titles or project files are returned at this stage.
+  const locations = new Map();
+  const locating = Number.isFinite(locationsSince);
   const found = new Map();
+  const ambiguous = new Set();
   const missing = new Set();
   const warnings = [];
   const counters = { unreadable: 0, compressed: 0 };
@@ -202,6 +208,10 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
     const mtimeMs = Number.isFinite(meta.mtime) ? meta.mtime : stat.mtimeMs;
     const snapshotStamp = before ?? stamp({ ...meta, host, file });
     const previous = found.get(key);
+    if (Array.isArray(workspace) && previous && path.resolve(previous.cwd) !== path.resolve(meta.cwd)) {
+      ambiguous.add(key);
+      return;
+    }
     const prevCompressed = previous && (previous.file.endsWith(".zst") || previous.file.endsWith(".zstd"));
     if (previous && (previous.mtime > mtimeMs || (previous.mtime === mtimeMs && !prevCompressed))) return;
     const activity = Date.parse(meta.time);
@@ -215,12 +225,20 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
   for (const owner of selectedHosts) {
     const host = historyReaderFor(owner);
     const ownRoot = sourceRoots[owner];
+    const locate = locating ? (id,dir,time) => {
+      if (excludeSession?.host===owner && excludeSession.id===id) return;
+      if (!Number.isFinite(time) || typeof dir!=="string" || !path.isAbsolute(dir)) { counters.unreadable++; return; }
+      if (time < locationsSince || time > Date.now() || dir===path.dirname(dir)) return;
+      const keys = locations.get(dir) ?? new Set();
+      keys.add(owner + ":" + id);
+      locations.set(dir, keys);
+    } : undefined;
     const useDefaults = owner === host && sourceRoots === hosts;
     const add = (_format, file, meta, before) => remember(owner, file, meta, before);
     if (host === "antigravity") {
       const profiles = useDefaults ? directories(path.join(home, ".amux", "agy-accounts", "profiles")) : [];
       const roots = [ownRoot,
-        ...(recent && useDefaults ? [path.join(home, ".gemini", "antigravity")] : []),
+        ...((recent || locating) && useDefaults ? [path.join(home, ".gemini", "antigravity")] : []),
         ...profiles.map(p => path.join(p, "antigravity-cli"))].flat().filter(Boolean);
       const seen = new Set();
       for (const root of roots) {
@@ -228,17 +246,17 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
         const resolved = fs.realpathSync(root);
         if (seen.has(resolved)) continue;
         seen.add(resolved);
-        try { agyCatalog(root, workspace, add, missing, recent, agentReview); }
+        try { agyCatalog(root, workspace, add, missing, recent, agentReview, locate); }
         catch { warnings.push("Cannot read an Antigravity index. Check permissions and Node.js SQLite support."); }
       }
       continue;
     }
     if (host === "doubaowork") {
-      for (const root of asArray(ownRoot)) discoverDoubao(root, workspace, add, warnings);
+      for (const root of asArray(ownRoot)) discoverDoubao(root, workspace, add, warnings, locate);
       continue;
     }
     if (host === "qwenwork") {
-      for (const root of asArray(ownRoot)) discoverQwen(root, workspace, add, warnings, counters);
+      for (const root of asArray(ownRoot)) discoverQwen(root, workspace, add, warnings, counters, locate);
       continue;
     }
     if (host === "pi") {
@@ -246,27 +264,27 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
         ...asArray(ownRoot),
         ...(useDefaults && process.env.PI_CODING_AGENT_SESSION_DIR ? [process.env.PI_CODING_AGENT_SESSION_DIR] : []),
       ];
-      if (roots.length) discoverPi(roots, workspace, add, counters, recent);
+      if (roots.length) discoverPi(roots, workspace, add, counters, recent, locate);
       continue;
     }
     if (host === "opencode") {
       const roots = asArray(ownRoot);
-      if (roots.length) discoverOpenCode(roots, workspace, add, warnings, recent);
+      if (roots.length) discoverOpenCode(roots, workspace, add, warnings, recent, locate);
       continue;
     }
     if (host === "dsh") {
       const roots = asArray(ownRoot);
-      if (roots.length) discoverDsh(roots, workspace, add, counters, recent);
+      if (roots.length) discoverDsh(roots, workspace, add, counters, recent, locate);
       continue;
     }
     if (host === "hermes") {
       const roots = asArray(ownRoot);
-      if (roots.length) discoverHermes(roots, workspace, add, warnings, recent);
+      if (roots.length) discoverHermes(roots, workspace, add, warnings, recent, locate);
       continue;
     }
     if (host === "cursor") {
       const roots = asArray(ownRoot);
-      if (roots.length) discoverCursor(roots, workspace, add, warnings, counters, recent);
+      if (roots.length) discoverCursor(roots, workspace, add, warnings, counters, recent, locate);
       continue;
     }
     if (host !== "codex" && host !== "claude-code" && host !== "workbuddy") throw new Error("History import is unavailable for this assistant.");
@@ -281,6 +299,16 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
           continue;
         }
         try {
+          const mtime = fs.statSync(file).mtimeMs;
+          if (locate && mtime < locationsSince) continue;
+          if (locate || (Array.isArray(workspace) && host !== "workbuddy")) {
+            const header = await metadata(host,file,false);
+            if (locate) {
+              if (validPathId(header?.id)) locate(header.id,header.cwd,mtime);
+              continue;
+            }
+            if (!header || !within(workspace,header.cwd)) continue;
+          }
           const before = stamp(file);
           const meta = host === "workbuddy"
             ? await workBuddyMetadata(file, workspace, rows(file))
@@ -289,6 +317,7 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
         } catch { counters.unreadable++; }
       }
     }
+    if (locate) continue;
     const titles = path.join(ownRoot ?? "", "session_index.jsonl");
     if (codex && fs.existsSync(titles)) {
       try {
@@ -299,10 +328,13 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
       } catch { warnings.push("Some Codex titles are unavailable."); }
     }
   }
+  for (const key of ambiguous) found.delete(key);
+  if (ambiguous.size) warnings.push("Session IDs with conflicting working directories were skipped: " + ambiguous.size);
   for (const key of found.keys()) missing.delete(key);
   if (missing.size) warnings.push("Antigravity sessions in this workspace without a local transcript: " + missing.size);
   if (counters.compressed) warnings.push("Compressed logs skipped without Zstandard support: " + counters.compressed + ". Use Node.js 24+.");
   if (counters.unreadable) warnings.push("Unreadable local logs across all workspaces: " + counters.unreadable);
+  if (locating) return { locations:[...locations].map(([directory,keys])=>({directory,keys:[...keys]})), warnings };
   // Optional local labels only. This cache never grants workspace membership,
   // chooses a transcript path or changes the ID that the host gave us.
   const names = path.join(home, ".amux", "native-session-index.json");

@@ -137,7 +137,9 @@ async function watch() {
       && restoreBinding(now, state)?.server === binding.server && restoreBinding(now, saved)?.server === binding.server;
   };
   if (!state.verifier || !mine()) return;
-  const row = { ...binding, verifier: state.verifier, context: state.context, project: state.project, rejected: state.rejected };
+  // Keep the local conversation digest for the one-time welcome after approval.
+  const row = { ...binding, verifier: state.verifier, context: state.context,
+    project: state.project, rejected: state.rejected, origin: state.origin };
   let delay = 1300;
   while (Date.now() < state.until && mine()) {
     try {

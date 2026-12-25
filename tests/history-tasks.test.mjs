@@ -242,6 +242,10 @@ test("recent AGY discovery retains every workspace and full-log privacy checks",
   db.prepare("INSERT INTO conversation_summaries VALUES(?,?,?,?,?)").run("agy-one", JSON.stringify([workspace, elsewhere].map(p => pathToFileURL(p).href)), now, "Fixture", "");
   db.close();
   const sourceRoots = { antigravity: [source, source] };
+  const meta = await discover(null, ["antigravity"], { sourceRoots, locationsSince: Date.now() - 86400000 });
+  assert.deepEqual(meta.locations.map(row => row.directory).sort(), [workspace, elsewhere].sort());
+  assert.ok(meta.locations.every(row => row.keys.length === 1));
+  assert.doesNotMatch(JSON.stringify(meta), /Fixture|source fixture|full answer/);
   const found = await discover(fs.realpathSync(workspace), ["antigravity"], { recent: true, sourceRoots });
   assert.equal(found.items.length, 1);
   assert.equal(found.items[0].workspaces.length, 2);
@@ -302,4 +306,23 @@ test("Codex history without payload.id gets deterministic gen_msg_ IDs through J
   }, undefined, 1, 0);
   assert.equal(sent, 2);
   assert.deepEqual(engine.sessions.get(sid).turns.map(m => m.message_id), frozenIds);
+});
+
+test("folder discovery groups recorded Claude and WorkBuddy paths without sharing log text", async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "history-locations-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cwd = path.join(root, "project");
+  fs.mkdirSync(cwd);
+  const sourceRoots = {};
+  for (const host of ["claude-code", "workbuddy"]) {
+    const dir = path.join(root, host, "projects", "opaque");
+    sourceRoots[host] = path.join(root, host);
+    fs.mkdirSync(dir, { recursive: true });
+    const row = { type: host === "workbuddy" ? "message" : "user", role: "user",
+      cwd, sessionId: "same", content: "private conversation", timestamp: new Date().toISOString() };
+    fs.writeFileSync(path.join(dir, "same.jsonl"), JSON.stringify(row) + "\n");
+  }
+  const found = await discover(null, Object.keys(sourceRoots), { sourceRoots, locationsSince: Date.now() - 86400000 });
+  assert.deepEqual(found.locations, [{ directory: cwd, keys: ["claude-code:same", "workbuddy:same"] }]);
+  assert.doesNotMatch(JSON.stringify(found), /private conversation/);
 });

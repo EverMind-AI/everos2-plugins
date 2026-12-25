@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
 
 from ...core.onboarding.credentials import private_label
 from ...core.project.introduction import project_introduction
+from ...ports.client import EverosError
 from ...ports.memory import Record
 from ...ports.workspace import ObservedRead
 from .mcp import project_material
-from .memory import Everos2Client, MemoryOperations
+from .memory import Everos2Client, MemoryOperations, workspace_request
 from .privacy import FORMATS, includes_credential
 
 
@@ -73,9 +75,21 @@ def project_sources(
                 limit=2,
             )
         )
-        return project_introduction(
-            pid,
-            wiki if home is None else home.result(),
-            board if tasks is None else tasks.result(),
-            sensitive,
-        )
+        if home is not None:
+            wiki = home.result()
+        if tasks is not None:
+            board = tasks.result()
+    if wiki and wiki.get("denied") and board and board.get("denied"):
+        # Only a verified project setting distinguishes disabled tools from denial.
+        try:
+            settings = workspace_request(
+                client,
+                "GET",
+                f"/collab/projects/{quote(pid, safe='')}/mcp",
+                timeout=2.0,
+            )
+        except (EverosError, OSError, ValueError):
+            settings = None
+        if isinstance(settings, dict) and settings.get("on") is False:
+            return {"source_status": "tools_off", "sources": []}
+    return project_introduction(pid, wiki, board, sensitive)

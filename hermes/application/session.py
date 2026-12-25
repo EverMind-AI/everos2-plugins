@@ -36,6 +36,7 @@ from ..ports.memory import (
 )
 from ..ports.session import ConversationOrigin
 from .guarded_client import GuardedClient
+from .local_links import digests, local_project
 
 
 def _binding(
@@ -97,6 +98,7 @@ def resolve_destination(
     state: dict[str, Any],
     origin: ConversationOrigin,
     *,
+    local: Any = None,
     resolve_anchors: Callable[[str | None], list[str]],
     known: bool,
     expected: str | None,
@@ -144,9 +146,24 @@ def resolve_destination(
             if prior:
                 client.require_confirmed_target(None)
                 raise ControlBlockedError("Session changed. Retry this turn.") from None
-            expected, hashes = _match_anchors(
-                client, resolve_anchors(cwd), projects, timeout
-            )
+            anchors = resolve_anchors(cwd)
+            expected, hashes = _match_anchors(client, anchors, projects, timeout)
+            if local:
+                try:
+                    linked = local_project(
+                        local, client.url, identity, anchors, expected
+                    )
+                except (ValueError, OSError) as error:
+                    raise ControlBlockedError("Unverified local project.") from error
+                if linked and not expected:
+                    if (
+                        client.location_check(
+                            anchor_hashes=digests(anchors), timeout=timeout
+                        )
+                        is not None
+                    ):
+                        raise ControlBlockedError("Location restricted or unverified.")
+                    expected, hashes = linked, None
         else:
             expected, hashes = existing["project_id"], None
         expected = client.pin_destination(expected, recording_hashes=hashes)

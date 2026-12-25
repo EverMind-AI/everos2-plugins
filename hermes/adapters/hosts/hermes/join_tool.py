@@ -98,6 +98,7 @@ def join_tool(
                 current,
                 data,
                 pinned,
+                cwd=cwd,
                 invitation_session=local.digest(sid),
                 active=lambda: active_conversation(
                     provider, sid, state["privacy_gen"], expected_project=pinned

@@ -70,8 +70,10 @@ class Endpoint:
         self.joined = joined_context(self.cfg, PROJECT)
         self.routes = {
             "/me": ME,
+            "/projects/" + PROJECT: {"id": PROJECT, "anchors": []},
             "/me/join-requests": {"items": []},
             "/me/assistant-scope": SCOPE,
+            f"/collab/projects/{PROJECT}/mcp": {"on": True},
             "/me/assistant-scope/prompt": {"offer": True},
             "/status": {"tracks": {}},
         }
@@ -325,6 +327,22 @@ def test_explicit_denial_discards_all_project_material(
     assert "Build maps" not in json.dumps(result)
     assert "history" not in result
     assert applications.awaiting_introduction(endpoint.cfg, endpoint.joined)
+
+
+def test_tools_off_can_offer_history_once_and_preserve_later_intro(
+    endpoint: Endpoint,
+) -> None:
+    endpoint.complete()
+    switch = f"/collab/projects/{PROJECT}/mcp"
+    endpoint.routes[switch] = {"on": False}
+    endpoint.material = {"read": 403, "board": 403}
+    disabled = endpoint.welcome()
+    assert disabled["source_status"] == "tools_off" and not disabled["sources"]
+    assert disabled.get("history") and "history" not in endpoint.welcome()
+    endpoint.routes[switch] = {"on": True}
+    endpoint.material = {"read": INDEX, "board": BOARD}
+    later = endpoint.welcome()
+    assert later["source_status"] == "ready" and "history" not in later
 
 
 def test_empty_requires_both_sources_and_is_not_repeated(endpoint: Endpoint) -> None:
@@ -669,3 +687,30 @@ def test_original_request_recovers_on_the_first_relevant_turn(
         assert again["ok"] and again["data"]["already_joined"]
         assert "welcome" not in again
     assert endpoint.calls.count(redeem) == 1
+
+@pytest.mark.parametrize("mode", ["readonly", "off", "unknown"])
+def test_restricted_invitation_skips_history(endpoint: Endpoint, mode: str) -> None:
+    endpoint.complete()
+    endpoint.routes["/me/assistant-scope"] = {**SCOPE, "project_modes": {PROJECT: mode}}
+    result = endpoint.welcome()
+    assert result["source_status"] == "ready"
+    assert "history" not in result
+
+
+@pytest.mark.parametrize("folder", ["linked", "not_linked", "no_links", "unknown"])
+def test_invitation_setup_is_read_only(endpoint: Endpoint, tmp_path: Path, folder: str) -> None:
+    endpoint.complete()
+    cwd = str(tmp_path.resolve())
+    value = cwd if folder == "linked" else "/some/other/path"
+    anchors = [] if folder == "no_links" else [{"kind": "path", "value": value}]
+    endpoint.routes["/projects/" + PROJECT] = {
+        "id": PROJECT if folder != "unknown" else "other", "anchors": anchors,
+    }
+    result = endpoint.welcome(cwd=cwd)
+    assert result["setup"]["folder"] == folder
+    assert result["setup"]["assistant"] == "verified"
+    assert result["setup"]["conversation"] == "unassigned"
+    assert cwd not in json.dumps(result)
+    if folder != "unknown":
+        assert "30 days" in result["history"]
+    assert not endpoint.welcome(cwd=cwd)

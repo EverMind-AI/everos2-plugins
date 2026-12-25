@@ -94,6 +94,7 @@ export function createClient(config) {
   }
 
   return {
+    linkDir: config.linkDir, server: config.url,
     approveWebLogin(code, signal) { return call("POST", "/web-login/approve", { code }, signal); },
     identity(signal) { return call("GET", "/me", undefined, signal, true); },
     // Only local, typed tools construct routes. No raw HTTP operation is exposed to a host.
@@ -135,7 +136,10 @@ export function createClient(config) {
     getTask(id, signal) { return call("GET", `/tasks/${encodeURIComponent(id)}`, undefined, signal); },
     createImport(body, signal) { return call("POST", "/imports", body, signal); },
     getImport(id, signal) { return call("GET", `/imports/${encodeURIComponent(id)}`, undefined, signal); },
-    listImports(signal) { return call("GET", "/imports", undefined, signal); },
+    listImports(signal, offset = 0) {
+      const path = offset ? `/imports?limit=100&offset=${offset}` : "/imports";
+      return call("GET", path, undefined, signal);
+    },
     async updateImport(id, body, signal) {
       const path = `/imports/${encodeURIComponent(id)}`;
       try {

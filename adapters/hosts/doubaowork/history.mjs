@@ -111,7 +111,7 @@ export function doubaoMtime(item) {
   return Math.max(stat.mtimeMs, traceStat.mtimeMs);
 }
 
-export function discoverDoubao(root, workspace, add, warnings) {
+export function discoverDoubao(root, workspace, add, warnings, locate) {
   if (!existsSync(join(root, sessionFolder))) return;
   let skipped = 0;
   try {
@@ -121,6 +121,11 @@ export function discoverDoubao(root, workspace, add, warnings) {
       const cwd = index.get(entry.name);
       if (!cwd) { skipped++; continue; }
       try {
+        if (locate) {
+          const {folder} = mainFolder(root,entry.name);
+          locate("dbw-"+entry.name,cwd,lstatSync(join(folder,"trajectory.jsonl")).mtimeMs);
+          continue;
+        }
         if (!within(workspace, cwd)) continue;
         const { meta } = readAssignment(root, entry.name, cwd);
         add("doubaowork", meta.file, meta, doubaoStamp(meta));

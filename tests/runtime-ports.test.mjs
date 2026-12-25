@@ -74,7 +74,7 @@ test("independent installs expose the same port, old service entry points still 
   }
 });
 
-const clientMethods = "identity listJoinRequests changeRecording assistantScope recordingCheck me status openSession getSession getProject add consolidate getTask createImport getImport listImports updateImport reportActivity endActivity navigation search listMemories getProfile putDocument";
+const clientMethods = "linkDir server identity listJoinRequests changeRecording assistantScope recordingCheck me status openSession getSession getProject add consolidate getTask createImport getImport listImports updateImport reportActivity endActivity navigation search listMemories getProfile putDocument";
 const projectMethods = "getProject createProject attachAnchor readFeature setFeature coldstart wikiConfig listSources sourceKinds createSource getSource checkSource browseSource updateSource syncSource";
 
 test("memory, history and project clients cannot provide an arbitrary request builder", async () => {

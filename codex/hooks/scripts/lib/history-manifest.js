@@ -24,3 +24,29 @@ export function adoptManifests(previous, fingerprint, owner) {
     } finally { fs.rmSync(temporary, { force: true }); }
   }
 }
+
+// Session start reads only small local pointers, never task contents or transcripts.
+// Removing a unique request file claims delivery even for concurrent starts.
+export function importReminders(config, fingerprint, scope, consume) {
+  const root = path.join(config.dataDir, "history-imports", fingerprint);
+  const folder = path.join(root, "reminders", scope);
+  const valid = name => /^[a-zA-Z0-9_-]{1,80}\.json$/.test(name);
+  if (consume) {
+    if (!valid(consume)) return false;
+    try { fs.unlinkSync(path.join(folder, consume)); return true; }
+    catch { return false; }
+  }
+  if (!fs.existsSync(folder)) return [];
+  const found = [];
+  for (const entry of fs.readdirSync(folder, {withFileTypes:true})) {
+    if (!entry.isFile() || !valid(entry.name)) continue;
+    try {
+      const file = path.join(folder, entry.name);
+      if (fs.statSync(file).size > 256 || !fs.lstatSync(path.join(root, "tasks", entry.name)).isFile()) continue;
+      const {id} = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id)) found.push({id, name:entry.name});
+    } catch { continue; }
+    if (found.length === 3) break;
+  }
+  return found;
+}

@@ -906,6 +906,13 @@ test("preview, start and worker upload succeed across Pi, OpenCode, DSH, Hermes 
   });
 
   const ctx = taskContext("pi", env);
+  const sources = ["cursor", "dsh", "hermes", "opencode", "pi"];
+  const found = await discover(null, sources, {
+    sourceRoots: ctx.sourceRoots, locationsSince: Date.now() - 30 * 86400000,
+  });
+  assert.deepEqual(found.locations.map(location => location.directory), [ws]);
+  assert.deepEqual(found.locations[0].keys.map(key => key.split(":")[0]).sort(), sources,
+    JSON.stringify(found.warnings));
   const prev = await preview(ctx, ws, 7);
   assert.equal(prev.sessions.length, 5, JSON.stringify(prev));
   assert.deepEqual(prev.sessions.map(s => s.host).sort(), ["cursor", "dsh", "hermes", "opencode", "pi"]);
@@ -1059,3 +1066,68 @@ async function hermesFence(t, interrupt) {
     assert.equal(s.upload_state, "failed", `${s.source_session_id} refusal must reach the import batch`);
   }
 }
+
+test("no-Git cold start separates directory discovery, recent review and confirmed upload", async t => {
+  const { projectTool } = await import("../scripts/history/project-interaction.mjs");
+  const root = mkdtemp(t, "everos-invited-history-");
+  const engine = await createFakeImportEngine(t, {
+    projects: [{ id: "bank", name: "Example Bank", access: "member", anchors: [] }],
+  });
+  const original = process.env;
+  process.env = {
+    PATH: original.PATH, HOME: root, EVEROS_KEY: KEY, EVEROS_URL: engine.url,
+    EVEROS_HISTORY_SOURCES: path.join(root, "sources.json"), PLUGIN_DATA: path.join(root, "data"),
+    EVEROS_AUTH__CLIENT_CONFIG: path.join(root, "client.json"),
+  };
+  t.after(() => { process.env = original; });
+  const source = path.join(root, "codex");
+  fs.writeFileSync(process.env.EVEROS_HISTORY_SOURCES, JSON.stringify({ codex: source }));
+  fs.writeFileSync(process.env.EVEROS_AUTH__CLIENT_CONFIG, JSON.stringify({ url: engine.url, key: KEY }));
+  const record = (id, folder, days) => {
+    const cwd = path.join(root, folder);
+    fs.mkdirSync(cwd, { recursive: true });
+    const file = path.join(source, "sessions", "rollout-" + id + ".jsonl");
+    const age = days * 86400000, timestamp = new Date(Date.now() - age).toISOString();
+    writeJsonl(file, [
+      { type: "session_meta", payload: { id, cwd, timestamp } },
+      { type: "response_item", timestamp, payload: { type: "message", role: "user",
+        content: [{ type: "input_text", text: "Describe the bank transfer workflow for " + id }] } },
+    ]);
+    setOldMtime(file, age);
+  };
+  record("accepted", "payments", 1);
+  record("declined", "payments", 2);
+  record("stale", "design", 15);
+  record("archive", "archive", 31);
+  record("current", "invitation", 1);
+  const answers = [0, 0, 0, 1, 0]; // discovery, folders, first session, second session, batch
+  const { run: handle } = projectTool({
+    host: "codex", ask: () => answers.shift(), launch: () => {},
+  });
+  const call = (action, args) => handle({ project_id: "bank", action, ...args }, { sessionId: "current" });
+  const intro = await call("context");
+  assert.equal(intro.ok, true, intro.message);
+  assert.equal(intro.data.background.source, "name");
+  const offer = await call("offer");
+  assert.equal(offer.ok, true, offer.message);
+  assert.deepEqual(offer.data.candidates.map(c => [c.label, c.recent_sessions]), [["payments", 2], ["design", 1]]);
+  const review = await call("preview", { locations: [1, 2] });
+  assert.equal(review.ok, true, review.message);
+  assert.deepEqual(review.data.manual_numbers, [1, 2]);
+  assert.equal(review.data.total, 2);
+  assert.equal(engine.imports.size, 0);
+  const batch = await call("import", { preview_id: review.data.preview_id, numbers: [1, 2] });
+  assert.equal(batch.ok, true, batch.message);
+  assert.deepEqual(answers, []);
+  const registered = engine.imports.get(batch.data.id);
+  assert.deepEqual(registered.sessions.map(s => s.source_session_id), ["accepted"]);
+  assert.ok(!JSON.stringify(registered).includes(root));
+  const ctx = taskContext("codex");
+  await run(ctx);
+  const [item] = registered.sessions;
+  assert.equal(item.upload_state, "uploaded", JSON.stringify(localTasks(ctx).map(({ task }) =>
+    [task.error, task.entries.map(e => e.error)])));
+  assert.equal(item.messages_confirmed, 1);
+  assert.equal(engine.sessions.size, 1);
+  assert.equal(engine.sessions.get(item.session_id).project_id, "bank");
+});

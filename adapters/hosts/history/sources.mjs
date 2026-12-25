@@ -27,6 +27,7 @@ const CURSOR_BOUNDARY_WARNING =
   "Cursor history import covers Cursor CLI sessions only (Cursor IDE state.vscdb and tool results are not included).";
 
 export function within(root, dir) {
+  if (Array.isArray(root)) return root.some(folder => within(folder, dir));
   if (typeof dir !== "string" || !path.isAbsolute(dir)) return false;
   const target = fs.existsSync(dir) ? fs.realpathSync(dir) : path.resolve(dir);
   const rel = path.relative(root, target);
@@ -171,7 +172,7 @@ function parsePiTranscript(file) {
   };
 }
 
-export function discoverPi(roots, workspace, add, counters, recent = false) {
+export function discoverPi(roots, workspace, add, counters, recent = false, locate) {
   const dirs = [];
   const seenDirs = new Set();
   const pushDir = dir => {
@@ -199,6 +200,16 @@ export function discoverPi(roots, workspace, add, counters, recent = false) {
       const file = path.join(dir, entry.name);
       try {
         const before = fileStamp(file);
+        if (locate) {
+          const fd = fs.openSync(file, "r");
+          try {
+            const buf = Buffer.alloc(65536);
+            const line = buf.toString("utf8",0,fs.readSync(fd,buf,0,buf.length,0)).split("\n",1)[0];
+            const header = JSON.parse(line);
+            if (header.type==="session" && validPathId(header.id)) locate(header.id,header.cwd,fs.fstatSync(fd).mtimeMs);
+          } finally { fs.closeSync(fd); }
+          continue;
+        }
         const parsed = parsePiTranscript(file);
         if (!parsed || !validPathId(parsed.header.id)) continue;
         const time = recent
@@ -331,7 +342,7 @@ export function opencodeMtime(item) {
   }
 }
 
-export function discoverOpenCode(roots, workspace, add, warnings, recent = false) {
+export function discoverOpenCode(roots, workspace, add, warnings, recent = false, locate) {
   const seen = new Set();
   for (const root of roots) {
     const dbPath = resolveOpenCodeDb(root);
@@ -348,6 +359,12 @@ export function discoverOpenCode(roots, workspace, add, warnings, recent = false
     }
     try {
       if (!hasTable(db, "session") || !hasTable(db, "message") || !hasTable(db, "part")) continue;
+      if (locate) {
+        for (const row of db.prepare("SELECT id, directory, time_updated, time_created FROM session WHERE coalesce(parent_id, '') = ''").iterate()) {
+          if (validDbId(row.id)) locate(row.id, row.directory, parseTimestampMs(row.time_updated ?? row.time_created));
+        }
+        continue;
+      }
       const sessions = db.prepare(
         "SELECT id, directory, title, revert, time_created, time_updated FROM session WHERE coalesce(parent_id, '') = ''",
       ).all();
@@ -514,7 +531,7 @@ function readDshLog(file, { headerOnly = false } = {}) {
   return { header, events: rows.slice(1), firstLine: JSON.stringify(header) };
 }
 
-export function discoverDsh(roots, workspace, add, counters, recent = false) {
+export function discoverDsh(roots, workspace, add, counters, recent = false, locate) {
   for (const root of roots) {
     if (!root) continue;
     const sessionsRoot = path.join(root, "sessions");
@@ -530,7 +547,8 @@ export function discoverDsh(roots, workspace, add, counters, recent = false) {
           }
           try {
             const before = fileStamp(file);
-            const parsed = readDshLog(file, { headerOnly: !recent });
+            const parsed = readDshLog(file, { headerOnly: !!locate || !recent });
+            if (locate) { if (validPathId(parsed?.header.id)) locate(parsed.header.id,parsed.header.cwd,fs.statSync(file).mtimeMs); continue; }
             if (!parsed || !validPathId(parsed.header.id)) continue;
             let lastActivity = 0;
             let title;
@@ -875,7 +893,7 @@ export function hermesMtime(item) {
   }
 }
 
-export function discoverHermes(roots, workspace, add, warnings, recent = false) {
+export function discoverHermes(roots, workspace, add, warnings, recent = false, locate) {
   for (const dbPath of resolveHermesDbs(roots)) {
     let db;
     try {
@@ -904,6 +922,11 @@ export function discoverHermes(roots, workspace, add, warnings, recent = false) 
         if (isHermesExcludedSession(seg, sessionsById)) continue;
         const lineage = hermesLineage(sessionsById, seg.id);
         const cwds = hermesLineageCwds(sessionsById, lineage);
+        if (locate) {
+          const last = db.prepare("SELECT MAX(timestamp) AS last FROM messages WHERE session_id=?").get(seg.id).last;
+          for (const dir of cwds) locate(seg.id, dir, parseTimestampMs(last ?? seg.last_activity_at ?? seg.started_at));
+          continue;
+        }
         if (!cwds.length || !cwds.every(d => within(workspace, d))) continue;
         const cwd = cwds.at(-1);
         const descendants = hermesCompressionDescendants(sessionsById, seg.id);
@@ -1207,7 +1230,7 @@ export function cursorMtime(item) {
   return Math.max(main, fs.statSync(item.metaFile).mtimeMs);
 }
 
-export function discoverCursor(roots, workspace, add, warnings, counters, recent = false) {
+export function discoverCursor(roots, workspace, add, warnings, counters, recent = false, locate) {
   let warned = false;
   const noteBoundary = () => {
     if (!warned) {
@@ -1245,7 +1268,7 @@ export function discoverCursor(roots, workspace, add, warnings, counters, recent
         if (!fs.lstatSync(metaFile, { throwIfNoEntry: false })?.isFile()) continue;
         try {
           const meta = parseJsonSafe(fs.readFileSync(metaFile, "utf8"));
-          if (!meta || typeof meta.cwd !== "string" || !within(workspace, meta.cwd)) continue;
+          if (!meta || typeof meta.cwd !== "string" || (!locate && !within(workspace, meta.cwd))) continue;
           if (meta.hasConversation === false) continue;
           if (
             meta.isSubagent === true || meta.is_subagent === true
@@ -1255,6 +1278,7 @@ export function discoverCursor(roots, workspace, add, warnings, counters, recent
           if (!file) continue;
           matchedIds.add(uuid);
           const ts = parseTimestampMs(meta.updatedAtMs ?? meta.createdAtMs);
+          if (locate) { locate(uuid,meta.cwd,ts ?? fs.statSync(file).mtimeMs); continue; }
           const before = cursorStamp({ file, metaFile });
           const mtime = cursorMtime({ file, metaFile });
           const time = recent

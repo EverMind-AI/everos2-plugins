@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from ....application.controls import claim_switch_notice
 from ....application.guarded_client import GuardedClient
-from ....assembly import service
+from ....assembly import local, service
 from ....core.memory.evidence import _search_timed_out
 from ....core.memory.ledger import AGENT_MEMORY_TYPES, AgentLedger, is_agent_memory_item
 from ....core.memory.render import resolve_lang
@@ -45,6 +45,50 @@ _PAUSED_HINT = (
 )
 
 
+def _import_notice(provider, client, project, gen, deadline):
+    with provider._lock:
+        if not client.verified_owner or provider._cfg_gen != gen:
+            return ""
+        args = (provider._cfg, *client.verified_owner, project)
+    for batch, name in local.import_reminders(*args):
+        remaining = deadline - time.monotonic()
+        if remaining < 0.1:
+            break
+        data = client.import_status(batch, timeout=remaining)
+        rows = data.get("sessions")
+        if (
+            data.get("id") != batch
+            or data.get("request_id") != name[:-5]
+            or not isinstance(rows, list)
+            or not rows
+            or any(
+                row.get("destination") != "project" or row.get("project_id") != project
+                for row in rows
+            )
+        ):
+            continue
+        with provider._lock:
+            if provider._cfg_gen != gen:
+                return ""
+            if data.get("state") in ("saved", "completed") and data.get(
+                "consolidation", {}
+            ).get("state") in ("submitted", "not_applicable"):
+                local.import_reminders(*args, name)
+                continue
+            upload = data.get("upload", {})
+            done = upload.get("completed")
+            total = len(rows)
+            if (
+                data.get("resume_available") is True
+                and type(done) is int
+                and 0 <= done <= total
+                and upload.get("total") == total
+                and local.import_reminders(*args, name)
+            ):
+                return f"Unfinished project history import, uploaded {done}/{total}, batch_id={batch}."
+    return ""
+
+
 def _project_notices(
     provider: NativeProvider,
     client: GuardedClient,
@@ -66,6 +110,7 @@ def _project_notices(
             return ""
         provider._noticed_sessions.add(key)
     try:
+        deadline = time.monotonic() + remaining
         nav = client.navigation(project, esid, timeout=min(remaining, 2.5))
         lines = [
             _neutralize_tags(line)
@@ -81,6 +126,14 @@ def _project_notices(
     except Exception as err:
         logger.debug("[everos] project notices unavailable (%s)", type(err).__name__)
         return ""
+    try:
+        notice = _import_notice(
+            provider, client, project, gen, min(deadline, time.monotonic() + 0.8)
+        )
+        if notice:
+            lines.append(notice)
+    except Exception as err:
+        logger.debug("[everos] import status unavailable (%s)", type(err).__name__)
     if not lines:
         return ""
     return "\n".join(

@@ -42,11 +42,11 @@ function* locations(messages) {
 // rooted in this checkout. Import preserves the original, unredacted log.
 function checkoutPaths(text, workspace) {
   if (!workspace || /https?:\/\/(?:localhost|127\.0\.0\.1)/i.test(text)) return false;
-  const root = workspace.replaceAll("\\", "/");
+  const roots = [workspace].flat().map(root => root.replaceAll("\\", "/"));
   const paths = text.match(/(?:\/(?:Users|home)\/|[a-z]:\\Users\\)[^\s"'<>，。；]*/gi) ?? [];
   return paths.length > 0 && paths.every(raw => {
     const file = raw.replaceAll("\\", "/");
-    return (file === root || file.startsWith(root + "/")) &&
+    return roots.some(root => file === root || file.startsWith(root + "/")) &&
       !/(?:\/\.|%|\/(?:credentials?|secrets?|id_rsa|id_ed25519)(?:[./]|$)|\.(?:pem|key|p12|pfx)\b)/i.test(file);
   });
 }
@@ -76,6 +76,7 @@ function classify(item, target, messages, workspace, lookup) {
   const review = reason => ({ group: "review", reason });
   if (target.fixed) return { group: "fixed", reason: target.reason };
   if (target.destination === "pending") return review(target.reason);
+  const multi = Array.isArray(workspace);
   const ids = new Set();
   const seen = new Set();
   const unmatched = new Set();
@@ -88,8 +89,11 @@ function classify(item, target, messages, workspace, lookup) {
     if (seen.has(dir)) continue;
     seen.add(dir);
     if (seen.size > 12) return review("location_limit");
-    const rel = paths.relative(workspace, dir);
-    if (paths.isAbsolute(rel) || rel === ".." || rel.startsWith(".." + paths.sep) || !within(workspace, dir)) {
+    const inside = [workspace].flat().some(root => {
+      const rel = paths.relative(root, dir);
+      return !paths.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + paths.sep) && within(root, dir);
+    });
+    if (!inside) {
       return review("outside_workspace");
     }
     const evidence = lookup(dir);
@@ -97,7 +101,7 @@ function classify(item, target, messages, workspace, lookup) {
     if (!evidence.matches.length) unmatched.add(evidence.root);
     if (unmatched.size > 1) return review("mixed_projects");
     for (const match of evidence.matches) {
-      if (!match.anchors.some(a => a.kind === "git_remote")) return review("weak_anchor");
+      if (!evidence.manual && !match.anchors.some(a => a.kind === "git_remote")) return review("weak_anchor");
       ids.add(match.id);
     }
   }
@@ -108,6 +112,13 @@ function classify(item, target, messages, workspace, lookup) {
     return { ...review("work_in_other_repo"), suggested_project_id: [...ids][0] };
   }
   if (target.reason === "no_project_match") return { ...review(target.reason), model_eligible: true };
+  if (multi) {
+    if (unmatched.size || !target.evidence.length || target.evidence.some(e=>!e.selectedRoot || e.matches.length!==1 ||
+        e.matches[0].id!==target.project_id)) return review("outside_workspace");
+    const manual = target.evidence.some(e=>e.manual) || [...seen].some(dir=>lookup(dir).manual);
+    return {group:manual ? "review" : "recommend", reason:manual ? "manual_root" : "git_remote",
+      suggested_project_id:target.project_id,model_eligible:true};
+  }
   if (unmatched.size || !target.evidence.length || !target.evidence.every(e => e.readable &&
       e.matches.length === 1 && e.matches[0].id === target.project_id &&
       e.matches[0].anchors.some(a => a.kind === "git_remote"))) return review("weak_anchor");

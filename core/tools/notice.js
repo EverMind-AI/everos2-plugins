@@ -1,3 +1,4 @@
+import { importNotice } from "../history/history-owner.js";
 import { sessionEvent } from "#everos/host-input";
 import { firstProjectRead } from "../onboarding/onboarding-outcome.js";
 import { applicationNotice } from "../onboarding/pending-join.js";
@@ -14,7 +15,7 @@ import { probeEngineStatus } from "#everos/capabilities";
 import { createClient, deadline, describeError } from "#everos/memory-client";
 import { neutralizeFenceTokens } from "#everos/presentation";
 import { automaticDecision } from "../memory/session.js";
-import { COMMAND_PREFIX, HISTORY_IMPORT, ME_TIMEOUT_MS } from "../../ports/constants.js";
+import { AGENT_NAME, COMMAND_PREFIX, HISTORY_IMPORT, ME_TIMEOUT_MS } from "../../ports/constants.js";
 import {
   connectionKey,
   claimWarning,
@@ -236,6 +237,23 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
     } catch (error) {
       debug(`Project navigation for ${project.id} failed: ${error.message}`);
       parts.push(`Project overview unavailable. If needed, ${nativeOnly ? "everos_read" : "read"}(ref="wiki:index.md") opens the directory.`);
+    }
+    if (HISTORY_IMPORT && event.id) {
+      const stillHere = () => {
+        const current = readStateDetail(config.dataDir, sessionId);
+        return !localStatusReason(current, connectionKey(config)) &&
+          current.state.privacyGen === nextState.privacyGen && current.state.destination !== "personal" &&
+          current.state.project?.id === project.id && config.isCurrent?.() !== false;
+      };
+      try {
+        let signal;
+        const notice = await importNotice(config, me, AGENT_NAME, project.id,
+          id => client.getImport(id, signal ??= deadline(800)), stillHere);
+        if (notice) {
+          lines.push(notice.message);
+          parts.push(notice.context);
+        }
+      } catch { /* Retry unavailable status on a later project start. */ }
     }
     const firstRead = firstProjectRead(config, me, sessionId, project.id, nativeOnly);
     if (firstRead) parts.push(firstRead);

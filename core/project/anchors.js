@@ -61,3 +61,17 @@ export function resolveAnchors(cwd, gitRunner) {
   if (where) anchors.push(`path=${where}`);
   return anchors;
 }
+
+/** An anchor as the engine compares it (`normalize_anchor`): a remote as `host/path`, a path without trailing slashes. */
+export function anchorSpelling(kind, value) {
+  const text = String(value ?? "").trim();
+  if (kind === "git_remote") return `${kind}=${normalizeRemote(text)}`;
+  if (kind === "path") {
+    // Match the two fixed macOS aliases used by local checkout evidence.
+    // Do not resolve paths supplied by a project on this machine.
+    const value = text.replace(/[/\\]+$/, "") || text.slice(0, 1);
+    const canonical = process.platform === "darwin" && /^\/(tmp|var)\//.test(value) ? "/private" + value : value;
+    return "path=" + canonical;
+  }
+  return `${kind}=${text}`;
+}

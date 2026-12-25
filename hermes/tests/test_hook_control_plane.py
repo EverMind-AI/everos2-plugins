@@ -595,3 +595,39 @@ def test_status_command_merges_assistant_scope_into_me(
         )
     finally:
         engine.close()
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_local_folder_preflight_before_recall(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restricted: bool
+) -> None:
+    from hermes.assembly import local
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _, provider, engine = _connected(tmp_path, monkeypatch)
+    sid = "local-checkout"
+    docs = tmp_path / "bank"
+    docs.mkdir()
+    engine.missing_session_ids.add(sid)
+    engine.recording_check_payload = {"pause": restricted}
+    try:
+        row = {
+            **local.folder(str(docs)),
+            "origin": None,
+            "children": True,
+            "project": "proj-hermes",
+        }
+        local.links(engine.url, None, "alice", ([], [row]))
+        provider.initialize(sid, cwd=str(docs))
+        provider.prefetch("What is the release checklist?", session_id=sid)
+        checks = engine.only("POST", "/api/v3/me/recording-check")
+        assert checks and str(docs) not in json.dumps(checks)
+        opens = engine.only("POST", "/api/v3/sessions")
+        if restricted:
+            assert not opens
+            assert not engine.only("POST", "/api/v3/memories/search")
+        else:
+            assert opens[0]["body"]["project_id"] == "proj-hermes"
+            assert not opens[0]["body"].get("anchors")
+    finally:
+        engine.close()

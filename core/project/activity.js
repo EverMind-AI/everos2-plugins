@@ -72,7 +72,7 @@ export async function reportActivity(client, { hostSessionId, dataDir, cwd, sign
   // Project membership authorizes the session, but only a fresh anchor
   // match authorizes publishing metadata from the current checkout.
   const checkout = await workspaceLocation(client, { cwd, me, signal }).catch(() => null);
-  const work = (checkout?.project?.id === projectId ? gitWork(cwd, git) : null)
+  const work = (!checkout?.localOnly && checkout?.project?.id === projectId ? gitWork(cwd, git) : null)
     ?? { branch: null, base_sha: null, paths: [] };
   // Re-check upload/destination right before sending so a concurrent /everos:off
   // or /everos:personal during gitWork never leaks branch/paths.

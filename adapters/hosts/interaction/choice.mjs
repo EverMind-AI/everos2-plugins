@@ -60,11 +60,11 @@ export function reviewQuestion(context, info, days) {
   const zh = useChinese(context.config);
   const name = info.name;
   return zh ? {
-    question: `\u8981\u4e0d\u8981\u5bfc\u5165\u6700\u8fd1 ${days} \u5929\u4e0e\u300c${name}\u300d\u76f8\u5173\u7684\u5386\u53f2\u5bf9\u8bdd\uff1f\u8fd9\u6837\u5c31\u80fd\u63a5\u7740\u4e0a\u6b21\u7684\u5de5\u4f5c\u7ee7\u7eed\u3002\n\u6211\u4f1a\u5148\u5728\u5141\u8bb8\u8bbf\u95ee\u7684\u4f4d\u7f6e\u627e\u9879\u76ee\u76ee\u5f55\uff0c\u67e5\u770b\u9879\u76ee\u7b80\u4ecb\u3001\u4f1a\u8bdd\u6807\u9898\u548c\u5c11\u91cf\u8fc7\u6ee4\u540e\u7684\u7247\u6bb5\u3002\u52a9\u624b\u7684\u6a21\u578b\u53ef\u80fd\u5728\u4e91\u7aef\u8fd0\u884c\u3002\u7b49\u4f60\u786e\u8ba4\u540e\u518d\u5bfc\u5165\u3002`,
-    label: "\u7b5b\u9009\u5386\u53f2\u5bf9\u8bdd", choices: ["\u7b5b\u9009\u5386\u53f2\u5bf9\u8bdd", "\u6682\u65f6\u4e0d\u7528"],
+    question: `要为「${name}」找回最近 ${days} 天的项目对话吗？\n本机先通过各编程助手最近 30 天的会话索引、日志头和时间找目录，不扫全盘。助手可能看到候选目录简称和数量。筛选时模型可能在云端处理项目简介、README 摘要、标题和过滤后的短片段。上传需要单独确认。`,
+    label:"筛选历史对话", choices:["筛选历史对话","暂时不用"],
   } : {
-    question: `Pick up earlier work on ${name} from the last ${days} days?\nYour assistant will look for the project in permitted folders and review project context, titles and short filtered excerpts. Its model may process these details outside your device. You'll choose separately whether to import.`,
-    label: "Review recent conversations", choices: ["Find conversations", "Skip for now"],
+    question: `Pick up earlier work on ${name} from the last ${days} days?\nUse 30 days of local coding assistant indexes, log headers and timestamps to find folders. No disk crawl. The assistant may see folder labels and counts. Its model may process project context, README summaries, titles and short filtered excerpts off device. Import requires separate confirmation.`,
+    label:"Review recent conversations", choices:["Find conversations","Skip for now"],
   };
 }
 
@@ -86,8 +86,10 @@ function selectedRows(prepared, selected) {
 export function importQuestion(context, prepared, selected) {
   const zh = useChinese(context.config);
   const count = selected.length;
-  const summary = selectedRows(prepared, selected);
-  const project = prepared.invitation.name;
+  const roots=prepared.invitation.roots;
+  const summary = selectedRows(prepared, selected)+(roots ? "\n"+roots
+    .filter((_,i)=>selected.some(e=>e.root_numbers.includes(i+1))).map(r=>r.dir).join("\n") : "");
+  const project = [prepared.invitation.space, prepared.invitation.name].filter(Boolean).join(" / ");
   const messages = selected.reduce((sum, item) => sum + item.messages_total, 0);
   return zh ? {
     question: `\u5c06\u9009\u4e2d\u7684 ${count} \u6bb5\u5bf9\u8bdd\uff08\u5171 ${messages} \u6761\u6d88\u606f\uff09\u5bfc\u5165\u300c${project}\u300d\u5417\uff1f\n${summary}\n\u4f1a\u4e0a\u4f20\u9884\u89c8\u65f6\u7684\u5b8c\u6574\u5bf9\u8bdd\uff0c\u53ef\u80fd\u5305\u542b\u66f4\u65e9\u7684\u6d88\u606f\u548c\u5bf9\u8bdd\u4e2d\u7684\u672c\u673a\u8def\u5f84\u3002\u9879\u76ee\u6210\u5458\u4e0d\u80fd\u4ec5\u51ed\u6210\u5458\u8eab\u4efd\u67e5\u770b\u5bf9\u8bdd\u539f\u6587\uff0c\u7b26\u5408\u5171\u4eab\u6761\u4ef6\u7684\u5185\u5bb9\u53ef\u80fd\u7528\u4e8e\u9879\u76ee\u534f\u4f5c\u3002`,

@@ -71,3 +71,33 @@ for (const fault of ["timeout", "unreadable", "server error"]) {
     assert.ok(!loadConfig(env).key);
   });
 }
+
+test("browser worker keeps the initiating conversation through pending project approval", async t => {
+  const { createServer } = await import("node:http");
+  const { setTimeout: wait } = await import("node:timers/promises");
+  const { startPairing } = await import("../codex/hooks/scripts/lib/start-pairing.js");
+  const { records } = await import("../codex/hooks/scripts/lib/application-api.js");
+  const { sessionOrigin } = await import("../codex/hooks/scripts/lib/pending-join.js");
+  const home = mkdtempSync(join(tmpdir(), "everos-invite-origin-"));
+  const server = createServer((req, res) => {
+    req.resume();
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ data: {
+      status: "pending_approval", request_id: "pending", project_id: "P", space_id: "lab",
+    } }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.close(); rmSync(home, { recursive: true, force: true }); });
+  const url = "http://127.0.0.1:" + server.address().port;
+  const env = { HOME: home, PATH: process.env.PATH, EVEROS_CLOUD_URL: url, EVEROS_CLOUD_WEB_URL: url };
+  const cfg = loadConfig(env);
+  const origin = sessionOrigin("original-chat");
+  const reply = await startPairing("evr-inv-aaaaaaaa", cfg, env, undefined,
+    AbortSignal.timeout(5000), { origin }, url);
+  assert.equal(reply.data?.status, "awaiting_confirmation");
+  for (let i = 0; i < 100 && !records(cfg).length; i++) await wait(50);
+  const [row] = records(cfg);
+  assert.equal(row?.lastStatus, "pending_approval");
+  assert.equal(row.origin, origin);
+  assert.ok(!JSON.stringify(row).includes("original-chat"));
+});

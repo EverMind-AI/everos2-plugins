@@ -166,6 +166,26 @@ class _FakeEveros2Engine:
                 ):
                     self._send(200, {"data": {"sections": outer.nav_sections}})
                     return
+                if self.path == "/api/v3/imports/batch":
+                    self._send(
+                        200,
+                        {
+                            "data": {
+                                "id": "batch",
+                                "request_id": "req",
+                                "resume_available": True,
+                                "state": "offline",
+                                "upload": {"completed": 0, "total": 1},
+                                "sessions": [
+                                    {
+                                        "destination": "project",
+                                        "project_id": "proj-hermes",
+                                    }
+                                ],
+                            }
+                        },
+                    )
+                    return
                 if self.path == "/api/v3/me/assistant-scope":
                     self._send(200, {"data": outer.assistant_scope})
                     return
@@ -3325,5 +3345,43 @@ def test_subagent_read_only_policy_no_repair_no_prompt_and_parent_privacy(
             primary=False,
         )
         assert m_auto["destination"] == "auto" and m_auto["project_id"] == "proj-auto"
+    finally:
+        engine.close()
+
+
+def test_import_reminder_from_history_cli_is_private_and_once(tmp_path, monkeypatch):
+    engine = _FakeEveros2Engine()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("EVEROS_URL", engine.url)
+    monkeypatch.setenv("EVEROS_KEY", TEST_KEY)
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path / "data"))
+    monkeypatch.delenv("CLAUDE_PLUGIN_DATA", raising=False)
+    try:
+        subprocess.run(
+            [
+                "node",
+                "--input-type=module",
+                "-e",
+                """
+            import {taskContext, hash, manifestPath, atomicJson} from "./scripts/history/tasks.mjs";
+            const ctx=taskContext("hermes");
+            const scope=hash([hash([ctx.config.url,null,"alice"]),"hermes","proj-hermes"]);
+            atomicJson(manifestPath(ctx,"tasks","req"),{});
+            atomicJson(manifestPath(ctx,"reminders/"+scope,"req"),{id:"batch"});
+            """,
+            ],
+            cwd=PLUGIN_DIR.parent,
+            check=True,
+        )
+        mod = _load_plugin_pkg()
+        for sid in ("original", "next"):
+            provider = mod.EverosMemoryProvider()
+            provider.initialize(sid, cwd=str(tmp_path), agent_context="primary")
+            first = provider.prefetch("How should I name a variable?")
+            assert ("batch_id=batch" in first) == (sid == "original")
+            assert "batch_id" not in mod._strip_injected_memory(first)
+        assert [c["method"] for c in engine.calls if "/imports/" in c["path"]] == [
+            "GET"
+        ]
     finally:
         engine.close()

@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from ..core.memory.scope import writable
+from ..core.memory.scope import memory_policy, valid_scope
 from ..core.onboarding.followup import _verified, relevant_invitation
+from ..core.project.anchors import anchor_key, valid_project_anchors
 from ..core.project.access import project_access, valid_memberships
 from ..ports.client import ClientConfig, EverosError
 from ..ports.onboarding import Onboarding
 from ..ports.workspace import ObservedRead
+from .local_links import local_project, digests
 
 
 def joined_context(
@@ -38,7 +40,64 @@ _INTRODUCTION = {
         "Do not poll or reapply. Retry on the next relevant use."
     ),
     "denied": "Project material cannot be read. Do not describe the project or assume it is empty.",
+    "tools_off": (
+        "Confirm project access. Project tools are off, so the assistant cannot present the Wiki or tasks. "
+        "Do not infer project details. Follow the separate optional history guidance only if provided."
+    ),
 }
+
+
+def _folder_links(
+    ports: Onboarding,
+    client: Any,
+    project: dict[str, Any],
+    cwd: str,
+    identity: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Only inspect the invited project and this checkout. Return no paths."""
+    try:
+        detail = (
+            project
+            if "anchors" in project
+            else ports.service.workspace(client).project(project["id"])
+        )
+        links = valid_project_anchors(detail)
+        if (
+            links is None
+            or detail.get("id") != project["id"]
+            or detail.get("archived_at")
+        ):
+            return {}
+        local = ports.local.resolve_anchors(cwd)
+        if not local:
+            return {}
+        linked = any(anchor_key(a["kind"], a["value"]) in local for a in links)
+        status = "linked" if linked else "not_linked" if links else "no_links"
+        if (
+            not linked
+            and local[0].startswith("git_remote=")
+            and digests(local)[0] in detail.get("repository_hints", [])
+        ):
+            status = "candidate"
+        if identity:
+            try:
+                bound = local_project(
+                    ports.local,
+                    client.url,
+                    identity,
+                    local,
+                    project["id"] if linked else None,
+                )
+                if bound and not linked:
+                    status = "local_link" if bound == project["id"] else "conflict"
+            except EverosError:
+                status = "conflict"
+        return {
+            "folder": status,
+            "has_git": any(a["kind"] == "git_remote" for a in links),
+        }
+    except (EverosError, OSError, ValueError):
+        return {}
 
 
 def run_welcome(
@@ -49,6 +108,7 @@ def run_welcome(
     current_project: str | None,
     *,
     continuing: bool = False,
+    cwd: str | None = None,
     invitation_session: str | None = None,
     verified: tuple[dict[str, Any], dict[str, Any] | None] | None = None,
     prior: ObservedRead | None = None,
@@ -120,6 +180,28 @@ def run_welcome(
             }
             if status == "denied":
                 return prepared
+            scope = verified[1] if verified else identity.get("assistant_scope")
+            if not verified and not valid_scope(scope):
+                try:
+                    scope = client.assistant_scope()
+                except (EverosError, OSError, ValueError):
+                    scope = None
+            policy = memory_policy(scope, identity["projects"], project_id)
+            if prior is None:
+                prepared["setup"] = {
+                    "membership": "joined",
+                    "assistant": "verified",
+                    "project_mode": policy["mode"] or "unknown",
+                    "conversation": "invited_project"
+                    if current_project
+                    else "unassigned",
+                    "folder": "unknown",
+                    **(
+                        _folder_links(ports, client, project, cwd, identity)
+                        if cwd
+                        else {}
+                    ),
+                }
             # Serialize only the receipt update. Optional suggestions have
             # independent claims when the material itself must be retried.
             with ports.local.exclusive(cfg.global_file or cfg.client_config, join=True):
@@ -129,7 +211,8 @@ def run_welcome(
                     cfg,
                     joined,
                     present=status in ("ready", "empty"),
-                    history=writable(project),
+                    history=policy["can_capture"]
+                    and prepared.get("setup", {}).get("folder") != "conflict",
                     personal=False,
                 )
             if not claims or not current():
@@ -137,8 +220,9 @@ def run_welcome(
             result = prepared
             if claims["history"]:
                 result["history"] = (
-                    "Offer to review the last five days for this project only. "
-                    "Use the import-history guide. Do not scan until consent or import until separate confirmation."
+                    "First use the import-history guide to understand the project from its authorized context. "
+                    "Offer once to locate folders from 30 days of session metadata and review five days for this project, including manually confirmed folders without Git. "
+                    "Separate verified Git and likely folder matches. Do not scan until consent or import until separate confirmation."
                 )
     except (EverosError, OSError, ValueError, AttributeError, TypeError):
         # Joining already succeeded. Optional features never require reapplying.

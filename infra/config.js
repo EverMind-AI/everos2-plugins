@@ -215,6 +215,7 @@ export function loadConfig(env = process.env, {
     consolidateIdleCount,
     consolidateIdleMs,
     consolidateCheckIntervalMs,
+    linkDir: path.join(home, ".everos2", "project-links"),
     dataDir: nonBlank(env.CLAUDE_PLUGIN_DATA) ?? nonBlank(env.PLUGIN_DATA) ?? path.join(home, ".everos2", "plugins", assistant),
     recallTimeoutMs: boundedInt(rawTimeout, RECALL_DEADLINE_MS, RECALL_DEADLINE_MIN_MS, RECALL_DEADLINE_MAX_MS),
     verbose: truthy(env.EVEROS_PLUGIN_VERBOSE),

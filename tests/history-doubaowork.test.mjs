@@ -41,6 +41,10 @@ test("native history excludes missing/conflicting bindings, symlinks, private an
   const { home, link, write, list, read } = fixture();
   const file = write("101");
   link("101");
+  const metadata = await discover(null, ["doubaowork"], {
+    sourceRoots: { doubaowork: path.join(home, "profile") }, locationsSince: Date.now() - 86400000,
+  });
+  assert.deepEqual(metadata.locations, [{ directory: path.join(home, "check out"), keys: ["doubaowork:dbw-101"] }]);
   write("102", "everos off"); link("102");
   write("103"); link("103", home);
   write("104"); link("104"); link("104", home);

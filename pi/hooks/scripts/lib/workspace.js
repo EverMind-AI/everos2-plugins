@@ -10,6 +10,7 @@ import { onboarding } from "./connect.js";
 import { serviceFor, visibleIdentity, ownerHint, envHint } from "./onboarding-api.js";
 import { includesCredential } from "./credentials.js";
 import { assistantScope, createClient } from "./memory-api.js";
+import { invitationSetup, setupMessage } from "./invitation-setup.js";
 import { welcome, introductionFor } from "./onboarding-outcome.js";
 import { originalConversation, applicationNotice } from "./pending-join.js";
 import { localStatusReason, sessionBinding, switchHint } from "./session-policy.js";
@@ -19,6 +20,7 @@ import { pairingStatus } from "./pairing-worker.js";
 import { resumeApplications } from "./claim-credential.js";
 import { connectionSummary, displayName, incompleteChoice, useChinese } from "./connection-summary.js";
 import { memoryPolicy, sameIdentity, verifiedProjects } from "./connection-policy.js";
+import { manageLocal } from "./local-links.js";
 import { initProject } from "./project-init.js";
 import { connector } from "./connectors.js";
 import { AGENT_NAME } from "./constants.js";
@@ -28,6 +30,7 @@ const string = description => ({ type: "string", description });
 const project_id = string("Exact project ID. Never infer it from a name.");
 const confirm = string("Repeat the exact preview with its value to open the private confirmation. Only a live user choice can apply the change.");
 const name = string("Optional display name.");
+const localActions = ["discover_local", "link_local", "unlink_local"];
 const actions = ["list", "create", "check", "browse", "select", "preview", "sync", "status", "pause"];
 const schema = (properties, required = []) => ({ type: "object", properties, required, additionalProperties: false });
 export const STATUS_TOOL = {
@@ -38,8 +41,12 @@ export const STATUS_TOOL = {
 export const PROJECT_TOOLS = [
   {
     name: "everos_project_init",
-    description: "Initialize the current workspace project. First show the location, creation/reuse and project reader/tool settings. Never apply without user confirmation. Does not import files.",
-    inputSchema: schema({ name, project_id, cwd: string("Absolute directory of the user's current workspace, if needed."), confirm }),
+    description: "For an existing project use project_id with link_local or unlink_local for this member on this device. Use discover_local only on a requested parent directory, then let the person select repositories. Omit action only for shared project initialization. First show the location, creation/reuse and project reader/tool settings. Never apply without user confirmation. Does not import files.",
+    inputSchema: schema({ name, project_id,
+      action: {type:"string",enum:localActions},
+      selection: string('JSON array of selected relative roots, e.g. ["web","docs"]. Defaults to this folder only.'),
+      descendants: {type:"string",enum:["include","exact"],description:"For plain folders include ordinary subfolders by default. Never inherit into nested Git."},
+      cwd: string("Absolute directory of the user's current workspace, if needed."), confirm }),
   },
   {
     name: "everos_connector",
@@ -91,6 +98,12 @@ async function execute(name, args, options, approved) {
     if (!spec || !args || typeof args !== "object" || Array.isArray(args) || includesCredential(args) ||
         Object.entries(args).some(([k, v]) => !Object.hasOwn(spec.properties, k) || typeof v !== "string" || v.length > 1024) ||
         (name === "everos_connector" && !actions.includes(args.action))) stop("Invalid arguments. Never pass credentials.");
+    if (name==="everos_project_init" && (
+      (args.action!==undefined && (!localActions.includes(args.action) || !args.project_id || args.name!==undefined)) ||
+      (args.selection!==undefined && !["link_local","unlink_local"].includes(args.action)) ||
+      (args.descendants!==undefined && (args.action!=="link_local" || !["include","exact"].includes(args.descendants))))) {
+      stop("Choose a valid local action and an exact project ID.");
+    }
     if (status && args.purpose && !["status", "continue"].includes(args.purpose)) stop("Invalid status request.");
     if (name === "everos_connector" && args.action === "list" && !args.project_id && Object.keys(args).length !== 1) {
       stop("List accessible projects with action=list alone.");
@@ -180,7 +193,8 @@ async function execute(name, args, options, approved) {
           matches(introductionFor(config, me, p.id)));
         if (eligible.length === 1 && !progress.some(row => row.status !== "joined" &&
             (!args.project_id || !row.project_id || row.project_id === args.project_id))) {
-          const note = await welcome(config, me, scope, eligible[0].id, sessionId).catch(() => null);
+          runtime.setup = await invitationSetup(config, me, scope, eligible[0].id, sessionId, cwd).catch(() => undefined);
+          const note = await welcome(config, me, scope, eligible[0].id, sessionId, undefined, runtime.setup).catch(() => null);
           if (note?.introduction) runtime.welcome = note;
         }
       }
@@ -235,7 +249,9 @@ async function execute(name, args, options, approved) {
       }
       const display = displayName(me.subject, config.key);
       const hookGuide = await reviewAutomation();
-      const message = connectionSummary(me, scope, { sessionProject, paused, off, key: config.key, zh: useChinese(config, env), hookGuide });
+      const zh = useChinese(config, env);
+      const message = connectionSummary(me, scope, { sessionProject, paused, off, key: config.key, zh, hookGuide })
+        + (runtime.setup ? "\n" + setupMessage(runtime.setup, zh) : "");
       return {
         ...response({ ...runtime, ...identity, ...(display && { name: display }), connection: "verified",
           automatic_memory: scope, ...(applications && { applications }), ...(pairing && { pairing }), message,
@@ -266,11 +282,12 @@ async function execute(name, args, options, approved) {
         if (approved.token !== token || !approved.current()) stop("Target or plan changed. Review again before proceeding.");
       },
     };
-    const result = await (name === "everos_project_init" ? initProject(context) : connector(context));
+    const result = await (name !== "everos_project_init" ? connector(context) : args.action
+      ? manageLocal(context, client, me, timeout) : initProject(context));
     const preview = response(result);
     if (!preview.ok || !result.confirm || !args.confirm || approved) return preview;
     const target = [identity.server, identity.space_id, identity.subject_id].filter(Boolean).join(" · ");
-    const details = { target, action: name === "everos_project_init" ? "init" : args.action,
+    const details = { target, action: args.action ?? "init",
       plan: result.plan, zh: useChinese(config, env) };
     const frozen = { ...args };
     const apply = () => execute(name, frozen, options, { token: result.confirm, current });

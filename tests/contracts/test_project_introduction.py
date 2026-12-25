@@ -133,3 +133,57 @@ def test_introduction_evidence_across_installed_plugins() -> None:
         )
         for host, replies in js.items():
             assert replies[index] == expected, (host, index)
+
+
+def test_current_checkout_evidence_across_installed_plugins(tmp_path: Path) -> None:
+    """Identical location hints on all hosts, without a live connection or session."""
+    from hermes.adapters.hosts.hermes.assembly import native
+    from hermes.application.introduction import _folder_links
+
+    cwd = str(tmp_path.resolve())
+    subprocess.run(["git", "init", "-q", cwd], check=True)
+    subprocess.run(
+        ["git", "-C", cwd, "remote", "add", "origin", "git@example.invalid:bank/web.git"],
+        check=True,
+    )
+    git = {"kind": "git_remote", "value": "https://example.invalid/bank/web.git"}
+    cases = [
+        ([], "no_links", False),
+        ([git], "linked", True),
+        ([{"kind": "path", "value": cwd + "/"}], "linked", False),
+        ([{"kind": "path", "value": cwd + "-old"}], "not_linked", False),
+        ([{"kind": "path", "value": cwd + "-old"}, git], "linked", True),
+        ([{"kind": "git_remote", "value": "example.invalid/bank/server"}], "not_linked", True),
+    ]
+    projects = [
+        {"id": "P", "access": "member", "anchors": anchors} for anchors, _, _ in cases
+    ]
+    expected = [{"folder": folder, "has_git": has_git} for _, folder, has_git in cases]
+    assert [_folder_links(native, None, project, cwd) for project in projects] == expected
+
+    script = """
+import { readFileSync } from "node:fs";
+import { hosts } from "./build/plugin-registry.mjs";
+const {cwd, projects} = JSON.parse(readFileSync(0, "utf8"));
+const cfg = {dataDir:cwd, isCurrent:() => true};
+const scope = {outside_projects:false, project_modes:{}};
+const results = {};
+for (const host of Object.keys(hosts)) {
+  const {invitationSetup} = await import("./" + host + "/hooks/scripts/lib/invitation-setup.js");
+  results[host] = [];
+  for (const project of projects) {
+    const me = {subject:{id:"member"},projects:[project]};
+    const {folder,has_git} = await invitationSetup(cfg, me, scope, "P", "new-chat", cwd);
+    results[host].push({folder,has_git});
+  }
+}
+console.log(JSON.stringify(results));
+"""
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=PLUGINS,
+        input=json.dumps({"cwd": cwd, "projects": projects}),
+        capture_output=True, text=True, check=True,
+    )
+    for host, actual in json.loads(result.stdout).items():
+        assert actual == expected, host

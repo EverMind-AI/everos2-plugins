@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { briefs, previewDetails, reviewHistory, reviewPlan, reviewTitles } from "../../../core/history/import/review.mjs";
 import { hosts } from "../../../build/plugin-registry.mjs";
 import { adapters } from "./transcripts.mjs";
-import { cliOffer, cliPreview, projectTool } from "../interaction/project-interaction.mjs";
+import { cliProjectContext, cliOffer, cliPreview, projectTool } from "../interaction/project-interaction.mjs";
 import { nativeChoice } from "../interaction/choice.mjs";
 import { atomicJson, localTasks, preview, readJson, resume, start, status, taskContext } from "../../../core/history/import/tasks.mjs";
 import { uploadTask } from "../../../core/history/import/deliver.mjs";
@@ -120,6 +120,7 @@ async function submit(context, register) {
       throw new Error("Unable to verify this import. Check status from the initiating desktop.");
     }
     return { id: report.id, request_id: report.request_id, state: report.state,
+      ...(report.partial_failure === true ? {partial_failure: true} : {}),
       upload: report.upload, extraction: report.extraction };
   } finally {
     release();
@@ -129,28 +130,33 @@ async function submit(context, register) {
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     host: { type: "string" }, space: { type: "string" }, source: { type: "string" }, workspace: { type: "string" }, days: { type: "string" }, scope: { type: "string" },
-    plan: { type: "string" }, description: { type: "string" }, approved: { type: "boolean" }, project: { type: "string" }, preview: { type: "string" }, numbers: { type: "string" }, choices: { type: "string" }, id: { type: "string" }, help: { type: "boolean" },
+    locations: {type:"string"}, folders: {type:"string",multiple:true}, plan: { type: "string" }, description: { type: "string" }, approved: { type: "boolean" }, project: { type: "string" }, preview: { type: "string" }, numbers: { type: "string" }, choices: { type: "string" }, id: { type: "string" }, help: { type: "boolean" },
   } });
-  if (values.help) return { usage: "history.mjs project-info|preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; project-info --project ID [--space ID]; agent-preview --workspace PATH --days N (--approved or --project ID --scope SCOPE) [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE [--project ID]; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all registered history sources (SQLite and Zstandard logs)." };
-  if (values.space !== undefined && positionals[0] !== "project-info") {
-    throw new Error("Pass --space only with project-info.");
+  if (values.help) return { usage: "history.mjs project-context|project-info|preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; project-context or project-info --project ID [--space ID]; agent-preview (--workspace PATH | --locations 1,2 | --folders PATH [--folders PATH]) --days N (--approved or --project ID --scope SCOPE) [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE [--project ID]; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all registered history sources (SQLite and Zstandard logs)." };
+  if ((values.locations!==undefined || values.folders!==undefined) && (positionals[0]!=="agent-preview" || !values.project)) {
+    throw new Error("Use locations only with an approved project review.");
+  }
+  if (values.space !== undefined && !["project-context", "project-info"].includes(positionals[0])) {
+    throw new Error("Pass --space only with project-context or project-info.");
   }
   if (values.scope !== undefined && positionals[0] !== "agent-preview") {
     throw new Error("Use scope only with agent-preview.");
   }
-  if (values.project !== undefined && !["agent-preview", "project-info", "start", "briefs", "review-plan", "review-titles"].includes(positionals[0])) {
+  if (values.project !== undefined && !["agent-preview", "project-context", "project-info", "start", "briefs", "review-plan", "review-titles"].includes(positionals[0])) {
     throw new Error("This command cannot override the project.");
   }
   if (values.source !== undefined && (!["preview", "agent-preview"].includes(positionals[0]) ||
       !Object.hasOwn(adapters, values.source))) throw new Error("Choose a supported --source for preview or agent-preview.");
   const context = taskContext(values.host);
   switch (positionals[0]) {
+    case "project-context": return cliProjectContext(context, values.project, values.space);
     case "project-info": return cliOffer(context, values.project, Number(values.days ?? 5), values.space);
     case "agent-preview":
       if (values.project !== undefined || values.scope !== undefined) {
         if (values.approved) throw new Error("An invitation requires the person's private review choice.");
         return cliPreview(context, { project: values.project, scope: values.scope,
-          source: values.source, workspace: values.workspace, days: Number(values.days) });
+          source: values.source, workspace: values.workspace, days: Number(values.days),
+          locations:values.locations?.split(",").map(Number),workspaces:values.folders,description:values.description });
       }
       return preview(context, values.workspace ?? process.cwd(), Number(values.days), { agentReview: true, approved: values.approved, source: values.source });
     case "preview": return preview(context, values.workspace ?? process.cwd(), Number(values.days), { source: values.source });

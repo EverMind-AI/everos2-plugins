@@ -125,14 +125,14 @@ export async function resultCases(t) {
     "session-data":{emptyLedger:[]},
     "consolidation-store":{consolidateStatePath:[cfg],mutateConsolidationEntry:[cfg,()=>null],
       readConsolidationEntry:[cfg],retryDelay:[1],storageBackoff:[cfg]},
-    "history-manifest":{adoptManifests:[cfg,context.fingerprint,"test"]},
+    "history-manifest":{adoptManifests:[cfg,context.fingerprint,"test"],importReminders:[cfg,context.fingerprint,"test"]},
     "history-store":{atomicJson:[note,{}],consumePreview:[preview],importLocation:[dir,context.fingerprint,env,{}],
       directoryForImport:[dir],hasCheckpoint:[note],importDeviceId:[context],localTasks:[context],
       manifestPath:[context,"tasks","test"],previousCheckpoint:[context,{request_id:"test"},()=>false],readJson:[note],statSync:[file]},
     "history-workspaces":{workspaceAnchors:[dir],anchorSpelling:["path",dir],readWorkspaceBrief:[dir],safeLabel:text},
     "history-fields":{readControl:[{}],writeControl:[{aliases:[]}]},
     repository:{tracked:[dir,["ls-files"]]},
-    git:{gitOutput:[["rev-parse","--is-inside-work-tree"],dir],checkoutEvidence:[dir]},
+    git:{gitOutput:[["rev-parse","--is-inside-work-tree"],dir],checkoutEvidence:[dir],localFolder:[dir],localLinks:[dir,'0'.repeat(64)],discoverRepositories:[dir]},
     tokens:{clipToTokens:["hello",10],estimateHistoryTokens:text,estimateTokens:text,safeSliceEnd:["hello",4]},
   };
 }

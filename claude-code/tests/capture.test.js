@@ -61,7 +61,7 @@ test("a re-fired Stop for the same prompt stores nothing twice", async () => {
   } finally { await engine.close(); }
 });
 
-test("conflicting project anchors resolve locally to the remote before opening a session", async () => {
+test("conflicting project anchors pause capture before opening any session", async () => {
   const cwd = repo();
   const engine = await startFakeEngine({
     anchors: { [ANCHOR]: "desktop", [`path=${cwd}`]: "other" },
@@ -77,10 +77,9 @@ test("conflicting project anchors resolve locally to the remote before opening a
       assert.equal(engine.only("GET", `/api/v3/projects/${id}`).length, 0, `avoid per-project anchor fan-out for ${id}`);
     }
     const opens = engine.only("POST", "/api/v3/sessions");
-    assert.deepEqual(opens.map((r) => r.body), [{ id: "s1", agent: { name: "claude-code" }, project_id: "desktop" }]);
-    assert.equal(opens[0].anchors, undefined);
-    assert.equal(engine.sessions.get("s1").project_id, "desktop");
-    assert.equal(engine.sessions.get("s1").turns.length, 5);
+    assert.equal(opens.length,0);
+    assert.equal(engine.only("POST", "/api/v3/memories/add").length,0);
+    assert.equal(engine.sessions.has("s1"),false);
   } finally { await engine.close(); }
 });
 
@@ -185,5 +184,28 @@ test("EVEROS_URL and EVEROS_KEY override the client configuration", async () => 
     const [add] = engine.only("POST", "/api/v3/memories/add");
     // A key from the environment is not the saved subject's: the user is labelled generically.
     assert.equal(add.body.messages[0].sender_id, "user");
+  } finally { await engine.close(); }
+});
+
+test("member-approved plain folder opens a new project session without sending a path or changing the team", async () => {
+  const { loadConfig } = await import("../hooks/scripts/lib/config.js");
+  const { runWorkspaceTool } = await import("../hooks/scripts/lib/workspace.js");
+  const engine = await startFakeEngine({ projects: [{ id: "P", name: "Example Bank", access: "member" }] });
+  const box = sandbox({ url: engine.url, key: KEY });
+  const cwd = fs.realpathSync(tempDir("everos2-docs-"));
+  try {
+    const config = loadConfig(box.env);
+    const options = { config, env: box.env, cwd, sessionId: "setup", ask: async () => 0 };
+    const args = { project_id: "P", action: "link_local" };
+    const plan = await runWorkspaceTool("everos_project_init", args, options);
+    assert.ok(plan.ok, plan.text);
+    const done = await runWorkspaceTool("everos_project_init", { ...args, confirm: JSON.parse(plan.text).confirm }, options);
+    assert.equal(JSON.parse(done.text).status, "linked", done.text);
+    assert.equal(engine.sessions.size, 0);
+    await runHookScript(SCRIPT, stdin(cwd), box.env);
+    assert.equal(engine.sessions.get("s1")?.project_id, "P");
+    assert.equal(engine.sessions.get("s1").turns.length, 5);
+    assert.ok(!JSON.stringify(engine.requests).includes(cwd));
+    assert.ok(!engine.requests.some(r => r.method !== "GET" && r.path.startsWith("/api/v3/projects/")));
   } finally { await engine.close(); }
 });
