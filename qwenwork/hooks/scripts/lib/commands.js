@@ -263,6 +263,39 @@ async function status(hostSessionId, { config, debug, env, primary = true, paren
     config.memory === "agent_memory" && capabilityLine(updated, config)].filter(Boolean).join("\n");
 }
 
+async function selfEvo(command, { config }) {
+  if (!isConnected(config)) return onboarding(config);
+  const project = typeof command.project === "string" && command.project.trim();
+  if (!project) return "EverOS self-evolution: add a project id, for example `$everos:selfevo status <project-id>`.";
+  const client = createClient(config);
+  const signal = deadline(COMMAND_DEADLINE_MS);
+  try {
+    const [policy, candidates, harness, stats] = await Promise.all([
+      client.selfEvoPolicy(project, signal),
+      client.selfEvoCandidates(project, signal),
+      client.selfEvoHarness(project, signal),
+      client.selfEvoStats(project, signal),
+    ]);
+    const lines = [
+      `EverOS self-evolution: project ${project}`,
+      `enabled=${policy?.evaluation_enabled === true} mode=${policy?.mode ?? "off"} stage=${policy?.effective_stage ?? "off"}`,
+      `harness=${harness?.current ?? 0}`,
+      `budget=${policy?.used_calls ?? 0}/${policy?.daily_calls ?? 0} calls, ${policy?.used_tokens ?? 0}/${policy?.daily_tokens ?? 0} tokens`,
+    ];
+    if (command.name === "selfevo-report") {
+      const rows = candidates?.candidates ?? candidates?.items ?? [];
+      lines.push(`candidates=${Array.isArray(rows) ? rows.length : 0}`);
+      if (Array.isArray(rows)) for (const row of rows.slice(0, 5)) {
+        lines.push(`- ${row.key ?? row.id ?? "candidate"}: ${row.stage ?? row.status ?? "unknown"}${row.reason ? ` (${row.reason})` : ""}`);
+      }
+      if (stats?.latest_review) lines.push(`latest_review=${JSON.stringify(stats.latest_review)}`);
+    }
+    return lines.join("\n");
+  } catch (error) {
+    return `EverOS self-evolution: unavailable (${describeError(error)}).`;
+  }
+}
+
 async function personal(hostSessionId, input, { config, debug }) {
   if (!isConnected(config)) return onboarding(config);
   try {
@@ -469,7 +502,7 @@ export async function runCommand(command, input, ctx) {
   if (!primary && !["off", "status"].includes(command.name)) {
     return { stop: "EverOS: only primary user sessions can change connection, destination, or sync settings." };
   }
-  if (["off", "on", "pause", "resume", "status", "personal", "sync"].includes(command.name) && !hasRealSessionId) {
+  if (["off", "on", "pause", "resume", "status", "personal", "sync", "selfevo-status", "selfevo-report"].includes(command.name) && !hasRealSessionId) {
     return { stop: "EverOS: could not identify this conversation. No setting was changed." };
   }
   if (["sync", "on", "resume", "personal"].includes(command.name) &&
@@ -510,6 +543,8 @@ export async function runCommand(command, input, ctx) {
     status: () => status(hostSessionId, { ...ctx, primary, parentSession }, event.cwd),
     personal: () => personal(hostSessionId, input, ctx),
     sync: () => sync(hostSessionId, command, input, ctx),
+    "selfevo-status": () => selfEvo(command, ctx),
+    "selfevo-report": () => selfEvo(command, ctx),
   };
   return { stop: await said[command.name]() };
 }

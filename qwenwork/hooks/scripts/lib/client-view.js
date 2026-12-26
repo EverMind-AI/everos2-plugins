@@ -8,6 +8,7 @@ const operations = [
   "status", "openSession", "getSession", "getProject", "add", "consolidate",
   "getTask", "createImport", "getImport", "listImports", "updateImport", "reportActivity", "endActivity",
   "navigation", "search", "listMemories", "getProfile", "putDocument",
+  "selfEvoPolicy", "selfEvoCandidates", "selfEvoHarness", "selfEvoStats",
 ];
 
 export function memoryOperations(client) {

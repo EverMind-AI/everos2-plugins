@@ -128,6 +128,10 @@ export function createClient(config) {
       return me;
     },
     status(signal) { return call("GET", "/status", undefined, signal); },
+    selfEvoPolicy(project, signal) { return call("GET", `/selfevo/projects/${encodeURIComponent(project)}/policy`, undefined, signal); },
+    selfEvoCandidates(project, signal) { return call("GET", `/selfevo/projects/${encodeURIComponent(project)}/candidates`, undefined, signal); },
+    selfEvoHarness(project, signal) { return call("GET", `/selfevo/projects/${encodeURIComponent(project)}/harness`, undefined, signal); },
+    selfEvoStats(project, signal) { return call("GET", `/selfevo/stats?project_id=${encodeURIComponent(project)}`, undefined, signal); },
     openSession(body, signal) { return call("POST", "/sessions", body, signal); },
     getSession(id, signal) { return call("GET", `/sessions/${encodeURIComponent(id)}`, undefined, signal); },
     getProject(id, signal) { return call("GET", `/projects/${encodeURIComponent(id)}`, undefined, signal); },

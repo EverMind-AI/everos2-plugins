@@ -52,6 +52,8 @@ export function parseCommand(prompt, { sessionControls = SESSION_CONTROLS } = {}
     return /^[0-9]{6}$/.test(web[1]) ? { name: "web", code: web[1] } : { name: "web", error: "Use web with the six digits from your own browser." };
   }
   const text = unpackCommand(raw);
+  const selfevo = /^(?:[/$]everos:|\/everos-|\/?everos +)selfevo\s+(status|report)(?: +([^\r\n]+))?$/i.exec(text);
+  if (selfevo) return { name: `selfevo-${selfevo[1].toLowerCase()}`, project: selfevo[2]?.trim() };
   const sync = /^(?:(?:[/$]everos:|\/everos-)sync|\/?everos\s+sync)(?:\s+([\s\S]*))?$/i.exec(text);
   if (sync) {
     let project = sync[1]?.trim();
