@@ -2,7 +2,7 @@
 // No connection messages in recall, history, memory or forwarded tools.
 // Bare legacy secrets are indistinguishable from hashes outside a join call.
 const CREDENTIAL_RE =
-  /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z0-9-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
+  /\/connect#(?:v1\.|approve=)|connection_request_id=[a-f0-9]{32}|\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z0-9-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
 // Bare 26-char Cloud team codes are RFC4648 Base32: match all-uppercase or
 // lowercase with at least one Base32 digit so ordinary 26-letter identifiers
 // (camelCase / PascalCase / snake_case / English words) are never blocked.
@@ -43,6 +43,8 @@ export const hasPermanentKey = value => KEY.test(value);
 export function isPublicInvitation(prompt, isWorkspaceInvite) {
   const text = String(prompt ?? "");
   if (text.length > 32768) return false;
+  const entries = text.match(/https?:\/\/[^\s?#]+\/connect#v1\.(?:(?:dev|test)\.[\w-]+|prod|local|oss)\.(?:connect|invite)\.[\w-]+/g);
+  if (entries) return entries.length === 1 && !containsPrivateInput(text.replace(entries[0], ""));
   let found = false;
   // Any embedded personal grant, unknown payload or control wins. No
   // matching on localized prose, pasted card formatting or imperative verbs.
@@ -92,7 +94,7 @@ function card(lines) {
   return null;
 }
 
-const INVITE_CODE_RE = /evr-inv-[a-z2-7]+/gi;
+const INVITE_CODE_RE = /\/connect#(?:v1\.|approve=)[\w.-]+|connection_request_id=[a-f0-9]{32}|evr-inv-[a-z2-7]+/gi;
 const API_KEY_RE = /\bevk_[A-Za-z0-9_-]{8,}\b/g;
 const BARE_HEX_CODE_RE = /("code"\s*:\s*")([0-9a-f]{32})(")/gi;
 
@@ -116,12 +118,43 @@ export function validReviewLink(dest, webOnly, agent, loopback) {
     if (!(invite && only("target", "project")) &&
         !/^#invite=evr-inv-[a-z2-7]+$/i.test(dest.hash)) return false;
   } else {
+    if (dest.pathname.endsWith("/connect") && /^#approve=[a-f0-9]{32}\.[a-f0-9]{64}$/.test(dest.hash)) return true;
     const pair = hash.get("pair") ?? "";
-    if (!only("pair", "target", "project") || !pair.startsWith(agent + ".") ||
+    if (hash.has("connection_request_id") &&
+        (dest.pathname !== "/join/assistant" || !/^[a-f0-9]{32}$/.test(hash.get("connection_request_id")))) return false;
+    if (!only("pair", "target", "project", "connection_request_id") || !pair.startsWith(agent + ".") ||
         !/^[a-z][a-z0-9-]{0,63}\.[a-f0-9]{64}(?:\.connected)?$/.test(pair) ||
         !(dest.pathname.endsWith("/plugins/join") ||
           (loopback && /^\/plugins\/(?:switch|accept|workspace)$/.test(dest.pathname)) ||
           invite || dest.pathname === "/join/assistant")) return false;
   }
   return true;
+}
+
+const INVITE_PREFIX = "evr-inv-";
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/** Decode the `{u, s}` JSON payload inside an `evr-inv-...` code, or null. */
+export function decodeInvitePayload(code) {
+  const c = String(code ?? "").trim();
+  if (!c.toLowerCase().startsWith(INVITE_PREFIX)) return null;
+  let bits = 0;
+  let value = 0;
+  const bytes = [];
+  for (const ch of c.slice(INVITE_PREFIX.length).toUpperCase()) {
+    const idx = BASE32_ALPHABET.indexOf(ch);
+    if (idx < 0) return null;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(bytes).toString("utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
 }

@@ -154,6 +154,7 @@ class ServiceAdapter:
     connection_hint: Callable[[str | None, Settings], str]
     target_label: Callable[[str | None, Record], str | None]
     status_fields: Callable[[Record], Record]
+    connection_request: Callable[[str], bool]
     project_invitation: Callable[[str], bool]
     invitation_page: Callable[..., str]
     preview: Callable[..., Preview]

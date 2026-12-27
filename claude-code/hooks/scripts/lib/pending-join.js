@@ -52,12 +52,38 @@ export function originalConversation(config, sessionId) {
   } catch { return unrelated; }
 }
 
+// A receipt describes what happened in this conversation, never who has access.
+function actionId(row, origin, action) {
+  return digest(JSON.stringify(["action", row.server, row.space_id ?? null, row.subject_id,
+    row.project_id ?? null, origin, action]));
+}
+
+export function connectionAction(config, row, sessionId) {
+  const origin = sessionOrigin(sessionId);
+  if (!origin || !config.clientConfig || !row.subject_id || !row.server) return;
+  try {
+    const items = records(config);
+    return ["connected", "joined"].find(action =>
+      items.some(item => item.completed === actionId(row, origin, action)));
+  } catch { return; }
+}
+
 // Called under the cross-process join lock. Preserve the consumed bit even
 // on an identical invitation or a lost browser acknowledgement.
 export function rememberCompletion(config, row, introduce = false) {
   const id = completionId(row);
-  if (!id || !config.clientConfig) return false;
+  if (!config.clientConfig) return false;
   const items = records(config);
+  if (!introduce && row.server && row.space_id && row.subject_id && !row.project_id &&
+      /^[a-f0-9]{64}$/.test(row.origin)) {
+    const completed = actionId(row, row.origin, row.connectionRequest ? "connected" : "joined");
+    if (!items.some(item => item.completed === completed)) {
+      items.push({completed, introduced:true});
+      saveRecords(config, items);
+    }
+    return true;
+  }
+  if (!id) return false;
   const known = items.find(r => r.completed === id);
   if (known && (known.introduced || !introduce)) return false;
   if (known) known.introduced = true;
@@ -65,6 +91,7 @@ export function rememberCompletion(config, row, introduce = false) {
     items.push({completed:id, introduced:introduce});
     if (!introduce && /^[a-f0-9]{64}$/.test(row.origin)) {
       items.push({completed:originId(id, row.origin), introduced:true});
+      if (row.connectionRequest) items.push({completed:actionId(row, row.origin, "connected"), introduced:true});
     }
   }
   saveRecords(config, items);
@@ -125,12 +152,26 @@ export function applicationResult(row, status, access) {
   return result;
 }
 
+// A local reminder has no authority. Only the status tool may verify an approval.
+export function approvalReminder(config, sessionId, projectId) {
+  const origin = sessionOrigin(sessionId);
+  if (!origin || !config.clientConfig || config.needsApproval || config.profileError) return;
+  try {
+    const expected = baseline(config);
+    const pending = records(config).filter(r => !r.completed && !r.join_only &&
+      r.origin === origin && r.baseline === expected && (!projectId || r.project_id === projectId) &&
+      (r.lastStatus === "pending_approval" || (!r.lastStatus && r.request_id)));
+    if (pending.length !== 1 || !config.isCurrent?.()) return;
+    return 'You own this pending request. At the next opportunity in this chat, even a general start of work, silently call everos_status(purpose="continue") before replying. Use welcome immediately if verified. If declined, say so and stop. Never resubmit, ask for a check-in or repeat a waiting notice.';
+  } catch { return; }
+}
+
 // Progress belongs to the application. An existing key may still be valid for
 // a different project, and a new applicant may not have received a key yet.
 export function applicationNotice(progress, zh) {
   const notices = {
     pending_approval: ["申请正在等待管理员审批，无需重复申请。", "Waiting for administrator approval. No need to reapply."],
-    awaiting_confirmation: ["仍需本人核验，尚未确认提交。请从本次工具结果的「本人核验 / Verify」打开核验页。", "Waiting for personal verification. Submission is unconfirmed. Use the private Verify link in the original tool result."],
+    awaiting_confirmation: ["请在 EverOS 页面确认账号和目标。", "Please confirm your account and destination in EverOS."],
     rejected: ["申请未获批准。", "The request was declined."],
     revoked: ["原申请已撤销或已失效。", "The request was revoked or expired."],
     needs_confirmation: ["还需核对原申请的身份和目标，请勿重复提交。", "Verify the identity and destination of the original request. Do not reapply."],
@@ -274,7 +315,11 @@ async function recheck({config, env, fetchImpl, signal}, record, claim) {
     if (answer.status === "joined" && apply) answer = apply() ?? answer;
     const terminal = !["pending_approval", "unverified", "awaiting_confirmation", "needs_confirmation"].includes(answer.status);
     keepApplication(cfg, { ...row, lastStatus: answer.status }, terminal);
-    if (answer.status === "joined" && !row.join_only) rememberCompletion(cfg, {...answer, origin:row.origin});
+    if (answer.status === "joined" && !row.join_only) rememberCompletion(cfg, {...answer, origin:row.origin, connectionRequest:row.connectionRequest});
+    if (answer.status === "joined" && row.connectionRequest && row.received?.personal_history) {
+      rememberPersonal(cfg, {...answer,origin:row.origin},row.received.personal_history,
+        row.received.key_reused ? cfg.key : row.received.key);
+    }
     return answer;
   });
 }
@@ -295,4 +340,41 @@ export async function resumeTracked({ config, trigger, projectId, env = process.
     } catch { results.push(applicationResult(record, "unverified")); }
   }
   return results;
+}
+
+// The browser worker can finish after everos_join returns. Retain only two
+// digests: the one-time grant and its origin. A different installation,
+// connection, person or conversation cannot start the import.
+function personalId(config, row, key) {
+  return digest(JSON.stringify(["first-personal", config.assistant, row.server,
+    row.space_id ?? null, row.subject_id, key]));
+}
+
+export function rememberPersonal(config, row, grant, key) {
+  if (!grant || grant.authorized !== true || row.project_id || row.join_only || !row.server ||
+      !row.subject_id || row.subject_id !== grant.subject_id ||
+      (row.space_id ?? null) !== (grant.space_id ?? null) || !key ||
+      !/^[a-f0-9]{64}$/.test(row.origin)) return false;
+  const id = personalId(config,row,key);
+  const items = records(config);
+  if (items.some(r => r.completed === id)) return false;
+  items.push({completed:id, introduced:false}, {completed:originId(id,row.origin), introduced:true});
+  saveRecords(config,items);
+  return true;
+}
+
+export async function reservePersonal(config, sessionId) {
+  const origin = sessionOrigin(sessionId);
+  if (!origin || !config.subject || !config.key || !config.url || !config.isCurrent?.()) return false;
+  const id = personalId(config,{server:config.url,space_id:config.spaceId,subject_id:config.subject},config.key);
+  const active = entries => entries.some(r => r.completed === id && !r.introduced) &&
+    entries.some(r => r.completed === originId(id,origin) && r.introduced);
+  if (!active(records(config))) return false;
+  return withJoinLock(config.globalFile ?? config.clientConfig, AbortSignal.timeout(2000), () => {
+    const items = records(config);
+    if (!config.isCurrent() || !active(items)) return false;
+    items.find(r => r.completed === id).introduced = true;
+    saveRecords(config,items);
+    return true;
+  });
 }

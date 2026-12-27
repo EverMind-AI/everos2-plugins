@@ -201,7 +201,7 @@ test("login, pairing and new or old sign-in inputs expose matching actions, neve
     exact(claims, "request receive status verify");
     for (const token of [login.pair, "a".repeat(26), "evr-inv-" + "a".repeat(32)]) {
       const request = claims.request(token, cfg, {}, env);
-      exact(request, "target available signIn membershipOnly project matches invite url membershipResult membership");
+      exact(request, "target available signIn membershipOnly project connectionRequest matches invite url membershipResult membership");
       const identity = { subject:{ id:"P" }, space_id:"S", provider:"internal" };
       const receipt = request.membershipResult({}, identity);
       exact(receipt, "status kind key_reused subject_id space_id");

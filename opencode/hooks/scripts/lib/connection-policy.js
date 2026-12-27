@@ -137,3 +137,18 @@ export function changedApplication(config, receipt) {
   if (receipt.candidate || receipt.received || receipt.rejected) return "hold";
   return "verify";
 }
+
+// A verified login proves access only. Never infer this conversation's routing
+// from the linked project, or confuse permission to record with actual use.
+export function memoryReadiness(scope, membership, sessionProject, runtime, paused) {
+  const policy = memoryPolicy(scope, membership, sessionProject);
+  if (paused || runtime.hooks === "disabled") return "off";
+  if (policy.mode === null) return "unverified";
+  if (!policy.canRecall) return "off";
+  if (runtime.hooks === "untrusted" || ["reload_required","incomplete"].includes(runtime.automation?.installation)) {
+    return "needs_attention";
+  }
+  if (runtime.recall !== "observed_in_session") return "unverified";
+  if (!policy.canCapture) return "read_only";
+  return runtime.capture === "observed_in_session" ? "ready" : "unverified";
+}

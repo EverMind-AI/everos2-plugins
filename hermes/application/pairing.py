@@ -77,9 +77,7 @@ def run_pair_state(ports: Onboarding, /, cfg: ClientConfig) -> dict[str, str] | 
             "connection": "pending",
             "stage": "awaiting_confirmation",
             "session_recording": "not_verified",
-            "message": "Waiting for your confirmation. No approval or submission is verified. "
-            "Use the private verification link in the original everos_join result. "
-            "Do not promise this conversation will sync.",
+            "message": "Ask only for confirmation on the EverOS page. No technical details, links or check-in request.",
         }
     if state.get("failure") == "interrupted":
         return {
@@ -134,7 +132,9 @@ def run_resume_pairing(ports: Onboarding, /) -> None:
                         selected, state.get("baseline")
                     )
                     and (state.get("server"), state.get("web"))
-                    == ports.service.login_endpoints(os.environ, state.get("server"))
+                    == ports.service.login_endpoints(
+                        os.environ, state.get("server"), state.get("web")
+                    )
                     and not ports.local.worker_alive(state)
                 ):
                     ports.host.launch(file, state, independent, os.environ)
@@ -298,6 +298,7 @@ def run_begin_login(
                 "context": ports.service.request_context(code),
                 "labels": labels,
                 "project": ports.service.project_invitation(code),
+                "connection_request": ports.service.connection_request(code),
                 "rejected": auth == "rejected",
                 "until": time.time() + 600,
                 "server": server,
@@ -337,7 +338,9 @@ def run_watch_pair(ports: Onboarding, /, independent: bool) -> None:
         state = ports.local.read_pair(file)
     except (OSError, ValueError):
         return
-    server, web = ports.service.login_endpoints(os.environ, state.get("server"))
+    server, web = ports.service.login_endpoints(
+        os.environ, state.get("server"), state.get("web")
+    )
     if not server or not web or not state.get("verifier"):
         return
 

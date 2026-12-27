@@ -151,7 +151,7 @@ export async function redeemInvite({
     if (final.action !== "COMMIT" || final.target !== targetUrl) {
       return blockedJoin(final.target !== targetUrl ? "changed" : final.reason);
     }
-    return transaction.once(code, () => redeemCode({ transaction, targetUrl, activation, decision, service, device, code, invitation, config, env,
+    return transaction.once(code, () => redeemCode({ transaction, targetUrl, origin, activation, decision, service, device, code, invitation, config, env,
       force, name, email, cwd, fetchImpl, signal, preview, supportsApplication }));
   };
 

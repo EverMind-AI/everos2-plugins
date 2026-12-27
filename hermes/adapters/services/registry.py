@@ -7,7 +7,7 @@ pins the exchange used by an in-flight request, including pre-registry files.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ...ports.service import Record
 
@@ -96,7 +96,12 @@ GATEWAY = Service(
 )
 
 
+validated: dict[str, str] = {}
+
+
 def _configured(target: str, gateway: str | None) -> Service | None:
+    if target in validated and target != gateway:
+        return replace(GATEWAY, login_web=validated[target])
     return GATEWAY if gateway and target == gateway else None
 
 

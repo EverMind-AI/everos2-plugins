@@ -17,8 +17,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "Open a private review page once when returned. If web_only, open the original invitation. "
             "Never save an invitation to disk, start a separate tool process, or copy secrets into commands. "
             "Do not confirm identity, switch targets, "
-            "enable personal uploads, or import history on the person's behalf. When pending, stop. "
-            f"Never poll or submit again. {service.login_help}"
+            "enable personal uploads, or import history on the person's behalf. Follow CONNECT.md for confirmation and approval. "
+            f"Never submit again. {service.login_help}"
             "connections to let the person manage saved accounts."
         ),
         "parameters": {

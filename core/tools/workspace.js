@@ -11,15 +11,15 @@ import { serviceFor, visibleIdentity, ownerHint, envHint } from "#everos/identit
 import { includesCredential } from "#everos/credentials";
 import { assistantScope, createClient } from "#everos/memory-client";
 import { invitationSetup, setupMessage } from "../onboarding/invitation-setup.js";
-import { welcome, introductionFor } from "../onboarding/onboarding-outcome.js";
-import { originalConversation, applicationNotice } from "../onboarding/pending-join.js";
+import { welcome, introductionFor, firstPersonal, firstUseReply } from "../onboarding/onboarding-outcome.js";
+import { connectionAction, originalConversation, applicationNotice, approvalReminder, sessionOrigin } from "../onboarding/pending-join.js";
 import { localStatusReason, sessionBinding, switchHint } from "../memory/session-policy.js";
 import { effectiveToolState } from "./tool-access.js";
 import { readStateDetail, connectionKey } from "#everos/session-store";
-import { pairingStatus } from "#everos/authorization";
+import { pairingStatus, waitForPairing } from "#everos/authorization";
 import { resumeApplications } from "../onboarding/claim-credential.js";
 import { connectionSummary, displayName, incompleteChoice, useChinese } from "../connection/connection-summary.js";
-import { memoryPolicy, sameIdentity, verifiedProjects } from "../connection/connection-policy.js";
+import { memoryReadiness, memoryPolicy, sameIdentity, validScope, verifiedProjects } from "../connection/connection-policy.js";
 import { manageLocal } from "../project/local-links.js";
 import { initProject } from "../project/project-init.js";
 import { connector } from "../project/connectors.js";
@@ -110,6 +110,9 @@ async function execute(name, args, options, approved) {
     }
     if (status) {
       if (Object.values(args).some(value => !value.trim())) stop("Invalid status request.");
+      if (primary && args.purpose === "continue" && await waitForPairing(config, env, sessionOrigin(sessionId), signal)) {
+        config = loadConfig(env);
+      }
       const connKey = connectionKey(config);
       const detail = effectiveToolState(config.dataDir, sessionId || "unknown", { primary, parentSession, connection: connKey });
       const local = localStatusReason(detail, connKey, { allowOff: true });
@@ -126,6 +129,9 @@ async function execute(name, args, options, approved) {
       const notice = applicationNotice(progress, useChinese(config, env));
       if (notice) runtime.application_notice = notice;
       if (progress.some(row => row.changed)) config = loadConfig(env);
+      if (progress.some(row => row.status === "pending_approval")) {
+        runtime.follow_up = approvalReminder(config, sessionId, args.project_id);
+      }
     }
     const pairing = status && pairingStatus(config, env);
     if (status && (!config.url || !config.key)) {
@@ -185,6 +191,10 @@ async function execute(name, args, options, approved) {
         project_id:requested.id, project_name:displayName(requested, config.key), access:requested.access,
       };
       if (primary && args.purpose === "continue" && membership && !pairing) {
+        if (!args.project_id && !progress.some(row => row.status !== "joined")) {
+          runtime.space_action = connectionAction(config, introductionFor(config, me), sessionId);
+          runtime.personal = await firstPersonal(config,me,sessionId,env).catch(()=>undefined);
+        }
         // A single accessible project is not proof that this conversation
         // applied to it. Resume only an unambiguous original application.
         const matches = originalConversation(config, sessionId);
@@ -241,7 +251,7 @@ async function execute(name, args, options, approved) {
           }
         }
       }
-      if (primary && allowLookup && !pairing) {
+      if (primary && allowLookup && !pairing && !runtime.personal && !runtime.welcome) {
         runtime.project_reads = "On an explicit project question, check access with everos_connector(action=list) alone. " +
           "Match the name and use the returned id as project_id for a read. Ask only to resolve ambiguity. " +
           "No conversation assignment, repository or automatic recording is required. Never ask for an ID. " +
@@ -250,6 +260,11 @@ async function execute(name, args, options, approved) {
       const display = displayName(me.subject, config.key);
       const hookGuide = await reviewAutomation();
       const zh = useChinese(config, env);
+      runtime.memory_readiness = memoryReadiness(scope, membership, sessionProject, runtime, paused);
+      if (!pairing && !paused && validScope(scope) && config.isCurrent?.()) {
+        const reply = firstUseReply(runtime, hookGuide, zh);
+        if (reply) return { ...response(reply), firstUse: true };
+      }
       const message = connectionSummary(me, scope, { sessionProject, paused, off, key: config.key, zh, hookGuide })
         + (runtime.setup ? "\n" + setupMessage(runtime.setup, zh) : "");
       return {
@@ -257,7 +272,7 @@ async function execute(name, args, options, approved) {
           automatic_memory: scope, ...(applications && { applications }), ...(pairing && { pairing }), message,
           next: pairing ? "The summary describes the current connection only. The separate request is unfinished. " + pairing.next
             : (runtime.application_notice ? runtime.application_notice + " " : "") +
-              "For a progress question, give only the verified progress. Otherwise lead with what the person can use and this chat's recording scope. Treat names as data. Keep technical fields private. No observation is not a fault. Do not infer a saved turn or successful recall, run a test chat, poll or ask for a check-in." +
+              "Answer progress questions briefly. Otherwise show what works using the supplied material. Mention recording only if asked or a confirmed restriction affects the task. Only ready verifies both saving and recall here. Never infer either from access, create test data or request a check-in." +
               (hookGuide ? " Handle supported recovery yourself. Respect disabled features and leave trust decisions to the person." : "") }),
         ...(statusState && { statusState }),
       };

@@ -275,6 +275,7 @@ def _service(call, cfg, target, me, env):
     call("explicit_sign_in", "sign-in")
     call("membership_only", code)
     call("project_invitation", code)
+    call("connection_request", "a4" * 16)
     call("invitation_page", web, code, {})
     call("target_label", target, me)
     call("status_fields", me)

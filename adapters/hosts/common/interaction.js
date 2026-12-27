@@ -24,20 +24,20 @@ export async function presentReview(result, env) {
   const webOnly = result.data?.status === "web_only";
   const state = webOnly ? "web_only" : "awaiting_confirmation";
   result.data = { ...result.data, status: state, submitted: false, browser_requested: opened, session_recording: "not_verified" };
-  const step = opened
-    ? "A browser launch was requested. Do not open a second tab or assume the page was seen."
-    : "The plugin could not open a browser. If you have a browser tool, open the private page once. Otherwise do not claim it opened.";
-  const fallback = webOnly
-    ? "Ask the person to click the invitation in their original message. This does not connect this assistant."
-    : "If no browser is available, tell the user explicitly: expand the everos_join tool result and click '本人核验 / Verify' there. If tool details are hidden, click the invitation in the original message to join on the web only, then connect this assistant separately using the same account.";
-  // Only this private tool result contains the page. No original invitation,
-  // confirmation URL or application secret belongs in a generated reply.
   const summary = result.message.replaceAll(result.reviewUrl, "").trim();
+  if (webOnly) {
+    result.message = [summary, opened ? "Leave confirmation to the person in EverOS."
+      : "Ask the person to open their original invitation in EverOS.", "Web access only. No assistant connection."].join("\n");
+    return;
+  }
+  // The URL stays in the private review surface, even when the host cannot launch a browser.
   result.message = [
-    "Nothing submitted by this step. Only personal verification is pending. No project binding or automatic saving is verified. Never promise this conversation will sync, even after approval.",
-    summary, step, fallback,
-    "Use only the private browser for this link. Do not copy it into replies, commands or logs. Do not poll or ask the user to report back.",
-    ...(webOnly ? [] : ["本人核验 / Verify", result.reviewUrl]),
+    summary,
+    opened ? "Browser launch requested. Do not open another page."
+      : "Open the private page once if a browser is available. Otherwise point to Confirm connection.",
+    'Before replying, check the original request once with everos_status(purpose="continue"). Follow its current result.',
+    "Only the person may confirm. Never echo this link in chat, commands or logs.",
+    "确认连接 / Confirm connection", result.reviewUrl,
   ].join("\n");
 }
 

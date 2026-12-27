@@ -5,10 +5,10 @@ import { invitationPage, matchesTarget, verifyConnection } from "./identity.js";
 
 const claimPath = "/console/everos2/assistant-claims";
 
-async function post(gateway, body, key, signal, fetchImpl) {
+async function post(gateway, body, key, signal, fetchImpl, path = claimPath) {
   const headers = { "content-type": "application/json" };
   if (key) headers.authorization = "Bearer " + key;
-  const res = await sendHttp(gateway + claimPath, {
+  const res = await sendHttp(gateway + path, {
     method: "POST", headers, redirect: "error", signal, body: JSON.stringify(body),
   }, fetchImpl);
   const payload = await res.json();
@@ -16,24 +16,33 @@ async function post(gateway, body, key, signal, fetchImpl) {
 }
 
 
-export function pairingRequest(code, config, expected, env) {
-  const { gateway, web } = cloudSettings(config, env);
+export function pairingRequest(code, config, expected, env, deployment = cloudSettings(config, env)) {
+  const { gateway, web } = deployment;
+  const connectionRequest = /^[a-f0-9]{32}$/.test(code);
   const service = { linkInvites: true, web };
   const signIn = code === signInAction || code === signInCommand;
   return {
-    target: gateway, available: Boolean(gateway && web), signIn, membershipOnly: code.length === 26,
+    target: gateway, available: Boolean(gateway && web), signIn, connectionRequest, membershipOnly: code.length === 26,
     project: code.startsWith("evr-inv-"),
-    membershipResult: (data, me) => me
+    membershipResult: (data, me) => connectionRequest ? data : me
       ? { status: "joined", kind: "team", key_reused: true, subject_id: me.subject.id, space_id: me.space_id }
       : { status: "joined", space_id: data.space_id },
-    matches: data => matchesTarget(expected, gateway, data, true),
+    matches: data => (!connectionRequest || (data.connection_request_id === code && data.status === "joined")) && matchesTarget(expected, gateway, data, true),
     membership: async (key, signal, fetchImpl) => {
+      if (connectionRequest) {
+        const response = await post(gateway, {request_id:code}, key, signal, fetchImpl, "/api/v3/connections/resolve");
+        return { ...response, differentTarget: response.status === 409 &&
+          ["target_mismatch","authorization_required"].includes(response.error) };
+      }
       const response = await post(gateway, { team_code: code }, key, signal, fetchImpl);
       return { ...response, differentTarget: response.error === "target_mismatch" };
     },
     invite: () => invitationPage(service, gateway, code, expected),
-    url: (assistant, challenge, connected) => invitationPage(service, gateway, signIn ? "assistant" : code,
-      expected, assistant + "." + challenge + (connected ? ".connected" : "")),
+    url: (assistant, challenge, connected) => {
+      const page = invitationPage(service, gateway, signIn || connectionRequest ? "assistant" : code,
+        expected, assistant + "." + challenge + (connected ? ".connected" : ""));
+      return connectionRequest ? page + "&connection_request_id=" + code : page;
+    },
   };
 }
 

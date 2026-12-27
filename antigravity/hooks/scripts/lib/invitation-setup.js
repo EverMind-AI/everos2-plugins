@@ -32,9 +32,9 @@ async function inspectLinks(config, me, project, cwd) {
   const rows=linkSnapshot(client,me).rows;
   const empty=!detail.anchors.length && !rows.some(r=>r.project===project.id);
   const facts=typeof cwd==="string" && isAbsolute(cwd) ? classify(cwd,projects,rows,detail) : {status:"unknown"};
-  if (facts.status==="unknown") return empty ? {folder:"no_links",has_git} : {has_git};
+  if (facts.status==="unknown") return {has_git};
   const folder=facts.status==="unlinked" ? (empty ? "no_links" : "not_linked") : facts.status;
-  return {folder,has_git};
+  return {folder,has_git, ...(facts.git && facts.status === "unlinked" && {unrelatedRepository:true})};
 }
 
 export async function invitationSetup(config, me, scope, projectId, sessionId, cwd) {

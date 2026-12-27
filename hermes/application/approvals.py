@@ -161,6 +161,11 @@ def run_claim_application(
         return ports.service.public(row, "needs_confirmation")
     row["received"] = {
         **fields(data),
+        **(
+            {"connection_request_id": data["connection_request_id"]}
+            if row.get("connection_request")
+            else {}
+        ),
         "key_reused": data.get("key_reused", False),
         "key": data.get("key"),
         "kind": "device",

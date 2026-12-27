@@ -39,14 +39,10 @@ move a saved conversation or delete it to change projects. If the tool is
 unavailable or the destination is fixed, start a new conversation in the
 linked directory on the user's request.
 
-For a verified new invitation, use the project introduction only when relevant.
-Follow the installed [import-history guide](../import-history/SKILL.md).
-Use `everos_project_history` with `action=context` when supported to understand
-the project before `action=offer`. Pass the verified `project_id` and, for
-Cloud, the welcome's `space_id` to both. Do not ask twice or scan in advance.
-With consent, recommend likely folders separately from verified Git matches
-and request a preview of the chosen locations. Import only
-the selected conversations after a separate personal confirmation.
+For an optional project history import, follow the installed
+[import-history guide](../import-history/SKILL.md). Project membership
+alone does not authorize a search or upload.
+
 When the user asks to change recording outside projects, use
 `everos_recording_settings` or the service's own control and read back
 the result. A shared credential affects all assistants using it.

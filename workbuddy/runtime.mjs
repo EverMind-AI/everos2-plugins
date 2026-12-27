@@ -14,6 +14,7 @@ const files = [
   "hooks/scripts/lib/gateway-service.js",
   "hooks/scripts/lib/review-api.js",
   "hooks/scripts/lib/instance-service.js",
+  "hooks/scripts/lib/instance-claim.js",
   "hooks/scripts/lib/join-review.js",
   "hooks/scripts/lib/workspace-review.js",
   "hooks/scripts/lib/join-switch.js",

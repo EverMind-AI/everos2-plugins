@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import re
 import urllib.parse
 from typing import Any
@@ -11,6 +13,65 @@ from ...infra.config import _read_json_dict, default_plugin_config_path
 
 _PRODUCTION_GATEWAY = "https://evermemos-gateway-v2.aws.evermind.ai"
 _PRODUCTION_WEB = "https://everos.evermind.ai/everos2"
+
+
+PINS = {
+    "dev": "98af6e74a46db8cd64273949f13d3f1dce9df76d9c80c041da635061873bd695",
+    "test": "59c3ea40a4164f1830328cff341d1eb9e4e34625221e87f07e0e20c030aaf0e4",
+}
+_CONNECTION_ID = re.compile(r"[a-f0-9]{32}")
+_LINK = re.compile(
+    r"https://everos\.evermind\.ai/connect#v1\.(dev|test|prod|local)"
+    r"(?:\.([a-zA-Z0-9_-]{1,1024}))?\.(connect|invite)\.([a-zA-Z0-9_-]{1,8192})"
+)
+
+
+def trusted_pair(server: str, web: str, stage: str | None = None) -> bool:
+    if not all(
+        isinstance(value, str) and value.startswith("https://")
+        for value in (server, web)
+    ):
+        return False
+    digest = hashlib.sha256((server + "\n" + web).encode()).hexdigest()
+    return digest == PINS.get(stage) if stage else digest in PINS.values()
+
+
+def cloud_link(
+    raw: str, default: tuple[str | None, str | None]
+) -> tuple[str, str, str] | None:
+    """Malformed links cannot fall through to raw-code redemption."""
+    if not re.search(r"/connect#|#v1\.", raw, re.I):
+        return None
+    match = _LINK.fullmatch(raw.strip())
+    if not match:
+        raise ValueError("Malformed connection link")
+    stage, encoded, action, code = match.groups()
+    if action == "connect":
+        valid = _CONNECTION_ID.fullmatch(code)
+    else:
+        valid = re.fullmatch(r"[A-Z2-7]{26}|evr-inv-[a-z2-7]{16,}", code)
+    if not valid or bool(encoded) != (stage in PINS):
+        raise ValueError("Unexpected connection target")
+    if encoded:
+        pair = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+        if base64.urlsafe_b64encode(pair).decode().rstrip("=") != encoded:
+            raise ValueError("Noncanonical address")
+        server, web = pair.decode("ascii").split("\n")
+        if not trusted_pair(server, web, stage):
+            raise ValueError("Unknown address")
+        return server, web, code
+    if stage == "prod":
+        return _PRODUCTION_GATEWAY, _PRODUCTION_WEB, code
+    server, web = default
+    if (
+        not server
+        or not web
+        or _origin(server) != _origin(web)
+        or urllib.parse.urlsplit(server).hostname
+        not in ("127.0.0.1", "localhost", "::1")
+    ):
+        raise ValueError("No matching local configuration")
+    return server, web, code
 
 
 def _cloud_endpoint(value, normalize_url) -> str | None:
@@ -111,6 +172,9 @@ def invitation_page(
     """Expected labels can veto a mismatch, never select a different server."""
     params = {"pair": pair} if pair else {}
     params.update(expected)
+    if _CONNECTION_ID.fullmatch(code):
+        params["connection_request_id"] = code
+        code = "assistant"
     base = urllib.parse.urljoin(
         web, "/join/" + ("assistant" if code in EXPLICIT_LOGIN else code)
     )

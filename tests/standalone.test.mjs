@@ -410,18 +410,17 @@ test("the onboarding index links once to each standalone guide, including native
   for (const text of [index, translation]) {
     assert.match(text, /`automation\.loaded_version`/);
     const step3 = text.split("## 3.")[1].split("## 4.")[0];
-    const preview = step3.indexOf('`action="inspect"`');
-    const replay = step3.indexOf("`joined`");
     const submit = step3.indexOf('`action="join"`');
-    assert.ok(preview >= 0 && preview < replay && replay < submit);
+    assert.ok(submit >= 0 && step3.indexOf("`joined`") > submit);
+    assert.ok(step3.includes("`everos_join`"));
     const finalStep = text.split("## 5.")[1];
     assert.ok(finalStep.includes('`source_status="empty"`'));
     assert.ok(finalStep.includes("`project_modes`"));
     const offer = finalStep.indexOf("`welcome.history`");
     assert.ok(offer >= 0 && offer < finalStep.indexOf("`everos_project_history("));
   }
-  assert.match(index, /Never poll or ask the user to report approval/);
-  assert.match(translation, /不要轮询或要求用户回报审批结果/);
+  assert.match(index, /Track approval yourself/);
+  assert.match(translation, /由你跟进审批/);
   for (const host of links) {
     const guide = fs.readFileSync(path.join(root, host, "INSTALL.md"), "utf8");
     for (const step of ["everos_join", "everos_status", "automation.loaded_version", "CONNECT.md"]) {

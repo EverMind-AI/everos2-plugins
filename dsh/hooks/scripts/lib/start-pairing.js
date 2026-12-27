@@ -5,13 +5,13 @@ import { credentialStatus } from "./onboarding-api.js";
 import { accessClaims } from "./onboarding-api.js";
 import { presentPairing } from "./pairing-worker.js";
 import { afterJoin, useChinese } from "./connection-summary.js";
-import { applicationResult, findApplication } from "./pending-join.js";
+import { applicationResult, findApplication, rememberCompletion } from "./pending-join.js";
 
 const failure = message => ({ ok: false, message: "EverOS: " + message });
 const paused = "Existing credentials were kept. Ask your assistant to open saved connections or connect separately.";
 
 export async function startPairing(code, config, env, fetchImpl, signal, expected = {}, target) {
-  const claims = accessClaims(config, target, env);
+  const claims = accessClaims(config, target, env, /^[a-f0-9]{32}$/.test(code));
   if (!claims) return failure("Sign-in is unavailable for the selected service. " + paused);
   const request = claims.request(code, config, expected, env);
   const server = request.target;
@@ -27,7 +27,7 @@ export async function startPairing(code, config, env, fetchImpl, signal, expecte
   if (auth === "pending_approval") return failure("Your request is still waiting for approval.");
   if (auth === "management") return failure("Use a personal connection from Settings → Assistant connections.");
   // A team lookup can only confirm an existing membership. It cannot join or issue a key.
-  if (auth === "verified" && request.membershipOnly) {
+  if (auth === "verified" && (request.membershipOnly || request.connectionRequest)) {
     try {
       const { data, differentTarget } = await request.membership(config.key, signal, fetchImpl);
       let me;
@@ -35,8 +35,14 @@ export async function startPairing(code, config, env, fetchImpl, signal, expecte
         return { ok: true, data: request.membershipResult(data),
           message: "EverOS: already a member. No application or connection change." };
       }
-      if (data?.key_reused && request.matches(data) && await claims.verify({ target: server, data,
-        key: config.key, fetchImpl, signal, onVerified: value => { me = value; } })) {
+      if (data?.key_reused && request.matches(data) && await claims.verify({ target: server, data:request.connectionRequest ? {...data, kind:"device"} : data,
+        projectClaim:Boolean(data.project_id), key: config.key, fetchImpl, signal, onVerified: value => { me = value; } })) {
+        if (request.connectionRequest && data.project_id && expected.action === "join") {
+          await withJoinLock(config.globalFile ?? config.clientConfig, signal, () => {
+            if (current()) rememberCompletion(config, { ...data, server, origin:expected.origin, connectionRequest:true });
+          });
+          if (!current()) return failure(paused);
+        }
         const { message } = await afterJoin({ ...config, fetchImpl }, signal, me, { reused: true, zh: useChinese(config, env) });
         return { ok: true, data: request.membershipResult(data, me), message };
       }

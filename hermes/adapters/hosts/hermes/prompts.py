@@ -67,7 +67,7 @@ def system_prompt_block(provider: NativeProvider) -> str:
         "to inspect or take it. Answer unrelated requests normally. A later '接手' refers to the single "
         "announced task. If ambiguous, ask which one before acting. "
         "Use everos_session_project only to assign a currently unbound conversation, without importing history. "
-        "Use `everos_join` only when the person asks to join. Quoted invitations and questions are not consent. Never poll or resubmit pending applications. "
+        "Use `everos_join` only when the person asks to join. Quoted invitations and questions are not consent. Resume pending applications without resubmitting. "
         + onboarding
         + history_hint
     )

@@ -23,7 +23,7 @@ const wiki = {
 const task = {id: "T1", project_id: "P", name: "Map the shoreline", status: "in_progress", updated_at: "2026-04-02T09:30:00Z"};
 const board = {project_id: "P", section: "tasks", tasks: {items:[task]}};
 
-async function lab(t, {session = "invitation", access = "member", invitation = false, approval = false, fresh = false, space} = {}) {
+async function lab(t, {session = "invitation", access = "member", invitation = false, approval = false, fresh = false, connectionRequest = false, space} = {}) {
   const home = mkdtempSync(join(tmpdir(), "everos-welcome-"));
   t.after(() => rmSync(home, {recursive: true, force: true}));
   const env = {HOME:home, EVEROS_AUTH__CLIENT_CONFIG:join(home, "client.json"), EVEROS_NO_BROWSER:"1"};
@@ -57,16 +57,18 @@ async function lab(t, {session = "invitation", access = "member", invitation = f
     }
     if (req.url === "/api/v3/collab/invites/status") return send({...receipt, request_id:"R",
       status:me.projects.length ? "joined" : "pending_approval"});
-    if (req.url !== "/mcp") return res.writeHead(404).end();
-    let payload = "";
-    for await (const chunk of req) payload += chunk;
-    const {id, params} = JSON.parse(payload);
-    reads.push(params);
+    if (req.url !== "/api/v3/collab/projects/P/welcome" || req.method !== "GET") return res.writeHead(404).end();
+    reads.push(req.url);
     if (service.mode === "fail") return res.writeHead(503).end();
-    if (service.mode === "denied") return res.writeHead(403).end();
+    if (service.mode === "processing") return send({project_id:"P", source_status:"processing", sources:[]});
+    if (service.mode === "denied") return res.writeHead(403).end(JSON.stringify({error:{
+      code:service.tools === false ? "project_tools_off" : "permission_denied",
+    }}));
     service.beforeReply?.();
-    const data = params.name === "read" ? service.wiki ?? wiki : service.board ?? board;
-    res.end(JSON.stringify({jsonrpc:"2.0", id, result:{content:[{type:"text", text: JSON.stringify(data)}]}}));
+    return send({project_id:"P", source_status:service.empty ? "empty":"ready", sources:service.empty ? [] : service.sources ?? [
+      {kind:"intro", title:"Atlas", ref:"wiki:index.md", text:wiki.wiki_index.landing.body},
+      {kind:"activity", title:task.name, text:"Started mapping", ref:"task:T1", status:task.status, updated_at:task.updated_at},
+    ]});
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -82,7 +84,7 @@ async function lab(t, {session = "invitation", access = "member", invitation = f
   } else if (fresh) env.EVEROS_URL = url;
   else writeFileSync(env.EVEROS_AUTH__CLIENT_CONFIG, JSON.stringify({url, key:"isolated-credential", subject:"person"}));
   const config = loadConfig(env);
-  const row = {server:url, subject_id:"person", project_id:"P", origin: digest(session), ...(space && {space_id:space})};
+  const row = {server:url, subject_id:"person", project_id:"P", connectionRequest, origin: digest(session), ...(space && {space_id:space})};
   if (!invitation) rememberCompletion(config, row);
   const status = async (sessionId, args = {purpose:"continue", project_id:"P"}) => {
     const response = await runWorkspaceTool("everos_status", args, {config:loadConfig(env), sessionId, env, cwd:home});
@@ -94,20 +96,41 @@ async function lab(t, {session = "invitation", access = "member", invitation = f
   return Object.assign(service, {config, row, env, status, accept, args});
 }
 
+test("Git excerpts are dated evidence, not verified membership or priority", async t => {
+  const service = await lab(t);
+  service.sources = [
+    {kind:"intro", title:"Atlas", ref:"wiki:index.md", text:"Maps."},
+    {kind:"document", title:"Git history", ref:"git:"+"a".repeat(40),
+      text:"Lin · fix: align the coastline", updated_at:"2026-12-20T09:00:00Z"},
+  ];
+  const {welcome} = await service.status("invitation");
+  assert.deepEqual(welcome.sources, service.sources);
+  assert.match(welcome.introduction, /## 项目近期进展/);
+  assert.match(welcome.introduction, /## 近期贡献者/);
+  assert.match(welcome.introduction, /按 Git 署名/);
+  assert.match(welcome.introduction, /never infer membership/i);
+  assert.equal(service.reads.length, 1);
+});
+
 test("a related continuation supplies verified project sources and stops after a single delivery", async t => {
   const {status, reads, config, row} = await lab(t);
   const result = await status("invitation");
   assert.equal(result.welcome.source_status, "ready");
+  assert.match(result.welcome.introduction, /\*\*.*\*\*/);
+  assert.match(result.welcome.introduction, /## 项目简介.*## 项目当前重点.*## 成员近期工作/s);
+  assert.match(result.welcome.introduction, /当前可见资料里没有可核实的成员近期工作记录。/);
+  assert.equal(result.connection, "verified");
+  assert.equal(result.hooks, undefined);
+  assert.equal(result.automatic_memory, undefined);
+  assert.doesNotMatch(result.message, /unassigned|not verified|settings|assignment|folder association/i);
+  assert.equal((await status("invitation", {})).hooks, "not_verified");
   assert.deepEqual(result.welcome.sources, [
-    {kind:"wiki", title:"Atlas", ref:"wiki:index.md", excerpt:"A reference map of islands."},
-    {kind:"task", title:task.name, ref:"task:T1", status:"in_progress", updated_at:task.updated_at},
+    {kind:"intro", title:"Atlas", ref:"wiki:index.md", text:"A reference map of islands."},
+    {kind:"activity", title:task.name, text:"Started mapping", ref:"task:T1", status:"in_progress", updated_at:task.updated_at},
   ]);
   assert.equal(hasIntroduction(config, row), false);
   assert.equal((await status("invitation")).welcome, undefined);
-  assert.equal(reads.length, 2);
-  assert.deepEqual(reads.find(entry => entry.name === "read").arguments, {project_id:"P", ref:"wiki:index.md"});
-  assert.deepEqual(reads.find(entry => entry.name === "board").arguments,
-    {project_id:"P", section:"tasks", view:"compact", sort:"updated_desc", limit:2});
+  assert.deepEqual(reads, ["/api/v3/collab/projects/P/welcome"]);
 });
 
 test("progress and an unrelated conversation cannot spend a pending introduction", async t => {
@@ -128,14 +151,14 @@ test("retry on a later read reuses its result and never repeats history or priva
   s.mode = "fail";
   const first = (await s.status("invitation")).welcome;
   assert.equal(first.source_status, "unavailable");
-  assert.ok(first.history && !first.personal_memory);
+  assert.ok(!first.history && !first.personal_memory);
   assert.ok(hasIntroduction(s.config, s.row));
   s.mode = "ok";
   s.reads.length = 0;
   const next = await afterProjectRead(s.config, "P", "direct", "board", board);
   assert.equal(next.source_status, "ready");
   assert.ok(!next.history && !next.personal_memory);
-  assert.deepEqual(s.reads.map(r => r.name), ["read"]);
+  assert.deepEqual(s.reads, ["/api/v3/collab/projects/P/welcome"]);
   assert.equal(s.offers, 0);
 });
 
@@ -169,13 +192,13 @@ test("a new membership with no prior hook state gets an introduction without cha
   assert.equal(result.welcome?.source_status, "ready");
   assert.match(result.message, /wiki:index.md/);
   assert.equal(result.welcome?.sources[1].ref, "task:T1");
-  assert.ok(result.welcome.history && !result.welcome.personal_memory);
-  assert.match(result.welcome.history, /Show the verified result .* first/);
+  assert.ok(!result.welcome.history && !result.welcome.personal_memory);
+  assert.match(result.welcome.introduction, /项目简介.*项目当前重点.*成员近期工作/);
   assert.ok(current().missing);
   assert.equal((await s.accept()).welcome, undefined);
   assert.equal(s.offers, 0);
   assert.equal(s.submits, 1);
-  assert.equal(s.reads.length, 2);
+  assert.equal(s.reads.length, 1);
   assert.doesNotMatch(JSON.stringify(records(s.config)), /invitation|Atlas|shoreline|isolated-credential/);
 });
 
@@ -184,7 +207,10 @@ test("approval can finish during a progress check without spending the invitatio
   const pending = await s.accept();
   assert.equal(pending.data?.status, "pending_approval", pending.message);
   assert.match(pending.message, /No need to report approval|无需回报审批结果/);
-  assert.equal((await s.status("invitation")).welcome, undefined);
+  const waiting = await s.status("invitation");
+  assert.equal(waiting.welcome, undefined);
+  assert.match(waiting.follow_up, /everos_status.*continue/);
+  assert.equal((await s.status("unrelated", {})).follow_up, undefined);
   assert.equal(s.reads.length, 0);
   s.approve();
   assert.equal((await s.status("invitation", {})).welcome, undefined);
@@ -220,7 +246,7 @@ test("an old receipt cannot prove the origin but still supports the first genuin
   assert.equal(s.reads.length, 0);
   const result = await afterProjectRead(s.config, "P", "first-use", "board", board);
   assert.equal(hint(s.me), "");
-  assert.match(result.introduction, /three short follow-up questions/);
+  assert.match(result.introduction, /no extra calls/);
   assert.equal(result.source_status, "ready");
   assert.equal((await s.status("invitation")).welcome, undefined);
   assert.equal(await afterProjectRead(s.config, "P", "later", "read", wiki), undefined);
@@ -283,7 +309,7 @@ test("identity, project membership and conversation must still be valid at deliv
   assert.ok(hasIntroduction(s.config, s.row));
 });
 
-test("disabled project tools allow a separate one-time history choice, without consuming the introduction", async t => {
+test("disabled project tools withhold the history offer, without consuming the introduction", async t => {
   const s = await lab(t);
   s.mode = "denied";
   const unverified = (await s.status("invitation")).welcome;
@@ -293,7 +319,7 @@ test("disabled project tools allow a separate one-time history choice, without c
   const disabled = (await s.status("invitation")).welcome;
   assert.equal(disabled.source_status, "tools_off");
   assert.deepEqual(disabled.sources, []);
-  assert.ok(disabled.history);
+  assert.ok(!disabled.history);
   assert.ok(!(await s.status("invitation")).welcome?.history);
   s.tools = true;
   s.mode = "ok";
@@ -331,26 +357,25 @@ test("a refused request suppresses sources and all offers, a genuine viewer neve
 test("two related conversations cannot both consume the same successful delivery", async t => {
   const s = await lab(t);
   const results = await Promise.all(["one","two"].map(id => afterProjectRead(s.config, "P", id, "read", wiki)));
-  assert.equal(results.filter(r => r?.introduction && r.history && !r.personal_memory).length, 1);
+  assert.equal(results.filter(r => r?.introduction && !r.history && !r.personal_memory).length, 1);
   assert.equal(s.offers, 0);
 });
 
 test("an empty project stays eligible until a real introduction is available exactly once", async t => {
   const s = await lab(t);
-  s.wiki = {...wiki, wiki_index:{...wiki.wiki_index, landing:{id:"virtual-index:P", title:"Atlas", body:"Navigation only"}}};
-  s.board = {...board, tasks:{items:[], total:0}};
+  s.empty = true;
   const empty = (await s.status("invitation")).welcome;
   assert.equal(empty.source_status, "empty");
   assert.ok(empty.history && !empty.personal_memory);
   assert.deepEqual(empty.sources, []);
   assert.ok(hasIntroduction(s.config, s.row));
-  s.wiki = wiki;
+  s.empty = false;
   const ready = (await s.status("invitation")).welcome;
   assert.equal(ready.source_status, "ready");
   assert.ok(ready.sources.length > 0);
   assert.equal(ready.history, undefined, "do not ask for history again");
   assert.equal((await s.status("invitation")).welcome, undefined);
-  assert.equal(s.reads.length, 4);
+  assert.equal(s.reads.length, 2);
 });
 
 test("personal reads, management commands and other projects cannot trigger a team introduction", async t => {
@@ -419,7 +444,7 @@ for (const host of ["codex","claude-code"]) {
     else assert.equal(answer.structuredContent, undefined);
     const replay = await packagedJoin(host === "codex" ? "claude-code" : "codex", s, "another-thread");
     assert.doesNotMatch(JSON.stringify(replay), /reference map|project_history|source_status|personal_memory/);
-    assert.equal(s.reads.length, 2);
+    assert.equal(s.reads.length, 1);
     assert.equal(s.submits, 1);
     assert.equal(s.offers, 0);
   });
@@ -467,7 +492,7 @@ for (const [kind, anchors, expected] of [
     if (anchors) s.detail = {id:"P", anchors};
     const result = await s.accept();
     assert.equal(result.setup.folder, expected);
-    if (expected === "no_links") assert.match(result.welcome.history, /30 days/);
+    if (expected === "no_links") assert.equal(result.welcome.history, undefined);
     assert.equal(result.data.status, "joined");
     assert.equal(result.welcome.source_status, "ready");
     assert.equal(s.submits, 1);
@@ -485,7 +510,7 @@ test("resume only the approved original invitation and report the linked non-Git
   const result = await s.status("invitation");
   assert.equal(result.setup.folder, "linked");
   assert.equal(result.setup.membership, "joined");
-  assert.match(result.welcome.history, /30 days/);
+  assert.equal(result.welcome.history, undefined);
   assert.equal(s.submits, 1);
   assert.equal(s.checks, 1);
 });
@@ -525,6 +550,61 @@ test("Cloud approval continuation verifies the space before reporting a folder m
   const correct = await s.status("invitation");
   assert.equal(correct.setup.folder, "linked");
   assert.match(correct.message, /当前目录已关联/);
-  assert.match(correct.welcome.history, /30 days/);
+  assert.equal(correct.welcome.history, undefined);
   assert.equal(s.checks, 1);
+});
+
+test("in-flight sources do not ask the new member to supply history or consume the welcome", async t => {
+  const s = await lab(t);
+  s.mode = "processing";
+  const result = await s.status("invitation");
+  assert.equal(result.welcome.source_status, "processing");
+  assert.equal(result.welcome.history, undefined);
+  assert.ok(hasIntroduction(s.config, s.row));
+  s.mode = "ok";
+  assert.equal((await s.status("invitation")).welcome.source_status, "ready");
+});
+
+test("joining as viewer and connecting an existing project give accurate opening lines", async t => {
+  const viewer = await lab(t, {access:"viewer"});
+  const note = (await viewer.status("invitation")).welcome;
+  assert.match(note.introduction, /只读/);
+  assert.match(note.introduction, /已连接/);
+  assert.match(note.introduction, /only.*actual blocker/i);
+  const owner = await lab(t, {access:"admin", connectionRequest:true});
+  const response = await owner.status("invitation");
+  assert.match(response.welcome.introduction, /已连接/);
+  assert.doesNotMatch(JSON.stringify(response), /已加入/);
+});
+
+test("a verified space invitation confirms membership only in its own chat", async t => {
+  const s = await lab(t, {space:"S", session:"other"});
+  rememberCompletion(s.config, {...s.row, project_id:undefined, origin:digest("joining")});
+  const result = await s.status("joining", {purpose:"continue"});
+  assert.equal(result.space_action, "joined");
+  assert.equal((await s.status("foreign", {purpose:"continue"})).space_action, undefined);
+  assert.equal(s.reads.length, 0);
+});
+
+test("a just-approved application is resumable once on a fresh neutral startup without changing recording", async t => {
+  const { approvedContinuation } = await import("../codex/hooks/scripts/lib/onboarding-outcome.js");
+  const s = await lab(t);
+  s.detail = {id:"P", anchors:[]};
+  const grant = {...s.row, status:"joined"};
+  const allow = (session, grants=[grant]) => approvedContinuation(s.config, grants, session, s.env.HOME);
+  assert.equal(await allow("confused", [grant, grant]), false);
+  assert.equal(await allow("wrong", [{...grant,subject_id:"wrong"}]), false);
+  for (const [id, state] of [["private",{destination:"personal"}], ["other",{boundProject:{id:"Q"}}], ["paused",{autoPaused:true}]]) {
+    updateState(s.config.dataDir, id, state);
+    assert.equal(await allow(id), false);
+  }
+  assert.equal(await approvedContinuation(s.config, [grant], "unverified", undefined), false);
+  const payload = await allow("next");
+  assert.equal(payload.source_status, "ready");
+  assert.equal(s.reads.length, 1);
+  assert.equal((await s.status("foreign")).welcome, undefined);
+  assert.equal((await s.status("next", {purpose:"continue"})).welcome, undefined);
+  assert.equal(readStateDetail(s.config.dataDir, "next").state.boundProject, undefined);
+  assert.equal((await s.status("invitation")).welcome, undefined);
+  assert.equal(await allow("later"), false);
 });

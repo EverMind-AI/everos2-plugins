@@ -10,7 +10,7 @@ import { deviceName, gitUserName, gitUserEmail, readProfiles, writeClientConfig 
 import { exchangeInvitation, savedIdentity } from "#everos/exchange";
 import { afterJoin, useChinese } from "../connection/connection-summary.js";
 import { markOlderImports } from "../history/history-owner.js";
-import { applicationNotice, applicationResult, digest, findApplication, holdForVerification, keepApplication, rememberCompletion, matchesReceipt, receiptFields } from "./pending-join.js";
+import { applicationNotice, applicationResult, digest, findApplication, holdForVerification, keepApplication, rememberCompletion, rememberPersonal, matchesReceipt, receiptFields } from "./pending-join.js";
 
 // A local receipt can identify the same one-time code, never authorize a key.
 function deviceReceipt(key, code) {
@@ -46,7 +46,7 @@ async function checkSavedIdentity(config, target, fetchImpl, signal, service) {
   return null;
 }
 
-export async function redeemCode({ transaction, recovering = false, preview, supportsApplication, targetUrl, activation, decision, service, device, code, invitation, config, env, force, name, email, cwd, fetchImpl, signal }) {
+export async function redeemCode({ transaction, origin, recovering = false, preview, supportsApplication, targetUrl, activation, decision, service, device, code, invitation, config, env, force, name, email, cwd, fetchImpl, signal }) {
   const { profiles } = readProfiles(config.clientConfig);
   const savedProfile = profiles[config.profile];
   const savedUrl = savedProfile?.url ? normalizeUrl(savedProfile.url) : null;
@@ -154,7 +154,7 @@ export async function redeemCode({ transaction, recovering = false, preview, sup
     }
     if (problem === "verify_rejected_key") {
       if (await credentialStatus(config, targetUrl, fetchImpl, signal) === "rejected") {
-        return redeemCode({ transaction, targetUrl, activation, decision, service, device, code, invitation,
+        return redeemCode({ transaction, origin, targetUrl, activation, decision, service, device, code, invitation,
           config: { ...config, key: null }, env, force, name, email, cwd, fetchImpl, signal, recovering: true });
       }
       return { ok: false, switchRequired: true, message: "EverOS: the saved connection is unavailable or belongs to another identity or service. Check the target. Choose whether to reconnect this assistant only. Your original connection was kept." };
@@ -194,11 +194,11 @@ export async function redeemCode({ transaction, recovering = false, preview, sup
   if (data.status === "denied" || data.status === "rejected" || data.status === "revoked") {
     return { ok: false, message: "EverOS: the project request was denied. Your existing connection is unchanged." };
   }
-  return applyReceipt({ transaction, data, targetUrl, device, code, preview, proof, service, config, env, activation,
+  return applyReceipt({ transaction, origin, data, targetUrl, device, code, preview, proof, service, config, env, activation,
     savedProfile, savedDevice, recover, signal, fetchImpl });
 }
 
-async function applyReceipt({ transaction, data, targetUrl, device, code, preview, proof, service, config, env, activation,
+async function applyReceipt({ transaction, origin, data, targetUrl, device, code, preview, proof, service, config, env, activation,
   savedProfile, savedDevice, recover, signal, fetchImpl }) {
   const deliver = run => transaction.commit(Boolean(preview), run, { submitted: true });
   let verified;
@@ -206,7 +206,7 @@ async function applyReceipt({ transaction, data, targetUrl, device, code, previe
   const status = service.status(data, device);
   const pending = status === "pending_approval";
   const row = { server: targetUrl, context: digest(code), ...service.binding, join_only: preview?.join_only, ...receiptFields(data),
-    project_name: preview?.project_name ?? label(data.project_name), proof, origin: preview?.origin };
+    project_name: preview?.project_name ?? label(data.project_name), proof, origin: preview?.origin ?? origin };
   if (status !== "joined" && !pending) {
     return { ok: false, message: "EverOS: unrecognized invitation status. Check access before retrying." };
   }
@@ -287,7 +287,10 @@ async function applyReceipt({ transaction, data, targetUrl, device, code, previe
       };
     }
     if (proof) keepApplication(config, row, true);
-    if (preview && !row.join_only && hasProject && !isDevice) {
+    if (device && isDevice && data.personal_history) {
+      rememberPersonal(config,row,data.personal_history,data.key_reused ? config.key : data.key);
+    }
+    if ((preview || (device && isDevice)) && !row.join_only && hasProject) {
       // Only a verified new application may unlock a later introduction.
       // A repeated preview of existing membership never comes through here.
       try { rememberCompletion(config, row); }

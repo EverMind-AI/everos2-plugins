@@ -11,7 +11,7 @@ export async function verifyConnection({
   cloud = false, requireSpace = cloud, requireReusedProjectKey = cloud,
 }) {
   if (!key || !data.subject_id || (requireSpace && !data.space_id)) return false;
-  if (device && (data.kind !== "device" || data.status !== "joined" || (data.project_id && !(requireSpace && projectClaim)))) return false;
+  if (device && (data.kind !== "device" || data.status !== "joined" || (data.project_id && !projectClaim))) return false;
   if (requireReusedProjectKey && !device && (!data.project_id || !data.key_reused || data.key || data.kind === "device")) return false;
   try {
     const response = await sendHttp(`${target}/api/v3/me`, {

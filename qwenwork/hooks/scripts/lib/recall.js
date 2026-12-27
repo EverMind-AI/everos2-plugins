@@ -1,4 +1,5 @@
 import { sessionEvent } from "./host-input.js";
+import { approvalReminder } from "./pending-join.js";
 import { consumePrivateInput, consumeProjectReply, privateInput, invitationForAssistant } from "./private-input.js";
 import { sessionBinding, switchHint } from "./session-policy.js";
 import { buildAgentQuery, engineHostName } from "./agent-query.js";
@@ -401,6 +402,10 @@ export async function recall(input, { config, debug, injectContext = true, prepa
       };
     }
     debug("not connected or approval needed; not searched");
+    if (hasRealSessionId && injectContext && !initialDetail.state.targetPaused) {
+      const reminder = approvalReminder(config, sessionId);
+      if (reminder) return { additionalContext: reminder };
+    }
     return undefined;
   }
 

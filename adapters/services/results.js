@@ -5,7 +5,7 @@ import { storedReceipt } from "../../compat/approval-binding.js";
 const receipt = ["status", "kind", "request_id", "project_id", "project_name", "project_repo", "subject_id", "space_id", "access"];
 const details = [...receipt, "legacy", "require_approval", "requires_sign_in", "needs_name",
   "supports_application_status"];
-const grant = [...receipt, "key", "key_reused", "switched"];
+const grant = [...receipt, "connection_request_id", "space_name", "key", "key_reused", "switched"];
 const decision = ["status", "display_name", "outside_projects", "device_code", "apply_invitation"];
 
 function pick(record, fields) {
@@ -63,7 +63,9 @@ export function approvalReader(service) {
 }
 
 export function grantResult(data) {
-  return pick(data, grant);
+  const result = pick(data, grant);
+  if (data?.personal_history) result.personal_history = pick(data.personal_history, ["authorized","space_id","subject_id"]);
+  return result;
 }
 
 // Never give the caller the provider's claims client, transport response or
@@ -74,7 +76,7 @@ export function claimActions(claims) {
     request(...args) {
       const input = claims.request(...args);
       return Object.freeze({
-        ...pick(input, ["target", "available", "signIn", "membershipOnly", "project"]),
+        ...pick(input, ["target", "available", "signIn", "membershipOnly", "project", "connectionRequest"]),
         matches: input.matches, invite: input.invite, url: input.url,
         membershipResult: (...params) => grantResult(input.membershipResult(...params)),
         async membership(...params) {

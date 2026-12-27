@@ -1,7 +1,7 @@
 // Only the shipped adapters and locally configured endpoints participate in
 // selection. A link can name a target, never grant it another service's powers.
 import { createHash } from "node:crypto";
-import { cloudSettings, deploymentSettings, redemptionRoute } from "./cloud/endpoints.js";
+import { cloudSettings, deploymentSettings, redemptionRoute, siteForTarget } from "./cloud/endpoints.js";
 import { configured } from "./cloud/gateway-service.js";
 import { instance } from "./self-hosted/instance-service.js";
 
@@ -9,7 +9,7 @@ import { instance } from "./self-hosted/instance-service.js";
 // legacy self-hosted endpoints retain the same route restrictions as before.
 const deployments = [configured];
 export function deploymentFor(config, target, env) {
-  const { gateway, web, disabledTarget } = deploymentSettings(config, env);
+  const { gateway, web, disabledTarget } = siteForTarget(target) ?? deploymentSettings(config, env);
   const options = { config, env, target, gateway, web };
   const matches = deployments.map(select => select(options)).filter(Boolean);
   if (matches.length > 1) throw new Error("Ambiguous EverOS service configuration");
@@ -49,9 +49,12 @@ export function targetUnchanged(config, selection, env = process.env, server = s
 }
 
 // Only the selected service can interpret its private resume fields.
-export function requestBinding(config, server, env = process.env) {
+export function requestBinding(config, server, env = process.env, connectionRequest = false) {
   if (!server) return null;
   const service = deploymentFor(config, server, env);
+  if (connectionRequest && service.enabled && service.id === "instance") {
+    return {server, web:server, provider:service.id};
+  }
   if (!service.enabled || !service.claims || !service.web) return null;
   return { server, web: service.web,
     ...(service.legacyPaired === true ? {} : { provider: service.id }) };
@@ -60,7 +63,8 @@ export function requestBinding(config, server, env = process.env) {
 export function verifyBinding(config, marker, env = process.env) {
   const server = marker?.server ?? marker?.gateway;
   if (typeof server !== "string" || !server || (Object.hasOwn(marker, "gateway") && marker.gateway !== server)) return null;
-  const binding = requestBinding(config, server, env);
+  siteForTarget(server, marker.web);
+  const binding = requestBinding(config, server, env, marker.connectionRequest === true);
   if (!binding || marker.provider !== binding.provider || marker.web !== binding.web) return null;
   return binding;
 }

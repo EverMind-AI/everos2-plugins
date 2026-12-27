@@ -100,4 +100,13 @@ test("browser worker keeps the initiating conversation through pending project a
   assert.equal(row?.lastStatus, "pending_approval");
   assert.equal(row.origin, origin);
   assert.ok(!JSON.stringify(row).includes("original-chat"));
+  const { recall } = await import("../codex/hooks/scripts/lib/recall.js");
+  const turn = (id, extra = {}) => recall({session_id:id, prompt:"我们开始今天的工作吧。", turn_id:"next"},
+    {config:cfg, debug:()=>{}, ...extra});
+  assert.equal(await turn("other-chat"), undefined);
+  assert.equal(await turn("original-chat", { injectContext:false }), undefined);
+  const hint = (await turn("original-chat"))?.additionalContext;
+  assert.match(hint, /everos_status.*continue/);
+  assert.doesNotMatch(hint, /evr-inv|http:|lab|original-chat/);
+  assert.equal(records(cfg)[0].revision, row.revision);
 });

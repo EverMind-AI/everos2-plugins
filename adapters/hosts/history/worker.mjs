@@ -12,6 +12,7 @@ import { adapters } from "./transcripts.mjs";
 import { cliProjectContext, cliOffer, cliPreview, projectTool } from "../interaction/project-interaction.mjs";
 import { nativeChoice } from "../interaction/choice.mjs";
 import { atomicJson, localTasks, preview, readJson, resume, start, status, taskContext } from "../../../core/history/import/tasks.mjs";
+import { personalImport } from "../../../core/history/import/personal.mjs";
 import { uploadTask } from "../../../core/history/import/deliver.mjs";
 import { describeError } from "#everos/memory-client";
 
@@ -175,6 +176,13 @@ async function main() {
 }
 
 if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) {
-  main().then(result => { if (result !== undefined) console.log(JSON.stringify(result)); })
+  if (process.argv[2] === "--first-personal" && process.connected) {
+    process.once("message", binding => {
+      const reply = value => {
+        if (process.connected) process.send(value, () => { if (process.connected) process.disconnect(); });
+      };
+      personalImport(binding,reply).catch(() => reply({source_status:"unavailable"}));
+    });
+  } else main().then(result => { if (result !== undefined) console.log(JSON.stringify(result)); })
     .catch(error => { console.error(JSON.stringify({ error: describeError(error) })); process.exitCode = 1; });
 }

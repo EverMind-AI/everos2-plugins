@@ -10,13 +10,23 @@ from hermes import (
     pending_join,
     service,
 )
+from hermes.adapters.hosts.hermes.join_prompts import login_prompt
 from hermes.client import ClientConfig
+
+
+def test_private_confirmation_has_one_link_and_no_tool_directions() -> None:
+    url = "https://example.invalid/confirm"
+    text = login_prompt(url, "1234abcd")
+    assert text.count(url) == 1
+    assert "1234 ABCD" in text
+    assert "everos_join" not in text
+    assert "Confirm connection" in text
 
 
 @pytest.mark.parametrize(
     ("status", "phrase"),
     [
-        ("awaiting_confirmation", "本人核验"),
+        ("awaiting_confirmation", "EverOS"),
         ("pending_approval", "等待管理员审批"),
         ("rejected", "未获批准"),
         ("revoked", "已撤销"),

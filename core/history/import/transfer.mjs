@@ -98,12 +98,12 @@ export function localState(item, config, { allowProject = false, sourceRoots } =
   };
 }
 
-export async function transfer(item, workspace, config) {
+export async function transfer(item, workspace, config, {sourceRoots,active:current} = {}) {
   const { host, id } = item;
   const adapter = adapters[host];
   if (!adapter) throw new Error(`Unsupported host: ${host}`);
   const { transcript } = adapter;
-  const local = localState(item, config);
+  const local = localState(item, config, {sourceRoots});
   const { dataDir, state, blocked } = local;
   const { controlStamp, aliases } = readControl(local);
   if (blocked) return { skipped: blocked };
@@ -117,7 +117,8 @@ export async function transfer(item, workspace, config) {
   let failure;
   const client = importClient(active, {
     beforeRequest() {
-      const latest = localState(item, active);
+      if (current && !current()) throw new Error("Connection changed");
+      const latest = localState(item, active, {sourceRoots});
       if (latest.blocked || latest.dataDir !== dataDir ||
           (readControl(latest).controlStamp ?? null) !== (controlStamp ?? null)) {
         throw new Error("Upload state changed");

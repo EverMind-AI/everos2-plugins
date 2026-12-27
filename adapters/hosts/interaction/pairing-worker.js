@@ -14,6 +14,8 @@ import { digest as hash, baseline } from "../../../core/onboarding/pending-join.
 import { checkPairing } from "../../../core/onboarding/claim-credential.js";
 import { useChinese } from "../../../core/connection/connection-summary.js";
 
+const claimIntervalMs = 1300;
+
 function running(pid) {
   if (!Number.isSafeInteger(pid) || pid < 1) return false;
   try { process.kill(pid, 0); return true; } catch { return false; }
@@ -83,6 +85,27 @@ function selections(config, env) {
   return choices;
 }
 
+// Leave time to read the consent page. Only observe the original local worker.
+// Its lifetime and the administrator's decision are independent of this wait.
+const confirmationWindowMs = 8000;
+export async function waitForPairing(config, env, origin, signal) {
+  if (!origin || !config.clientConfig || !config.profile) return false;
+  for (const cfg of selections(config, env)) {
+    const file = fileFor(cfg);
+    const start = readPairing(file);
+    if (!start.verifier || start.origin !== origin || start.baseline !== baseline(cfg) ||
+        !(start.until > Date.now()) || !running(start.pid)) continue;
+    const until = Math.min(start.until, Date.now() + confirmationWindowMs);
+    while (Date.now() < until && !signal?.aborted) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const now = readPairing(file);
+      if (now.verifier !== start.verifier || now.pid !== start.pid || !running(start.pid)) return true;
+    }
+    break;
+  }
+  return false;
+}
+
 export function pairingStatus(config, env = process.env) {
   if (!config.clientConfig || !config.profile) return null;
   return selections(config, env).map(statusFor).find(Boolean) ?? null;
@@ -118,8 +141,8 @@ export function presentPairing(request, code, config, env, expected, auth) {
   const check = match.slice(0, 4) + " " + match.slice(4);
   return { ok: true, pending: true, data: { status: "awaiting_confirmation", target_verified: false, submitted: false }, reviewUrl: url,
     message: useChinese(config, env)
-      ? "尚未提交申请，登录后才能核实目标。请在核验页确认身份和目标。如需辨认助手，请核对 " + check + "。无需转发或输入字符。"
-      : "Nothing submitted. The target has not been verified. Sign in and check the account and target. Only if asked to verify this assistant, compare " + check + ". Do not enter or share it." };
+      ? "请在 EverOS 页面确认连接。仅当页面要求核对时，比较 " + check + "，无需输入或转发。"
+      : "Confirm the connection in EverOS. Only if prompted, compare " + check + ". Do not enter or share it." };
 }
 
 async function watch() {
@@ -139,8 +162,8 @@ async function watch() {
   if (!state.verifier || !mine()) return;
   // Keep the local conversation digest for the one-time welcome after approval.
   const row = { ...binding, verifier: state.verifier, context: state.context,
-    project: state.project, rejected: state.rejected, origin: state.origin };
-  let delay = 1300;
+    project: state.project, connectionRequest:state.connectionRequest, connectionRef:state.connectionRef, rejected: state.rejected, origin: state.origin };
+  let delay = claimIntervalMs;
   while (Date.now() < state.until && mine()) {
     try {
       const outcome = await checkPairing(cfg, row, process.env, mine, AbortSignal.timeout(15000));

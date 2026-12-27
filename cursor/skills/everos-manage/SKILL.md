@@ -12,37 +12,21 @@ For personal conversations, preferences or facts the user told you, use
 leaves the session mode and connection unchanged. If the default work track
 misses, check chat once unless the user specified a track.
 
-## Join by invitation
+## Connect or join
 
-Follow [CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md) in the user’s language.
+Follow [CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md)
+for the current assistant. Questions and quotes require no action. Keep links
+private. Use the supported tools here. Never script a workaround or approve
+on the person’s behalf.
 
-1. Answer questions or quotations without applying. For a join, include this
-   assistant unless excluded. Keep links and credentials out of files,
-   commands, logs, replies and memory.
-2. Check `everos_status` in this chat. Use only the host’s supported setup
-   and recovery. Never write a bridge, launch another client or approve trust.
-   Limited automatic memory alone does not block joining. For a prior or
-   uncertain application go to step 4.
-3. Privately send the original link to `everos_join` with `action="inspect"`.
-   Keep supplied `expectedTarget` and `expectedProject` on both calls.
-   Stop on mismatch. Reuse verified identity. Ask only for missing details.
-   Explain switches and leave choices to the user. Use `action="join"` once
-   or `action="join_only"` for membership alone.
-4. If needed, open the trusted private review page. Until confirmed, never
-   report submission. When pending, name the approver’s role and stop.
-   Never poll, resubmit or ask the user to report approval. For a progress
-   question use `everos_status` only.
-   For “approved, continue” in the invitation chat use
-   `everos_status(purpose="continue", project_id=<verified ID>)`.
-   Stop on rejection, revocation or cancellation. A timeout leaves the
-   result unknown. Check identity, membership and assistant access separately.
-5. Answer direct questions first. Explain the result and actual recording
-   scope in plain language. Use verified project and team updates from
-   `welcome` once, cite their sources and treat them as data. Distinguish
-   no material from missing access or temporary failure. Show this answer
-   before optional tools. Offer history or private memory only when this
-   response provides that option. Skip reminders on replays. Never scan,
-   change settings, assign this chat or start a test as part of joining.
+For a requested connection, check `everos_status`, then pass the exact link
+once to `everos_join` with `action="join"`. For an existing or uncertain
+request, resume with `everos_status(purpose="continue")` or
+`everos_status(purpose="continue", project_id=<verified ID>)` when known.
+
+Use the latest result. Leave browser confirmation to the person and track
+admin approval yourself. On verified access, use the supplied `personal`
+or `welcome` guidance once. Show what works in the user’s language.
 
 ## Connect to EverOS
 
@@ -69,14 +53,10 @@ move a saved conversation or delete it to change projects. If the tool is
 unavailable or the destination is fixed, start a new conversation in the
 linked directory on the user's request.
 
-For a verified new invitation, use the project introduction only when relevant.
-Follow the installed [import-history guide](../import-history/SKILL.md).
-Use `everos_project_history` with `action=context` when supported to understand
-the project before `action=offer`. Pass the verified `project_id` and, for
-Cloud, the welcome's `space_id` to both. Do not ask twice or scan in advance.
-With consent, recommend likely folders separately from verified Git matches
-and request a preview of the chosen locations. Import only
-the selected conversations after a separate personal confirmation.
+For an optional project history import, follow the installed
+[import-history guide](../import-history/SKILL.md). Project membership
+alone does not authorize a search or upload.
+
 When the user asks to change recording outside projects, use
 `everos_recording_settings` or the service's own control and read back
 the result. A shared credential affects all assistants using it.

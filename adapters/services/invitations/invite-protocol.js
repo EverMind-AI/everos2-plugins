@@ -108,7 +108,7 @@ export function invitationProtocol(deployment, target) {
     validateReply: (data, sentAuth) => !deployment.expectsReusedKey || !sentAuth || data.key_reused,
     verify: (data, device, key, fetchImpl, signal, onVerified) => verifyConnection({
       target, data, device: device || (!scoped && data.kind === "device"),
-      requireSpace: scoped,
+      requireSpace: scoped, projectClaim: !scoped && device && Boolean(data.project_id),
       requireReusedProjectKey: deployment.expectsReusedKey ||
         (deployment.requireReuseForScopedReply && Boolean(data.space_id)),
       key, fetchImpl, signal, onVerified,

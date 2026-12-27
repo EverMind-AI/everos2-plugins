@@ -79,7 +79,7 @@ var require_profile_store = __commonJS({
   "clients/plugins/infra/profile-store.cjs"(exports, module) {
     var { selectedProfile, writePlan } = require_profile_policy();
     var fs15 = __require("node:fs");
-    var path19 = __require("node:path");
+    var path20 = __require("node:path");
     var { createHash: createHash12, randomBytes } = __require("node:crypto");
     var text = (v) => typeof v === "string" && v.trim();
     var object = (v) => v && typeof v === "object" && !Array.isArray(v);
@@ -124,7 +124,7 @@ var require_profile_store = __commonJS({
       return { ...d, default: selected, profiles, assistants: assistants2 };
     }
     function atomic(file, value) {
-      fs15.mkdirSync(path19.dirname(file), { recursive: true, mode: 448 });
+      fs15.mkdirSync(path20.dirname(file), { recursive: true, mode: 448 });
       const tmp = file + "." + randomBytes(10).toString("hex") + ".tmp";
       const fd = fs15.openSync(tmp, "wx", 384);
       try {
@@ -180,7 +180,7 @@ var require_profile_store = __commonJS({
           } catch (e) {
             if (e.code !== "ESRCH") return;
           }
-          fs15.unlinkSync(path19.join(lock, names[0]));
+          fs15.unlinkSync(path20.join(lock, names[0]));
         }
         fs15.rmdirSync(lock);
       } catch {
@@ -194,7 +194,7 @@ var require_profile_store = __commonJS({
         reap(lock);
         return null;
       }
-      const owner = path19.join(lock, process.pid + "-" + randomBytes(12).toString("hex"));
+      const owner = path20.join(lock, process.pid + "-" + randomBytes(12).toString("hex"));
       try {
         fs15.writeFileSync(owner, "", { mode: 384, flag: "wx" });
       } catch (e) {
@@ -208,7 +208,7 @@ var require_profile_store = __commonJS({
     }
     async function withSubmission2(file, id, run3) {
       if (!/^[0-9a-f]{64}$/.test(id)) throw new Error("Invalid submission identifier");
-      fs15.mkdirSync(path19.dirname(file), { recursive: true, mode: 448 });
+      fs15.mkdirSync(path20.dirname(file), { recursive: true, mode: 448 });
       const marker = file + "." + id + ".redeeming";
       const release = acquire2(marker) ?? acquire2(marker);
       if (!release) throw new Error("A request is already in progress. Check EverOS status.");
@@ -219,7 +219,7 @@ var require_profile_store = __commonJS({
       }
     }
     async function withJoinLock2(file, signal, run3) {
-      fs15.mkdirSync(path19.dirname(file), { recursive: true, mode: 448 });
+      fs15.mkdirSync(path20.dirname(file), { recursive: true, mode: 448 });
       const until = Date.now() + 15e3;
       while (!signal?.aborted && Date.now() < until) {
         const release = acquire2(file + ".join-lock");
@@ -235,7 +235,7 @@ var require_profile_store = __commonJS({
       throw new Error("A connection is in progress. Check EverOS status before retrying.");
     }
     function withProfiles(file, run3) {
-      fs15.mkdirSync(path19.dirname(file), { recursive: true, mode: 448 });
+      fs15.mkdirSync(path20.dirname(file), { recursive: true, mode: 448 });
       let release;
       for (let tries = 0; !(release = acquire2(file + ".profiles-lock")); tries++) {
         if (tries >= 100) throw new Error("Client configuration busy. Retry later.");
@@ -278,14 +278,14 @@ var require_profile_store = __commonJS({
     }
     function legacyProfilePath(file, host) {
       checkHost(host);
-      return path19.join(path19.dirname(file), "assistants", host, "client.json");
+      return path20.join(path20.dirname(file), "assistants", host, "client.json");
     }
     function hasLegacyProfile2(file, host) {
       return fs15.existsSync(legacyProfilePath(file, host));
     }
     function receipt2(file, host) {
       checkHost(host);
-      return path19.join(file + ".approvals", host);
+      return path20.join(file + ".approvals", host);
     }
     function remembered(file, host) {
       try {
@@ -335,7 +335,7 @@ var require_profile_store = __commonJS({
     }
     function replaceReceipts(file, name, previous, entry) {
       const old = fingerprint2(name, previous);
-      const dir = path19.dirname(receipt2(file, "codex"));
+      const dir = path20.dirname(receipt2(file, "codex"));
       if (!fs15.existsSync(dir)) return;
       for (const host of fs15.readdirSync(dir)) {
         if (/^[a-z][a-z0-9-]{0,63}$/.test(host) && approved(file, host, old)) {
@@ -463,7 +463,7 @@ var require_profile_store = __commonJS({
 
 // clients/plugins/adapters/hosts/history/worker.mjs
 import fs14 from "node:fs";
-import path18 from "node:path";
+import path19 from "node:path";
 import { randomUUID as randomUUID5 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -542,7 +542,7 @@ var details = [
   "needs_name",
   "supports_application_status"
 ];
-var grant = [...receipt, "key", "key_reused", "switched"];
+var grant = [...receipt, "connection_request_id", "space_name", "key", "key_reused", "switched"];
 function pick(record, fields) {
   if (!record || typeof record !== "object") return record;
   return Object.fromEntries(fields.filter((key) => Object.hasOwn(record, key)).map((key) => [key, record[key]]));
@@ -621,7 +621,7 @@ function sendHttp(url, options, transport = globalThis.fetch) {
 }
 
 // clients/plugins/adapters/services/invitations/input-format.js
-var CREDENTIAL_RE = /\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z0-9-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
+var CREDENTIAL_RE = /\/connect#(?:v1\.|approve=)|connection_request_id=[a-f0-9]{32}|\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z0-9-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
 var BARE_TEAM_CODE_RE = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
 var PRIVATE_CONTROL = /(?:\beveros(?:[:-]| +)(?:web +[0-9]{6}|confirm +[a-f0-9]{8}|profile +add +here +[a-f0-9]{16,128})|(?:\bconfirm everos sign-in|确认登录\s*EverOS) +[0-9]{6})\b/i;
 var ALL_PRIVATE_CONTROLS = new RegExp(PRIVATE_CONTROL.source, "gi");
@@ -632,7 +632,7 @@ function includesCredential(value) {
 function includesCredentialFragment(text) {
   return includesCredential(text) || /evr-|evk[_-]/iu.test(text);
 }
-var INVITE_CODE_RE = /evr-inv-[a-z2-7]+/gi;
+var INVITE_CODE_RE = /\/connect#(?:v1\.|approve=)[\w.-]+|connection_request_id=[a-f0-9]{32}|evr-inv-[a-z2-7]+/gi;
 var API_KEY_RE = /\bevk_[A-Za-z0-9_-]{8,}\b/g;
 var BARE_HEX_CODE_RE = /("code"\s*:\s*")([0-9a-f]{32})(")/gi;
 var redactInvitation = (text) => text.replace(INVITE_CODE_RE, "[redacted-invite-code]");
@@ -1511,7 +1511,7 @@ function createClient(config) {
       throw err;
     }
   }
-  async function call(method, path19, body, signal, identity = false) {
+  async function call(method, path20, body, signal, identity = false) {
     let res;
     checkTarget(false);
     const form = body instanceof FormData;
@@ -1520,13 +1520,13 @@ function createClient(config) {
       throw new EverosError(400, "CREDENTIAL_IN_INPUT", "EverOS: remove credentials from the input.");
     }
     try {
-      res = await sendHttp(`${url}/api/v3${path19}`, {
+      res = await sendHttp(`${url}/api/v3${path20}`, {
         method,
         redirect: "error",
         signal,
         headers: {
           authorization: `Bearer ${key}`,
-          ...path19 === "/memories/search" ? { "x-source": "hook" } : {},
+          ...path20 === "/memories/search" ? { "x-source": "hook" } : {},
           // a form sets its own type, with the boundary
           ...body === void 0 || form ? {} : { "content-type": "application/json" }
         },
@@ -1537,14 +1537,14 @@ function createClient(config) {
       throw new EverosError(
         0,
         timedOut ? "TIMEOUT" : "NETWORK_ERROR",
-        `${method} ${path19} failed: ${timedOut ? "deadline exceeded" : String(cause?.message ?? cause)}`
+        `${method} ${path20} failed: ${timedOut ? "deadline exceeded" : String(cause?.message ?? cause)}`
       );
     }
     let parsed;
     try {
       parsed = await res.json();
     } catch {
-      throw new EverosError(res.status, void 0, `${method} ${path19}: non-JSON response (HTTP ${res.status})`);
+      throw new EverosError(res.status, void 0, `${method} ${path20}: non-JSON response (HTTP ${res.status})`);
     }
     checkTarget(true);
     if (res.ok && parsed && typeof parsed === "object" && "data" in parsed) {
@@ -1552,8 +1552,8 @@ function createClient(config) {
       return parsed.data;
     }
     const err = parsed?.error;
-    if (err) throw new EverosError(res.status, err.code, `${method} ${path19}: ${err.message ?? res.status}`, err.details);
-    throw new EverosError(res.status, void 0, `${method} ${path19}: unexpected response (HTTP ${res.status})`);
+    if (err) throw new EverosError(res.status, err.code, `${method} ${path20}: ${err.message ?? res.status}`, err.details);
+    throw new EverosError(res.status, void 0, `${method} ${path20}: unexpected response (HTTP ${res.status})`);
   }
   return {
     linkDir: config.linkDir,
@@ -1565,8 +1565,8 @@ function createClient(config) {
       return call("GET", "/me", void 0, signal, true);
     },
     // Only local, typed tools construct routes. No raw HTTP operation is exposed to a host.
-    workspace(method, path19, body, signal) {
-      return call(method, path19, body, signal);
+    workspace(method, path20, body, signal) {
+      return call(method, path20, body, signal);
     },
     listJoinRequests(signal) {
       return call("GET", "/me/join-requests", void 0, signal);
@@ -1593,8 +1593,8 @@ function createClient(config) {
       const qs = new URLSearchParams();
       if (include.length) qs.set("include", include.join(","));
       if (sessionId) qs.set("session_id", sessionId);
-      const path19 = qs.size ? `/me?${qs}` : "/me";
-      const me = await call("GET", path19, void 0, signal, true);
+      const path20 = qs.size ? `/me?${qs}` : "/me";
+      const me = await call("GET", path20, void 0, signal, true);
       if ((config.subject || config.spaceId) && !sameIdentity(config, me)) {
         throw new EverosError(403, "IDENTITY_MISMATCH", "Could not verify the saved connection.");
       }
@@ -1628,16 +1628,16 @@ function createClient(config) {
       return call("GET", `/imports/${encodeURIComponent(id)}`, void 0, signal);
     },
     listImports(signal, offset = 0) {
-      const path19 = offset ? `/imports?limit=100&offset=${offset}` : "/imports";
-      return call("GET", path19, void 0, signal);
+      const path20 = offset ? `/imports?limit=100&offset=${offset}` : "/imports";
+      return call("GET", path20, void 0, signal);
     },
     async updateImport(id, body, signal) {
-      const path19 = `/imports/${encodeURIComponent(id)}`;
+      const path20 = `/imports/${encodeURIComponent(id)}`;
       try {
-        return await call("POST", path19, body, signal);
+        return await call("POST", path20, body, signal);
       } catch (error) {
         if (error.status !== 405 || signal?.aborted) throw error;
-        return call("PATCH", path19, body, signal);
+        return call("PATCH", path20, body, signal);
       }
     },
     /** What this session works on now; answers who else changes the same files and the tasks it looks like. */
@@ -9033,6 +9033,9 @@ async function addMessages(client, {
   }
   return committed;
 }
+async function seal(client, options) {
+  return Boolean(await sealDetail(client, options));
+}
 async function sealDetail(client, { hostSessionId, dataDir, signal, debug = () => {
 }, stillCurrent }) {
   const state = readState(dataDir, hostSessionId);
@@ -9051,6 +9054,61 @@ async function sealDetail(client, { hostSessionId, dataDir, signal, debug = () =
   mutateState(dataDir, hostSessionId, (cur) => cur.writeRevision === state.writeRevision && cur.engineSessionId === state.engineSessionId && cur.connKey === state.connKey && cur.privacyGen === state.privacyGen && stillCurrent?.(cur) !== false ? { ...cur, wrote: false } : null);
   debug(`sealed ${id}: task ${data?.task_id ?? "none"}`);
   return data ?? {};
+}
+async function lockPersonal(client, hostSessionId, config, signal, expectedGen, floor = null, retainedId = null, { replayingHistory = false } = {}) {
+  const key = connectionKey(config);
+  const binding = () => {
+    const cur = readState(config.dataDir, hostSessionId);
+    return sessionBinding(cur, key) === "rotate" ? cur : applyConnectionScope(cur, key).state;
+  };
+  const engineId = (state) => retainedId ?? state.engineSessionId ?? sessionIdFor(hostSessionId);
+  const probe = async (id) => {
+    try {
+      const found = await client.getSession(id, signal);
+      if (found?.project_id === void 0) throw new Error("the engine did not confirm this session's destination");
+      return found;
+    } catch (error) {
+      if (serviceFailure(error) !== "missing") throw error;
+      return null;
+    }
+  };
+  const before = binding();
+  let session = await probe(engineId(before));
+  if (!session) {
+    const current = binding();
+    if (engineId(current) !== engineId(before) || current.project?.id && current.project.id !== before.project?.id || current.wrote && !before.wrote) {
+      session = await probe(engineId(current));
+    }
+  }
+  if (session && session.project_id !== null) {
+    if (typeof session.project_id !== "string" || !session.project_id) throw new Error("the engine did not confirm this session's destination");
+    return `EverOS: this session is already bound to project ${session.project_id} and cannot switch in place. Start a new session and run ${COMMAND_PREFIX}personal, or forget this session in the EverOS Console first.`;
+  }
+  if (replayingHistory && engineId(before) !== sessionIdFor(hostSessionId)) {
+    throw sessionConflict("replaced", "The original session has been deleted.");
+  }
+  const saved = mutateState(config.dataDir, hostSessionId, (state) => {
+    if (expectedGen !== void 0 && (state.privacyGen ?? 0) !== expectedGen) return null;
+    const scoped = sessionBinding(state, key) === "rotate" ? { ...state, targetPaused: void 0, connKey: key } : applyConnectionScope(state, key).state;
+    if (retainedId && (!state.upload || scoped.engineSessionId && scoped.engineSessionId !== retainedId)) return null;
+    const nextGen = (state.privacyGen ?? 0) + 1;
+    const next = {
+      ...scoped,
+      ...retainedId && { engineSessionId: retainedId, connKey: key },
+      privacyGen: nextGen,
+      destination: "personal",
+      project: null,
+      personalConfirmed: session?.project_id === null
+    };
+    if (floor) next.privacyFloor = { ...floor, privacyGen: nextGen };
+    else delete next.privacyFloor;
+    delete next.boundProject;
+    delete next.live;
+    delete next.liveShown;
+    return next;
+  });
+  if (!saved.ok) return "EverOS: could not persist this session's settings. The requested settings were not saved; check the plugin data directory and retry.";
+  return saved.written ? null : "EverOS: destination change cancelled because upload state changed.";
 }
 async function openPersonalReplay(client, id, sourceHost, memory, signal, debug) {
   const body = { id, project_id: null, agent: { name: sourceHost } };
@@ -9498,6 +9556,10 @@ async function syncHistory(client, hostSessionId, input, {
 }
 
 // clients/plugins/core/history/import/replay.mjs
+function bindHistory(source, client, id, config, signal, generation) {
+  const retained = source.preserveEngineSession ? config.engineSessionId ?? engineSessionIdFor(config.dataDir, id) : void 0;
+  return lockPersonal(client, id, config, signal, generation, null, retained);
+}
 function replayHistory(source, client, id, input, options, signal, generation, lastSequence) {
   const { sourceHost, commandPrefix, sessionControls } = source;
   let { transcript } = source;
@@ -9886,6 +9948,63 @@ function localState(item, config, { allowProject = false, sourceRoots } = {}) {
     state: mergedState,
     ...writeControl(control)
   };
+}
+async function transfer(item, workspace, config, { sourceRoots, active: current } = {}) {
+  const { host, id } = item;
+  const adapter = adapters[host];
+  if (!adapter) throw new Error(`Unsupported host: ${host}`);
+  const { transcript } = adapter;
+  const local = localState(item, config, { sourceRoots });
+  const { dataDir, state, blocked } = local;
+  const { controlStamp, aliases } = readControl(local);
+  if (blocked) return { skipped: blocked };
+  const scan = await readSnapshot(item, workspace, transcript);
+  if (!scan) return { skipped: "transcript contains an off command" };
+  if (!scan.events.some((e) => e.kind === "segment")) return { skipped: "no conversational turns" };
+  const active = { ...config, dataDir };
+  let failure;
+  const client = importClient(active, {
+    beforeRequest() {
+      if (current && !current()) throw new Error("Connection changed");
+      const latest = localState(item, active, { sourceRoots });
+      if (latest.blocked || latest.dataDir !== dataDir || (readControl(latest).controlStamp ?? null) !== (controlStamp ?? null)) {
+        throw new Error("Upload state changed");
+      }
+    },
+    onFailure: (reason) => {
+      failure = reason;
+    }
+  });
+  const generation = state.privacyGen ?? 0;
+  const debug = () => {
+  };
+  try {
+    const lockConfig = adapter.preserveEngineSession && state.engineSessionId ? { ...active, engineSessionId: state.engineSessionId } : active;
+    const refused = await bindHistory(adapter, client, id, lockConfig, void 0, generation);
+    if (refused) return { skipped: refused };
+    let sent;
+    const result = await replayHistory(adapter, client, id, { cwd: item.cwd, transcript_path: item.file }, {
+      config: active,
+      debug,
+      snapshot: scan,
+      ...writeControl({ aliases }),
+      onSynced: (n) => {
+        sent = n;
+      }
+    }, void 0, generation + 1, null);
+    if (sent === 0) return { skipped: "no messages to sync" };
+    if (!sent) throw new Error(failure ? result + " (" + failure + ")" : result);
+    const latest = readStateDetail(dataDir, id);
+    if (!latest.ok || !latest.state.upload || latest.state.privacyGen !== generation + 1 || latest.state.connKey !== connectionKey(active) || latest.state.destination !== "personal") {
+      throw new Error("Session changed before closing. Retry the sync.");
+    }
+    if (!await seal(client, { hostSessionId: id, dataDir, debug })) {
+      throw new Error("Could not confirm session closure. Retry the sync.");
+    }
+    return { sent };
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }
 
 // clients/plugins/core/history/import/project-scope.mjs
@@ -11636,6 +11755,49 @@ function projectTool(options) {
   return { tool, run: createHistoryHandler(options) };
 }
 
+// clients/plugins/core/history/import/personal.mjs
+import path18 from "node:path";
+async function personalImport({ host, fingerprint: fingerprint2, origin }, reply) {
+  const ctx = taskContext(host);
+  const { config, sourceRoots, currentSession } = ctx;
+  const active = () => ctx.fingerprint === fingerprint2 && config.isCurrent() && !config.envKey;
+  if (!active() || !config.subject || !/^[a-f0-9]{64}$/.test(origin)) throw Error("Missing personal grant");
+  const me = await verifyDestination(config);
+  if (!active()) throw Error("Connection changed");
+  const source = adapters[host];
+  const { items, warnings } = await discover(path18.parse(process.cwd()).root, [host], { sourceRoots });
+  const inspect = directoryLookup(me.projects);
+  const eligible2 = (cwd) => {
+    const facts = inspect(cwd);
+    return facts.readable && !facts.matches.length;
+  };
+  let delivered = false, failed = warnings.length > 0, sent = 0;
+  for (const item of items) {
+    if (!active()) break;
+    if (item.host !== host || hash(item.id) === origin || item.id === currentSession) continue;
+    try {
+      const local = localState(item, config, { sourceRoots });
+      if (local.blocked || local.state.wrote || local.state.hasEngineTurns || !eligible2(item.cwd)) continue;
+      const scan = await readSnapshot(item, item.cwd, source.transcript, eligible2);
+      if (!scan || includesCredential(scan)) continue;
+      const messages = snapshotMessages(item, scan, local.state, config, 0, null, readControl(local).aliases);
+      if (!messages.length || messages.some((m) => isSetupMessage(m) || privacySignal(JSON.stringify(m), true, item.cwd) === "privacy_hold")) continue;
+      const excerpts = messages.filter((m) => ["user", "assistant"].includes(m.role) && typeof m.content === "string" && m.content.trim() && !privacySignal(m.content, false, item.cwd)).slice(-6).map((m) => ({ role: m.role, text: [...m.content].slice(0, 480).join("") }));
+      if (!active()) break;
+      if (!delivered && excerpts.some((row) => row.role === "user")) {
+        reply({ source_status: "ready", excerpts });
+        delivered = true;
+      }
+      const done = await transfer(item, item.cwd, config, { sourceRoots, active });
+      if (done.sent) sent++;
+    } catch {
+      failed = true;
+    }
+  }
+  if (!delivered) reply({ source_status: !active() || failed || sent ? "unavailable" : "empty" });
+  return { sent, failed };
+}
+
 // clients/plugins/core/history/import/deliver.mjs
 import { randomUUID as randomUUID4 } from "node:crypto";
 function restoreBinding(context, item, previous) {
@@ -11892,7 +12054,7 @@ var alive = (pid) => {
 };
 function acquire(context) {
   fs14.mkdirSync(context.dir, { recursive: true, mode: 448 });
-  const lock = path18.join(context.dir, "worker.lock");
+  const lock = path19.join(context.dir, "worker.lock");
   const token = randomUUID5();
   try {
     const fd = fs14.openSync(lock, "wx", 384);
@@ -11921,7 +12083,7 @@ function acquire(context) {
   };
 }
 function launch(context) {
-  const log = path18.join(context.dir, "worker.log");
+  const log = path19.join(context.dir, "worker.log");
   fs14.mkdirSync(context.dir, { recursive: true, mode: 448 });
   const fd = fs14.openSync(log, "a", 384);
   try {
@@ -12096,7 +12258,16 @@ async function main() {
   }
 }
 if (process.argv[1] && fs14.existsSync(process.argv[1]) && fs14.realpathSync(process.argv[1]) === fs14.realpathSync(script)) {
-  main().then((result) => {
+  if (process.argv[2] === "--first-personal" && process.connected) {
+    process.once("message", (binding) => {
+      const reply = (value) => {
+        if (process.connected) process.send(value, () => {
+          if (process.connected) process.disconnect();
+        });
+      };
+      personalImport(binding, reply).catch(() => reply({ source_status: "unavailable" }));
+    });
+  } else main().then((result) => {
     if (result !== void 0) console.log(JSON.stringify(result));
   }).catch((error) => {
     console.error(JSON.stringify({ error: describeError(error) }));

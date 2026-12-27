@@ -82,6 +82,7 @@ service = ServiceAdapter(
     connection_hint=browser.connection_hint,
     target_label=identity.target_label,
     status_fields=identity.status_fields,
+    connection_request=protocol.is_connection_request,
     project_invitation=protocol.is_project_invitation,
     invitation_page=endpoints.invitation_page,
     preview=onboarding.preview,

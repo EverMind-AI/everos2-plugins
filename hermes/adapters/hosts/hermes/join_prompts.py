@@ -88,8 +88,8 @@ def notice(progress: list[Record], *, zh: bool) -> str:
             "正在等待管理员审批，无需重新登录或重复申请。",
         ),
         "awaiting_confirmation": (
-            "Submission is not confirmed. Finish your personal verification on the private page.",
-            "尚未确认提交，请在本人核验页完成确认。",
+            "Please confirm your account and destination in EverOS.",
+            "请在 EverOS 页面确认账号和目标。",
         ),
         "rejected": ("The request was declined.", "申请未获批准。"),
         "approved": (
@@ -131,9 +131,10 @@ def other_identity(target: str) -> str:
 
 def login_prompt(url: str, challenge: str) -> str:
     return (
-        "Nothing submitted. Sign in to verify the target. This conversation stays unchanged. "
-        "Open the private page once if possible. Otherwise direct the user to Verify in this everos_join result. "
-        "If hidden, the original invitation is for web-only joining. Never echo the link.\n"
-        f"本人核验 / Verify\n{url}\n"
-        f"Only if the page asks to verify Hermes, compare {challenge[:4].upper()} {challenge[4:8].upper()}. Never forward these characters."
+        "Only the person may confirm. Open the private page once if possible. "
+        "Otherwise point to Confirm connection. Never echo the link.\n"
+        'Before replying, check the original request once with everos_status(purpose="continue"). '
+        "Follow its current result.\n"
+        f"确认连接 / Confirm connection\n{url}\n"
+        f"Only if prompted, compare {challenge[:4].upper()} {challenge[4:8].upper()}. Never forward these characters."
     )

@@ -383,6 +383,9 @@ def test_progress_and_an_unrelated_continue_do_not_consume_the_original(
         provider.handle_tool_call("everos_status", {"purpose": "continue"})
     )
     assert final["welcome"]["source_status"] == "ready"
+    guide = final["welcome"]["introduction"]
+    assert "**" in guide
+    assert guide.index("## 项目简介") < guide.index("## 项目当前重点") < guide.index("## 成员近期工作")
     assert not applications.awaiting_introduction(endpoint.cfg, endpoint.joined)
     saved = applications.file_for(endpoint.cfg).read_text()
     assert ORIGIN not in saved and ACCOUNT["key"] not in saved

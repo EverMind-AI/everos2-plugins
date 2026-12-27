@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 import { loadConfig } from "../codex/hooks/scripts/lib/config.js";
 import { createClient } from "../codex/hooks/scripts/lib/everos.js";
 import { joinOutcome } from "../codex/hooks/scripts/lib/onboarding-outcome.js";
-import { applicationNotice } from "../codex/hooks/scripts/lib/pending-join.js";
+import { browserStatus } from "../codex/hooks/scripts/lib/browser-claim.js";
+import { applicationNotice, baseline } from "../codex/hooks/scripts/lib/pending-join.js";
 import { claimTargetMatches } from "../codex/hooks/scripts/lib/pairing.js";
 import { addMessages } from "../codex/hooks/scripts/lib/session.js";
 import { connectionKey, readState, sessionIdFor, updateState } from "../codex/hooks/scripts/lib/state.js";
@@ -22,6 +23,28 @@ function isolatedHome(t) {
   return home;
 }
 
+test("only continuing the same chat waits for a browser result already in flight", async t => {
+  const { pairingPath, savePrivate } = await import("../codex/hooks/scripts/lib/application-store.js");
+  const { sessionOrigin } = await import("../codex/hooks/scripts/lib/pending-join.js");
+  const env = { HOME: isolatedHome(t), EVEROS_NO_BROWSER: "1" };
+  const config = loadConfig(env);
+  const path = pairingPath(config);
+  mkdirSync(join(env.HOME, ".config", "everos2"), { recursive: true });
+  const marker = { baseline: baseline(config), until: Date.now() + 10000 };
+  savePrivate(path, { ...marker, origin: sessionOrigin("origin"), verifier: "test", pid: process.pid });
+  const status = async (sessionId, purpose) => JSON.parse((await runWorkspaceTool("everos_status",
+    { purpose }, { config, env, sessionId })).text);
+  assert.equal((await status("origin", "status")).stage, "awaiting_confirmation");
+  assert.equal((await status("other", "continue")).stage, "awaiting_confirmation");
+  // No real invitation or account. A different identity must still require an explicit choice.
+  // Reading the consent page can take several claim intervals.
+  const write = setTimeout(() => savePrivate(path, { ...marker, failure: "select" }), 1800);
+  t.after(() => clearTimeout(write));
+  const result = await status("origin", "continue");
+  assert.equal(result.connection, "needs_confirmation");
+  assert.equal(result.welcome, undefined);
+});
+
 test("a private verification page is not an application and a browser may be unavailable", async () => {
   const reviewUrl = "http://127.0.0.1:9000/plugins/join#pair=codex." + "c".repeat(64);
   for (const data of [undefined, { status: "awaiting_confirmation", target_verified: false }]) {
@@ -31,11 +54,16 @@ test("a private verification page is not an application and a browser may be una
     assert.equal(review.data.submitted, false);
     assert.equal(review.data.browser_requested, false);
     assert.equal(review.data.session_recording, "not_verified");
-    assert.match(review.message, /Never promise this conversation will sync/);
+    assert.doesNotMatch(review.message, /everos_join|tool result|展开|automatic saving|will sync/i);
     assert.equal(review.message.split(reviewUrl).length, 2);
-    assert.match(review.message, /Nothing submitted/);
-    assert.match(review.message, /everos_join.*Verify/);
-    assert.match(review.message, /original message/);
+    assert.match(review.message, /Confirm connection/i);
+    assert.match(review.message, /everos_status/);
+  }
+  const state = browserStatus({}, { verifier: "local", baseline: baseline({}), until: Date.now() + 60000 }, true);
+  assert.equal(state.stage, "awaiting_confirmation");
+  for (const line of [state.next, ...[true, false].map(zh => applicationNotice([{status:"awaiting_confirmation"}], zh))]) {
+    assert.match(line, /EverOS/);
+    assert.doesNotMatch(line, /everos_join|tool result|工具结果|#pair=|will sync/i);
   }
   const plain = await joinOutcome({ ok: true, pending: true, reviewUrl, message: "Web only",
     data: { status: "web_only" } }, { env: { EVEROS_NO_BROWSER: "1" } });
@@ -139,8 +167,8 @@ test("Claude Code can present the private verification step without publishing i
   assert.equal(result.isError, false);
   // This host displays structuredContent instead of content when both exist.
   const shown = JSON.stringify(result.structuredContent ?? result.content);
-  assert.ok(shown.includes("本人核验 / Verify") && shown.includes("#pair="));
-  assert.ok(shown.includes("Nothing submitted") && shown.includes("awaiting_confirmation"));
+  assert.ok(shown.includes("Confirm connection") && shown.includes("#pair="));
+  assert.ok(shown.includes("submitted") && shown.includes("awaiting_confirmation"));
   assert.ok(!JSON.stringify(result.structuredContent ?? {}).includes("#pair="));
   assert.ok(!stderr.includes("#pair="));
 });

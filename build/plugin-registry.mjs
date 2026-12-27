@@ -49,7 +49,7 @@ export function historyReaderFor(host) {
 
 export const modules = {
   "adapters/services/cloud": ["endpoints", "claim-api", "gateway-service"],
-  "adapters/services/self-hosted": ["review-api", "instance-service"],
+  "adapters/services/self-hosted": ["review-api", "instance-service", "instance-claim"],
   "adapters/hosts/interaction": ["join-review", "workspace-review", "join-switch", "pairing-worker", "profile-review"],
   "adapters/services/invitations": ["invite-code", "invite-exchange", "input-api", "input-format", "identity", "invite-protocol"],
   "compat": ["application-api", "approval-binding", "pairing", "pairing-store", "profile-choice", "connection", "join", "member-review"],

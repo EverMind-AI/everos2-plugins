@@ -14,7 +14,9 @@ from . import registry
 from .endpoints import (
     EXPLICIT_LOGIN,
     _cloud_endpoint,
+    cloud_link,
     configured_endpoints,
+    trusted_pair,
     connection_entry,
     matches_target,
 )
@@ -26,9 +28,12 @@ from .registry import Service
 def login_endpoints(
     env: dict[str, str],
     target: str | None = None,
+    saved_web: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Resolve a stored endpoint anew, never use a URL supplied by a receipt."""
     default, web = configured_endpoints(env)
+    if target and saved_web and trusted_pair(target, saved_web):
+        registry.validated[target] = saved_web
     server = target or default
     if not server:
         return None, None
@@ -59,6 +64,14 @@ def request_endpoints(
 ) -> tuple[str | None, str | None]:
     """Only local registration can associate a browser origin with a service."""
     default = login_endpoints(env)
+    link = cloud_link(raw, default)
+    if link:
+        server, web, _ = link
+        if trusted_pair(server, web):
+            registry.validated[server] = web
+        if login_endpoints(env, server) != (server, web):
+            raise ValueError("Conflicting service configuration")
+        return server, web
     text = raw.strip()
     # Review keeps the chosen server and the normalized input separately.
     # Re-resolve that local registration, never select a service from a label.
@@ -97,7 +110,7 @@ def request_endpoints(
 
 
 def login_service(server: str, web: str | None, env: dict[str, str]) -> Service | None:
-    if not web or not server or (server, web) != login_endpoints(env, server):
+    if not web or not server or (server, web) != login_endpoints(env, server, web):
         return None
     return registry.service_for(server, configured_endpoints(env)[0])
 
@@ -181,9 +194,15 @@ def claim(
 def accepts_claim(
     service: Service, row: Record, data: Record, *, existing_key: bool, pinned: bool
 ) -> bool:
+    if row.get("connection_request"):
+        request = data.get("connection_request_id")
+        if not isinstance(request, str) or not re.fullmatch(r"[a-f0-9]{32}", request):
+            return False
+        if hashlib.sha256(request.encode()).hexdigest() != row.get("context"):
+            return False
     return valid_grant(
         data,
-        project=row.get("project"),
+        project=None if row.get("connection_request") else row.get("project"),
         existing_key=existing_key,
         rejected=bool(row.get("rejected")),
         pinned=pinned,
@@ -197,7 +216,7 @@ def review_link(message: str, assistant: str) -> str | None:
         if re.fullmatch(
             r"https?://\S+#pair="
             + re.escape(assistant)
-            + r"\.[0-9a-f]{64}(?:\.connected)?(?:&(?:target|project)=[^&\s#]+){0,2}",
+            + r"\.[0-9a-f]{64}(?:\.connected)?(?:&(?:target|project|connection_request_id)=[^&\s#]+){0,3}",
             line,
         ):
             return line

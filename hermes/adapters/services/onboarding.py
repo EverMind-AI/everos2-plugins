@@ -42,7 +42,7 @@ _DETAILS = _RECEIPT | {
     "needs_name",
     "supports_application_status",
 }
-_GRANT = _RECEIPT | {"key", "key_reused", "switched"}
+_GRANT = _RECEIPT | {"connection_request_id", "key", "key_reused", "switched"}
 
 
 def review_invitation(target: str, action: str, **values: str) -> Record:

@@ -6,7 +6,7 @@
 export const HostAdapter = {
   credentials: ["redactInvitation", "includesCredential", "includesCredentialFragment", "redactInviteCodes",
     "isSetupMessage", "isMemoryCleanupTool", "hasMemoryCleanupCall", "omitMemoryCleanupTurns"],
-  installation: ["pluginVersion", "historySkill"],
+  installation: ["pluginVersion", "historySkill", "startPersonal"],
   "host-input": ["literalInput", "promptSession", "sessionEvent", "setupEvent", "stripHostWrappers", "unpackCommand"],
   presentation: ["neutralizeFenceTokens", "render", "renderLive", "summaryLine"],
 };
@@ -18,7 +18,7 @@ export const HostAdapter = {
 export const Interaction = {
   interaction: ["askWorkspace", "reviewWorkspace", "askRecording", "presentReview", "profileActions", "profilePrompt", "switchOptions"],
   review: ["requestReview", "startReview"],
-  authorization: ["cancelPairing", "pairingStatus", "presentPairing", "projectReply", "reviewMarker"],
+  authorization: ["cancelPairing", "pairingStatus", "waitForPairing", "presentPairing", "projectReply", "reviewMarker"],
   browser: ["openReview", "openWebsite"],
   "history-choice": ["askPerson", "importQuestion", "reviewQuestion"],
 };

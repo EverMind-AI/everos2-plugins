@@ -6,10 +6,11 @@ import { includesCredential } from "./invitations/input-format.js";
 import { sameIdentity } from "../../core/connection/connection-policy.js";
 
 import { signInAction, signInCommand } from "./invitations/input-format.js";
+import { instanceClaims } from "./self-hosted/instance-claim.js";
 import { deploymentFor } from "./registry.js";
 import { invitationProtocol } from "./invitations/invite-protocol.js";
 export { verifyConnection, projectAccess, label, matchesTarget, invitationPage } from "./invitations/identity.js";
-import { cloudSettings, cloudInvite, redemptionRoute } from "./cloud/endpoints.js";
+import { cloudSettings, cloudInvite, redemptionRoute, connectionLink } from "./cloud/endpoints.js";
 export { cloudSettings, cloudSettings as loginEndpoints, cloudInvite, redemptionRoute };
 
 export function serviceFor(config, target, env = process.env) {
@@ -17,8 +18,12 @@ export function serviceFor(config, target, env = process.env) {
   return invitationProtocol(deployment, target);
 }
 
-export function accessClaims(config, target, env = process.env) {
+export function accessClaims(config, target, env = process.env, connectionRequest = false) {
   const address = target ?? cloudSettings(config, env).gateway;
+  if (address && connectionRequest) {
+    const service = deploymentFor(config,address,env);
+    if (service.enabled && service.id === "instance") return instanceClaims(address);
+  }
   return address && serviceFor(config, address, env).claims;
 }
 
@@ -91,6 +96,23 @@ export function resolveAccess(rawCode, config, url, env, { decodeInvitePayload, 
   const problem = inputProblem(rawCode);
   if (problem) return { ok: false, message: problem };
   const text = typeof rawCode === "string" ? rawCode.trim() : "";
+  const routeLink = connectionLink(text, config, env);
+  if (routeLink === false || (routeLink && ((url && normalizeUrl(url) !== routeLink.targetUrl) ||
+      (env.EVEROS_URL?.trim() && normalizeUrl(env.EVEROS_URL) !== routeLink.targetUrl)))) {
+    return { ok:false, message:"The connection link could not be verified. Copy a fresh link from EverOS." };
+  }
+  if (routeLink?.selfHosted && serviceFor(config,routeLink.targetUrl,env).browserLogin) {
+    return {ok:false, message:"This link does not match the selected EverOS site."};
+  }
+  if (routeLink?.pair) return routeLink;
+  if (routeLink?.selfHosted) {
+    const {code, targetUrl} = routeLink;
+    const payload = decodeInvitePayload(code);
+    if (decodeInviteEngine(code) !== targetUrl || !["project",undefined].includes(payload?.k)) {
+      return {ok:false, message:"This link does not match the selected EverOS site."};
+    }
+    return resolveAccess(code, config, targetUrl, env, { decodeInvitePayload, decodeInviteEngine, extractInviteCode });
+  }
   const address = text === "connect" && url ? url :
     /^(?:https?:\/\/[^\s?#@]+|(?:localhost|[a-z0-9.-]+):[0-9]+(?:\/[^\s?#@]*)?)$/i.test(text) && !/\/join\//i.test(text) ? text : null;
   if (address && !extractInviteCode(text)) {
@@ -156,7 +178,7 @@ export function resolveAccess(rawCode, config, url, env, { decodeInvitePayload, 
 // A browser invitation must never be enriched with a local Git identity.
 export function usesBrowserIdentity(raw) {
   const text = String(raw || "").trim();
-  return [signInAction, signInCommand].includes(text.toLowerCase()) || /^(?:connect|connections|[a-z2-7]{26})$/i.test(text) || /\/join\//.test(text);
+  return text.includes("/connect#v1.") || [signInAction, signInCommand].includes(text.toLowerCase()) || /^(?:connect|connections|[a-z2-7]{26})$/i.test(text) || /\/join\//.test(text);
 }
 
 export function connectorHint(web) {

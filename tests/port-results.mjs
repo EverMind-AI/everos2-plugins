@@ -61,7 +61,7 @@ export async function resultCases(t) {
 
   return {
     credentials:{...filters, isSetupMessage:text, isMemoryCleanupTool:text, hasMemoryCleanupCall:[event], omitMemoryCleanupTurns:[[]]},
-    installation:{pluginVersion:[], historySkill:[]},
+    installation:{pluginVersion:[], historySkill:[], startPersonal:[]},
     "host-input":{literalInput:text, promptSession:[event], sessionEvent:[event], setupEvent:[event],
       stripHostWrappers:text, unpackCommand:text},
     presentation:{neutralizeFenceTokens:text, render:[[]], renderLive:[[]], summaryLine:[{}]},
@@ -71,7 +71,7 @@ export async function resultCases(t) {
       profileActions:[false], profilePrompt:[[],false], switchOptions:[cfg,serverUrl,env]},
     // A mismatched selection must stop both review entry points before presenting UI.
     review:{requestReview:[cfg,serverUrl,code,code,env], startReview:[{target:serverUrl,baseline:"stale"},env]},
-    authorization:{cancelPairing:[cfg,env], pairingStatus:[cfg,env], presentPairing:[{target:serverUrl},code,cfg,env,{}],
+    authorization:{cancelPairing:[cfg,env], pairingStatus:[cfg,env], waitForPairing:[cfg,env,"S"], presentPairing:[{target:serverUrl},code,cfg,env,{}],
       projectReply:[cfg,"S","hello",false], reviewMarker:[cfg]},
     browser:{openWebsite:[serverUrl], openReview:[{ok:false},env]},
     "history-choice":{askPerson:[cancel,{}], importQuestion:[context,{invitation:{name:"Project"},entries:[]},[]],

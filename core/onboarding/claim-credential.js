@@ -5,14 +5,14 @@ import { projectAccess } from "#everos/identity";
 import { writeClientConfig, deviceName } from "#everos/local-identity";
 import { fixedProfile } from "#everos/configuration";
 import { markOlderImports } from "../history/history-owner.js";
-import { applicationResult, matchesReceipt, receiptFields, resumeTracked, rememberCompletion, keepApplication } from "./pending-join.js";
+import { digest, applicationResult, matchesReceipt, receiptFields, resumeTracked, rememberCompletion, rememberPersonal, keepApplication } from "./pending-join.js";
 
 // Share the exact same claim and verification path between a live browser
 // review and a later foreground approval check. A pending reply *ends* watch.
 async function claim(cfg, row, env, fetchImpl, signal, active, stage, checkpoint) {
   const result = status => applicationResult(row, status);
   if (!active()) return result("needs_confirmation");
-  const claims = accessClaims(cfg, row.server, env);
+  const claims = accessClaims(cfg, row.server, env, row.connectionRequest);
   if (!claims) return result("needs_confirmation");
   let data = row.received;
   if (!data) {
@@ -28,7 +28,7 @@ async function claim(cfg, row, env, fetchImpl, signal, active, stage, checkpoint
     if (status === "joined" && !claimTargetMatches(row, data)) return result("needs_confirmation");
     // Older services only returned a pending status. Keep the original
     // proof, but do not infer the project or use a key without verification.
-    if (!row.project && !row.project_id && data.project_id) return result("needs_confirmation");
+    if (!row.connectionRequest && !row.project && !row.project_id && data.project_id) return result("needs_confirmation");
     if (status === "pending_approval") {
       Object.assign(row, receiptFields(data), { project_name: data.project_name ?? row.project_name });
       return result("pending_approval");
@@ -40,7 +40,7 @@ async function claim(cfg, row, env, fetchImpl, signal, active, stage, checkpoint
         (data.key_reused ? (!cfg.key || row.rejected || data.key) : !data.key)) return result("needs_confirmation");
     // A consumed grant must never be posted twice on a failed /me. Keep the
     // provisional credential private until identity and access are verified.
-    row.received = { kind: data.kind, status: "joined", ...receiptFields(data), switched: Boolean(switched),
+    row.received = { connection_request_id:data.connection_request_id, personal_history:data.personal_history, kind: data.kind, status: "joined", ...receiptFields(data), switched: Boolean(switched),
       key_reused: Boolean(data.key_reused), key: data.key };
     if (checkpoint && !await checkpoint()) return result("needs_confirmation");
   }
@@ -70,6 +70,10 @@ export function resumeApplications(options) {
 }
 
 export function claimTargetMatches(row, data) {
+  if (row.connectionRequest) {
+    return /^[a-f0-9]{32}$/.test(data.connection_request_id) && digest(data.connection_request_id) === row.context &&
+      (data.project_id == null || (typeof data.project_id === "string" && !!data.project_id.trim()));
+  }
   // Until the identity check, legacy receipts may not have a project flag.
   if (!row.project && !row.project_id) return data.project_id == null;
   return typeof data.project_id === "string" && !!data.project_id.trim() &&
@@ -85,7 +89,11 @@ export async function checkPairing(cfg, row, env, active, signal) {
   return withJoinLock(cfg.globalFile ?? cfg.clientConfig, undefined, () => {
     if (!active()) return { done: true };
     if (answer.status === "joined" && apply) answer = apply() ?? answer;
-    if (answer.status === "joined" && !row.join_only) rememberCompletion(cfg, {...answer, origin:row.origin});
+    if (answer.status === "joined" && !row.join_only) rememberCompletion(cfg, {...answer, origin:row.origin, connectionRequest:row.connectionRequest});
+    if (answer.status === "joined" && row.connectionRequest && row.received?.personal_history) {
+      rememberPersonal(cfg, {...answer, origin:row.origin}, row.received.personal_history,
+        row.received.key_reused ? cfg.key : row.received.key);
+    }
     if (!active() || answer.status === "joined") return { done: true };
     if (answer.status === "awaiting_confirmation") return { done: false };
     if (answer.status === "unverified" && !row.received) return { done: false, backoff: true };

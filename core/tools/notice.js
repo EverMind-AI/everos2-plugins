@@ -1,6 +1,6 @@
 import { importNotice } from "../history/history-owner.js";
 import { sessionEvent } from "#everos/host-input";
-import { firstProjectRead } from "../onboarding/onboarding-outcome.js";
+import { approvedContinuation, firstProjectRead } from "../onboarding/onboarding-outcome.js";
 import { applicationNotice } from "../onboarding/pending-join.js";
 import { localStatusReason, switchHint } from "../memory/session-policy.js";
 import { onboarding } from "../connection/connect.js";
@@ -147,6 +147,22 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
     if (!isConnected(config) && progress.length) {
       const notice = applicationNotice(progress, useChinese(config));
       if (notice) return { message: notice, on: false };
+    }
+    if (isConnected(config) && progress.length === 1 && progress[0].status === "joined") {
+      const note = await approvedContinuation(config, progress, sessionId, event.cwd).catch(() => false);
+      if (note) {
+        const facts = { project:note.project_name, access:note.access, sources:note.sources };
+        return {
+          message: null, on: false,
+          context: [
+            "Your EverOS application was approved. Give this project welcome now, before addressing the user’s request.",
+            note.introduction, note.history,
+            "<everos_project_overview>", OVERVIEW_UNTRUSTED_NOTICE,
+            neutralizeFenceTokens(JSON.stringify(facts)), "</everos_project_overview>",
+            "Do not reapply or change this conversation’s destination.",
+          ].filter(Boolean).join("\n"),
+        };
+      }
     }
     if (progress.some(row => row.status === "joined" && row.changed)) {
       const zh = useChinese(config);

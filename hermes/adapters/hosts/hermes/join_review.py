@@ -12,6 +12,7 @@ from ....application.invitation_review import InvitationReview
 from ....assembly import local
 from .assembly import native
 from .connection_summary import use_chinese
+from .join_prompts import login_prompt
 from .profile_review import ProfileReview
 
 
@@ -45,8 +46,8 @@ class Review(InvitationReview):
         )
 
     def present(self, origin: str, *, legacy: bool) -> None:
-        match = self.challenge[:8].upper()
         if self.current:
+            match = self.challenge[:8].upper()
             link = f"{origin}/plugins/switch#pair=hermes.{self.challenge}"
             if use_chinese(self.cfg.lang):
                 target = (
@@ -92,14 +93,9 @@ class Review(InvitationReview):
             if legacy
             else "Personal memory outside projects is optional and off by default."
         )
-        message = (
-            "No application submitted. Do not promise this conversation will sync. "
-            "Open the private page if possible. Otherwise direct the user to the everos_join result. "
-            "Do not repeat the link.\n本人核验 / Verify\n"
-            f"{origin}/plugins/join#pair=hermes.{self.challenge}\n"
-            f"Check that your browser shows {match[:4]} {match[4:]}. "
-            f"Only you can confirm. Do not forward this link. It expires in 10 minutes. {note}"
-        )
+        message = login_prompt(
+            f"{origin}/plugins/join#pair=hermes.{self.challenge}", self.challenge
+        ) + f" The link expires in 10 minutes. {note}"
         print(json.dumps(message), flush=True)
 
 

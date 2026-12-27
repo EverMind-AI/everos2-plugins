@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 from ...core.connection.addresses import normalize_url
 from ...ports.onboarding import BrowserLogin, InvitationError
 from . import registry
-from .endpoints import EXPLICIT_LOGIN, invitation, valid_gateway
+from .endpoints import EXPLICIT_LOGIN, cloud_link, invitation, valid_gateway
 
 _INVITE_PREFIX = "evr-inv-"
 INVITE_EXAMPLE = _INVITE_PREFIX + "..."
@@ -203,6 +203,10 @@ def is_team_invitation(code: str) -> bool:
     return len(code) == 26
 
 
+def is_connection_request(code: str) -> bool:
+    return bool(re.fullmatch(r"[a-f0-9]{32}", code))
+
+
 def is_project_invitation(code: str) -> bool:
     return code.startswith(_INVITE_PREFIX)
 
@@ -227,6 +231,15 @@ def resolve_access(
         raise InvitationError(problem)
     gateway, web = endpoints
     try:
+        link = cloud_link(raw, endpoints)
+        if link:
+            if link[:2] != endpoints or (
+                explicit and normalize_url(explicit) != gateway
+            ):
+                raise ValueError("Unexpected target")
+            if (pinned or "").strip() and normalize_url(pinned) != gateway:
+                raise ValueError("Pinned service mismatch")
+            return BrowserLogin(link[0], link[2], False)
         invited = invitation(raw, gateway, web, normalize_url(current))
     except ValueError:
         raise InvitationError(
