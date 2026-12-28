@@ -88,3 +88,44 @@ test("a malformed choice never selects a row or opens a different prompt", async
   prompts.receive({ jsonrpc: "2.0", id: sent[0].id, result: { action: "accept", content: { selection: "three" } } });
   assert.equal(await answer, "unanswered");
 });
+
+test("Codex project forms distinguish a host auto-decline from a person's decision", async () => {
+  const { mcpClient } = await import("../codex/hooks/scripts/lib/mcp-client.js");
+  const form = { ...choice, choices: ["Apply", "Cancel"] };
+  const automatic = { action: "decline", _meta: { approvals_reviewer: "auto_review" } };
+  const { prompts, sent } = begin({ elicitation: {} });
+  for (const [result, expected] of [
+    [automatic, "browser"], // no GUI in test mode, return the private fallback
+    [{ action: "decline" }, "unanswered"],
+    [{ action: "decline", _meta: { approvals_reviewer: "user" } }, "cancel"],
+    [{ action: "decline", _meta: { ...automatic._meta, decline_message: "policy" } }, "cancel"],
+    [{ action: "cancel" }, "unanswered"],
+    [{ action: "accept", content: { selection: "Cancel" } }, 1],
+    [{ action: "accept", content: { selection: "Apply" } }, 0],
+  ]) {
+    const answer = prompts.ask(8, form, mcpClient.projectDecline);
+    prompts.receive({ jsonrpc: "2.0", id: sent.at(-1).id, result });
+    assert.equal(await answer, expected);
+  }
+  const unrelated = prompts.ask(9, form);
+  prompts.receive({ jsonrpc: "2.0", id: sent.at(-1).id, result: automatic });
+  assert.equal(await unrelated, "cancel");
+});
+
+test("a cancelled MCP request cannot be completed by a late browser answer", async () => {
+  const { prompts, sent } = begin({ elicitation: {} });
+  let signal, reply;
+  const answer = prompts.ask(8, { ...choice, choices: ["Apply", "Cancel"] },
+    (_, __, controller) => { signal = controller; return new Promise(resolve => { reply = resolve; }); });
+  const decline = { jsonrpc: "2.0", id: sent[0].id, result: { action: "decline" } };
+  prompts.receive(decline);
+  prompts.receive({ ...decline, result: { action: "accept", content: { selection: "Apply" } } });
+  prompts.receive({ method: "notifications/cancelled", params: { requestId: 8 } });
+  assert.equal(await answer, "unanswered");
+  assert.equal(signal.aborted, true);
+  reply(0);
+  const next = prompts.ask(9, choice);
+  await Promise.resolve();
+  prompts.close();
+  assert.equal(await next, "unanswered");
+});

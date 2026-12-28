@@ -95,8 +95,10 @@ export function createProjectHistory({ host, ask }) {
 async function submit(context, register) {
   if (!hosts[context.host]?.foregroundHistory) {
     const result = await register();
-    if (result.id) launch(context);
-    return result;
+    if (!result.id) return result;
+    if (!["queued", "uploading"].includes(result.state)) return result;
+    launch(context);
+    return { ...result, message: "Report registration now. Upload and extraction run in the background. Do not poll or wait unless explicitly asked to monitor." };
   }
   const release = acquire(context);
   if (!release) throw new Error("An import is already running. Check its progress before trying again.");

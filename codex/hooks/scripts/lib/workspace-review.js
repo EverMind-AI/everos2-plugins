@@ -110,3 +110,35 @@ export async function reviewWorkspace(details, current, apply, env) {
     });
   });
 }
+
+// Keep the MCP call pending for a single private choice. The caller still
+// owns identity, preview and permission checks after the person answers.
+export async function reviewProjectChoice({ question, label, choices }, signal, open = openReview) {
+  if (signal.aborted || choices?.length !== 2) return "unanswered";
+  const challenge = randomBytes(32).toString("hex");
+  let answer;
+  try {
+    await serveReview({
+      page, info: { question, label, choices }, challenge,
+      html: readFileSync(new URL("../../../workspace.html", import.meta.url)),
+      isActive: () => !signal.aborted && answer === undefined,
+      clear() {},
+      valid: body => Object.keys(body).length === 2 && typeof body.accept === "boolean",
+      async present(origin) {
+        const reviewUrl = origin + page + "#pair=" + AGENT_NAME + "." + challenge;
+        try {
+          if (!await open({ ok: true, pending: true, reviewUrl }, process.env, true)) {
+            // No browser was launched. The existing workspace link or native
+            // history dialog is still available. Never retry a dismissal.
+            answer ??= "browser";
+          }
+        } catch { answer ??= "unanswered"; }
+      },
+      async submit({ accept }) {
+        answer = accept ? 0 : 1;
+        return { status: accept ? "applied" : "cancelled" };
+      },
+    });
+  } catch { return "unanswered"; }
+  return signal.aborted ? "unanswered" : answer ?? "unanswered";
+}

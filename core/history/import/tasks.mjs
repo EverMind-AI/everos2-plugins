@@ -397,7 +397,9 @@ export async function start(context, previewId, choices, { ask, project } = {}) 
       } catch { /* Optional notice. Never fail or replay an accepted registration. */ }
     }
   }
-  return { id: task.batch_id, request_id: task.request_id, state: task.state };
+  // Individual review can narrow the original proposal. Count the actual
+  // checkpoint, including when an earlier registration is returned.
+  return { id: task.batch_id, request_id: task.request_id, state: task.state, selected_count: task.entries.length };
 }
 
 export async function status(context, id) {

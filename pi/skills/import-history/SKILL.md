@@ -5,6 +5,18 @@ description: Offer an optional review after a verified project invitation, impor
 
 # Pick up earlier work
 
+## Selecting a batch
+
+Show one proposed batch with its destination, original row numbers, count and
+privacy effects. Never require the person to retype numbers or a fixed phrase.
+A direct reply such as “go”, “可以” or “全部导入” to that single proposal
+selects just the displayed recommendations. Map “只要前 3 个” in displayed
+order. For example, if the proposal is 2, 5, 7, 9, use 2, 5, 7. Keep omitted
+and manual rows separate. Only the person's own reply counts. Ask briefly
+if the selection is ambiguous, outdated or refers to another preview.
+A reply to the scan question only allows screening. A project selection
+still requires the plugin's private choices and final upload confirmation.
+
 ## Import into a named project
 
 For a Web request with Space ID and Project ID, use the project workflow below,
@@ -81,8 +93,11 @@ Use `everos_project_history` in the current assistant with the verified
    private choice, followed by confirmation of the final batch. Never choose
    for the person. Whole conversations may contain older messages or local
    paths. Project membership alone does not grant transcript access.
-   Stop on cancellation or an empty selection. Report registration, upload
-   and extraction separately. Resume only on the original device.
+   Stop on cancellation or an empty selection. On success, report the actual
+   submitted count (selected_count when present) and end the turn. Registration
+   alone confirms neither upload nor extraction. Report only returned progress.
+   Do not poll, sleep or wait for extraction unless explicitly asked to monitor.
+   A progress question calls for one status check. Resume only on the original device.
 
 If the tool is absent or cannot identify the current conversation, defer the
 automatic offer. On explicit request use this assistant’s own bundled script
@@ -192,6 +207,8 @@ change the initiating assistant. Disclose each Doubao Work partial entry before 
    Keep identifiers exact and quote shell paths correctly.
 5. Run `node "<skill-dir>/scripts/history.mjs" start --host pi --preview "<preview_id>" --choices "<choices-file>"`.
    Report the selected session count. Upload continues in a local background worker; check status on request. Do not claim that extraction is complete.
+   After a successful submission, end the turn. Do not poll or wait for
+   extraction unless explicitly asked to monitor.
    If registration loses its response, repeat the same preview and choices.
 
 ## Optional server review (only on explicit request)

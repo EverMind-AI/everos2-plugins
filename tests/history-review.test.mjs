@@ -735,6 +735,14 @@ test("private host interaction binds both choices to one conversation and active
   assert.equal((await call("import", { ...input, numbers: [1, 1] })).ok, false);
   assert.equal((await call("import", { ...input, project_id: "Q" })).ok, false);
   assert.deepEqual(choices, ["offer"]);
+  assert.match(result.message, /全部导入/);
+  assert.match(result.message, /displayed order/);
+  const queued = projectTool({ host: "codex", submit: async () => ({
+    id: "new", state: "queued", selected_count: 1, request_id: "local-only",
+  }) });
+  const accepted = await queued.run({ action: "import", project_id: "P", ...input }, { sessionId: "now" });
+  assert.deepEqual(accepted.data, { id: "new", state: "queued", selected_count: 1 });
+  assert.match(accepted.message, /background.*Do not poll/);
   const partial = projectTool({host:"codex", submit: async () => ({
     id: "earlier", state: "failed", partial_failure: true,
     upload: {total: 4, completed: 3, failed: 1}, extraction: {completed: 1, pending: 2},
@@ -774,6 +782,26 @@ test("a later turn in a nested repository or an invitation cannot leak into the 
   const result = await preview(ctx, repo, 5, await invitation(ctx));
   assert.equal(result.rows.length, 0);
   assert.doesNotMatch(JSON.stringify(result), /Do not offer|evr-inv-/);
+});
+
+test("a subset of a displayed batch preserves nonconsecutive preview numbers through registration", async t => {
+  const { ctx, workspace, posts, session } = fixture(t);
+  const checkout = path.join(workspace, "P");
+  for (let i = 1; i <= 9; i++) session("example-" + i, checkout, [], "Review project component " + i);
+  const result = await preview(ctx, checkout, 5, await invitation(ctx));
+  const { entries } = JSON.parse(fs.readFileSync(path.join(ctx.dir, "previews", result.preview_id + ".json"), "utf8"));
+  const numbers = [2, 5, 7];
+  const choices = numbers.map(number => ({ number, destination: "project", project_id: "P" }));
+  const submitted = await start(ctx, result.preview_id, choices, {
+    project: "P", ask: async ({ question }) => {
+      assert.match(question, /codex #2, #5, #7/);
+      assert.equal(posts.length, 0);
+      return 0;
+    },
+  });
+  assert.equal(submitted.selected_count, 3);
+  assert.deepEqual(posts.map(p => p.route), ["/imports"]);
+  assert.deepEqual(posts[0].body.sessions.map(item => item.source_session_id), numbers.map(n => entries[n - 1].id));
 });
 
 test("invited project review never exposes another repository or the initiating conversation", async t => {
@@ -943,6 +971,15 @@ test("joint invitation review de-duplicates two team checkouts and requires a pe
   const skipped = await start(ctx,packet.preview_id,choices,{project:"P",ask:async()=>1});
   assert.ok(["empty","cancelled"].includes(skipped.state));
   assert.ok(!posts.some(r=>r.route==="/imports"));
+  // Skip one manual row. The selected count must come from the registered
+  // batch, not from the proposal and not from a status poll.
+  const answers = [1, 0, 0];
+  const registered = await start(ctx, packet.preview_id, choices, {
+    project: "P", ask: async () => answers.shift(),
+  });
+  assert.deepEqual(answers, []);
+  assert.equal(registered.selected_count, 1);
+  assert.equal(posts.find(p => p.route === "/imports").body.sessions.length, 1);
 });
 
 test("declined directory confirmation cannot read recent conversations", async t => {
@@ -1000,4 +1037,11 @@ test("foreground desktop passes partial failure through the actual worker", asyn
   const reply = await createProjectHistory({host}).run({action:"import", project_id:"P",
     preview_id:"req",numbers:[1]},{sessionId:"current"});
   assert.equal(reply.data?.partial_failure,true,reply.message);
+});
+
+test("the project tool allows natural batch replies and discourages unsolicited polling", async () => {
+  const { projectTool } = await import("../adapters/hosts/interaction/project-interaction.mjs");
+  const { tool } = projectTool({ host:"codex" });
+  assert.match(tool.description, /never require.*retype/i);
+  assert.match(tool.description, /do not poll/i);
 });

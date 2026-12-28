@@ -95,8 +95,9 @@ test("the marketplace lists this plugin as everos in marketplace everos2, at the
 
 test("the MCP adapter exposes exactly the capabilities of its own host", async () => {
   const { mcpClient } = await import("../hooks/scripts/lib/mcp-client.js");
-  assert.deepEqual(Object.keys(mcpClient), isCodex ? ["inspectHooks", "context", "requiresExplicitWrite", "formatUpdatedInput"] : ["context", "presentStatus"]);
+  assert.deepEqual(Object.keys(mcpClient), isCodex ? ["projectDecline", "inspectHooks", "context", "requiresExplicitWrite", "formatUpdatedInput"] : ["context", "presentStatus"]);
   if (isCodex) {
+    assert.equal(typeof mcpClient.projectDecline, "function");
     assert.equal(typeof mcpClient.inspectHooks, "function");
     assert.equal(mcpClient.requiresExplicitWrite, true);
     const input = { project_id: "test-project" };
