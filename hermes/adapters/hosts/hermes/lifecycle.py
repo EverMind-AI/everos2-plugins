@@ -108,6 +108,11 @@ def initialize(provider: NativeProvider, session_id: str, **kwargs: Any) -> None
         provider._offline_start = offline_start
         provider._cwd = resolved_cwd
         provider._primary = ctx == "primary"
+        provider._ui_locale = next(
+            (kwargs[k] for k in ("uiLanguage", "ui_language", "uiLocale", "ui_locale", "locale")
+             if isinstance(kwargs.get(k), str) and kwargs[k].strip()),
+            None,
+        )
         provider._parent_session_id = parent_sid if ctx != "primary" else ""
         provider._cfg = cfg
         if cfg.binding != provider._cfg_sig:

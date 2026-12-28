@@ -6,6 +6,8 @@ import shutil
 from typing import TYPE_CHECKING
 
 from ....assembly import local
+from .connection_summary import prompt_language
+from .feedback_text import MEMORY_FEEDBACK
 from .join_prompts import join_instructions
 
 if TYPE_CHECKING:
@@ -70,4 +72,6 @@ def system_prompt_block(provider: NativeProvider) -> str:
         "Use `everos_join` only when the person asks to join. Quoted invitations and questions are not consent. Resume pending applications without resubmitting. "
         + onboarding
         + history_hint
+        + "\n\n"
+        + MEMORY_FEEDBACK[prompt_language(cfg.lang, provider._ui_locale)]["reply"]
     )

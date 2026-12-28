@@ -1,23 +1,12 @@
 // The summary is a read-only view. A verified identity and permission to remember
 // something are separate from the host actually capturing a conversation.
 import { includesCredential } from "./credentials.js";
+import { resolvePromptLang } from "./config.js";
 import { assistantScope, createClient } from "./memory-api.js";
 import { effectiveProjectMode, memoryPolicy, sameIdentity, verifiedProjects, validScope } from "./connection-policy.js";
 
-function systemLocale() {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().locale || "";
-  } catch {
-    return "";
-  }
-}
-
 export function useChinese(config, env = process.env) {
-  if (config?.lang === "zh") return true;
-  if (config?.lang === "en") return false;
-  const explicit = env?.LC_ALL || env?.LC_MESSAGES || env?.LANG || "";
-  const candidate = explicit || (env === process.env ? systemLocale() : "");
-  return /^zh(?:[-_.]|$)/i.test(candidate);
+  return resolvePromptLang(config?.lang, undefined, env) === "zh";
 }
 
 // Only the host can report an explicit refusal. A timeout or an interrupted

@@ -66,6 +66,4 @@ irrelevant, explain what is missing and check the live code.
 
 ## Say when it helped
 
-When what you read materially changed a decision, a check, or what you avoided,
-open your answer with one plain sentence saying that the project memory guided
-it (no tool names, ids or quoted text). When it changed nothing, say nothing.
+{{memory_use}}

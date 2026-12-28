@@ -45,7 +45,7 @@ from .progress import _check_progress, _resume_session
 from .prompts import system_prompt_block
 from .recall import _project_notices, prefetch
 from .runtime import MemoryProvider, RecallStatus, spawn_context_thread
-from .schemas import TOOL_SCHEMAS
+from .schemas import localized_tools
 from .scope_tools import SCOPE_TOOL, SESSION_PROJECT_TOOL
 from .session import _ensure_session
 from .status import _memory_status
@@ -78,6 +78,7 @@ class NativeProvider(MemoryProvider):
         self._hermes_home: str = ""
         self._cwd: str = ""
         self._primary: bool = True
+        self._ui_locale: str | None = None
         self._parent_session_id: str = ""
         self._cfg: ClientConfig = local.profiles.inspect_client_config()
         self._cfg_sig = self._cfg.binding
@@ -425,13 +426,14 @@ class NativeProvider(MemoryProvider):
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
         cfg = local.profiles.inspect_client_config()
+        tools = localized_tools(cfg.lang, self._ui_locale)
         if cfg.connected:
-            return [*TOOL_SCHEMAS, SCOPE_TOOL, SESSION_PROJECT_TOOL, *PROJECT_TOOLS]
+            return [*tools, SCOPE_TOOL, SESSION_PROJECT_TOOL, *PROJECT_TOOLS]
         return [
             {**tool, "description": tool["description"] + " " + join_instructions(cfg)}
             if tool.get("name") == "everos_join"
             else tool
-            for tool in TOOL_SCHEMAS
+            for tool in tools
         ]
 
     def _resume_session(self, sid: str) -> None:

@@ -68,6 +68,7 @@ const files = [
   "hooks/scripts/lib/agent-query.js",
   "hooks/scripts/lib/compaction.js",
   "hooks/scripts/lib/consolidate.js",
+  "hooks/scripts/lib/feedback.js",
   "hooks/scripts/lib/generic-capture.js",
   "hooks/scripts/lib/progress.js",
   "hooks/scripts/lib/query.js",

@@ -9,12 +9,13 @@ import { historySkill } from "#everos/installation";
 import { statusLine } from "./commands.js";
 import { resumeApplications } from "../onboarding/claim-credential.js";
 import { transportWarning } from "#everos/website";
-import { isConnected, loadConfig } from "#everos/configuration";
+import { isConnected, loadConfig, resolvePromptLang } from "#everos/configuration";
 import { maybeConsolidate } from "../memory/consolidate.js";
 import { probeEngineStatus } from "#everos/capabilities";
 import { createClient, deadline, describeError } from "#everos/memory-client";
 import { neutralizeFenceTokens } from "#everos/presentation";
 import { automaticDecision } from "../memory/session.js";
+import { MEMORY_FEEDBACK } from "../memory/feedback.js";
 import { AGENT_NAME, COMMAND_PREFIX, HISTORY_IMPORT, ME_TIMEOUT_MS } from "../../ports/constants.js";
 import {
   connectionKey,
@@ -280,5 +281,8 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
     const historyHint = `When the user asks to import recent workspace history, check its progress, or resume an import, read the import-history skill at ${JSON.stringify(historySkill())} and use its bundled script. Importing is optional and requires a confirmed preview.`;
     context = [context, historyHint].filter(Boolean).join("\n\n");
   }
+  // Personal and memory-only sessions can answer directly without loading tools.
+  const lang = resolvePromptLang(config.lang, event.locale);
+  context = [context, MEMORY_FEEDBACK[lang].reply].filter(Boolean).join("\n\n");
   return { message: lines.length ? lines.join("\n") : null, on: true, context };
 }

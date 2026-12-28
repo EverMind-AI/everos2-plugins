@@ -54,3 +54,7 @@ a whole codebase to verify a claim that one file settles.
 
 If the tools report no project, or no compiled wiki yet, skip this and work
 from the repository.
+
+## Say when it helped
+
+Follow the memory feedback guidance from this session or the memory read tool. Explain relevant past context once beside the affected step, in the user's requested language and format.

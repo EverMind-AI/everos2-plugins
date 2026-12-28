@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { verifyRecordingRoutes } from "./capture-boundary.mjs";
 import { renderSkill } from "./skills.mjs";
+import { MEMORY_FEEDBACK, MEMORY_HEADERS } from "../core/memory/feedback.js";
 import { checkHistoryRegistration } from "./history-registration.mjs";
 import { checkAssistantSource, provider, validateCore } from "./bindings.mjs";
 import { fileURLToPath } from "node:url";
@@ -77,6 +78,12 @@ const relative = (file, target) => {
 
 function render(host, source, output, targets) {
   if (source === profileSource) return profiles;
+  if (host === "hermes" && source === "core/memory/feedback.js") {
+    // These maps contain strings only. Ship them with the standalone Python provider.
+    return "# Generated from core/memory/feedback.js by npm run build.\n" +
+      "MEMORY_HEADERS = " + JSON.stringify(MEMORY_HEADERS, null, 4) + "\n" +
+      "MEMORY_FEEDBACK = " + JSON.stringify(MEMORY_FEEDBACK, null, 4) + "\n";
+  }
   let text = fs.readFileSync(path.join(root, source), "utf8");
   // Link the validated specifiers before templates change their offsets.
   // Replace from right to left to keep earlier offsets valid.

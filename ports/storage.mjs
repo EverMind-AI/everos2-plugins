@@ -5,7 +5,7 @@
  */
 export const ProfileStore = {
   profiles: ["approve", "fingerprint", "hasLegacyProfile", "load", "select", "selectLocal", "update", "withJoinLock", "withSubmission", "write"],
-  configuration: ["fixedProfile", "overrides", "isConnected", "isLoopback", "loadConfig", "normalizeUrl", "readJsonObject", "resolveLang"],
+  configuration: ["fixedProfile", "overrides", "isConnected", "isLoopback", "loadConfig", "normalizeUrl", "readJsonObject", "resolveLang", "resolvePromptLang"],
   "pairing-store": ["loadPairing", "savePairing"],
   "application-store": ["discardApplications", "pairingPath", "removePairing", "records", "savePrivate", "saveRecords"],
   "local-identity": ["deviceName", "existingAbsDir", "isInsideDir", "gitUserEmail", "gitUserName", "readProfiles", "writeClientConfig"],

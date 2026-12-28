@@ -4,6 +4,13 @@ import { assistants } from "./plugin-registry.mjs";
 // Format instructions at build time. Installation never reads another host.
 export function renderSkill(host, name, text) {
   const options = assistants[host];
+  if (name === "project-memory") {
+    if (text.match(/^\{\{memory_use\}\}$/gm)?.length !== 1) throw Error("Missing or duplicate memory attribution instructions");
+    // Installed skill files are static. Locale selection belongs to the running host.
+    text = text.replace("{{memory_use}}",
+      "Follow the memory feedback guidance from this session or the memory read tool. " +
+      "Explain relevant past context once beside the affected step, in the user's requested language and format.");
+  }
   if (name === "everos-manage") {
     if (text.match(/^\{\{onboarding\}\}$/gm)?.length !== 1) throw Error("Missing or duplicate onboarding instructions");
     const guide = new URL("../adapters/hosts/common/onboarding.md", import.meta.url);

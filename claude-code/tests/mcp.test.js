@@ -88,6 +88,41 @@ test("session_open and session_append are not offered: the hooks save the conver
   } finally { await engine.close(); }
 });
 
+test("MCP asks for inline attribution on memory reads, never on corrections", async () => {
+  const engine = await startFakeEngine();
+  const box = sandbox({ url: engine.url, key: KEY });
+  try {
+    const { answers } = await bridge([{ jsonrpc: "2.0", id: 1, method: "tools/list" }], box.env);
+    const tools = answers.find(a => a.id === 1).result.tools;
+    const description = name => tools.find(tool => tool.name === name).description ?? "";
+    for (const name of ["memory_search", "read"]) {
+      assert.match(description(name), /When Markdown is allowed, bold only the remembered fact/);
+      assert.match(description(name), /Example: [^*\n]+\*\*[^*\n]+\*\*[^*\n]+/);
+    }
+    assert.doesNotMatch(description("memory_correct"), /remembered fact/);
+  } finally { await engine.close(); }
+});
+
+test("feedback language in tools/list follows client locale unless configured explicitly", async () => {
+  const engine = await startFakeEngine();
+  try {
+    for (const [lang, expected] of [["auto", "zh"], ["en", "en"]]) {
+      const box = sandbox({ url: engine.url, key: KEY, plugin: { lang } });
+      const { answers } = await bridge([
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "fixture", locale: "zh_CN" } } },
+        { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      ], { ...box.env, LANG: "en_US" });
+      const list = answers.find(a => a.id === 2).result.tools;
+      for (const name of ["memory_search", "read"]) {
+        const description = list.find(t => t.name === name).description;
+        assert.equal(description.includes("用户指定的回复语言"), expected === "zh", name);
+        assert.equal(description.includes("requested reply language"), expected === "en", name);
+      }
+      assert.doesNotMatch(list.find(t => t.name === "memory_correct").description ?? "", /回复语言|requested reply language/);
+    }
+  } finally { await engine.close(); }
+});
+
 test("memory_search retains explicit choices and rejects unsupported arguments before forwarding", async () => {
   const engine = await startFakeEngine();
   const box = sandbox({ url: engine.url, key: KEY });

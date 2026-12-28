@@ -17,7 +17,8 @@ import { recall } from "./hooks/scripts/lib/recall.js";
 import { finishRecording, recordLive } from "./hooks/scripts/lib/recording.js";
 import { connectionKey, pruneState, readStateDetail, recordTurnAuth } from "./hooks/scripts/lib/state.js";
 import { checkToolAllowed, isEverosToolName, isSubagentAllowedTool } from "./hooks/scripts/lib/tool-guard-core.js";
-import { executeNativeTool, NATIVE_TOOLS } from "./hooks/scripts/lib/native-tools.js";
+import { hostLocale } from "./hooks/scripts/lib/host-input.js";
+import { executeNativeTool, nativeTools } from "./hooks/scripts/lib/native-tools.js";
 import {
   clearSessionEvents,
   clearTurnBuffer,
@@ -560,7 +561,7 @@ export function apply(ctx) {
   }
 
   if (ctx?.tools?.register) {
-    for (const def of NATIVE_TOOLS) {
+    for (const def of nativeTools(hostLocale(ctx))) {
       ctx.tools.register({
         name: def.name,
         description: def.description,
@@ -699,10 +700,11 @@ export function apply(ctx) {
       if (role.role === "primary") sessionCwds.set(sessionId, cwd);
       const chunks = [];
 
+      const locale = hostLocale(payload, payload?.agent, ctx);
       const skipInitialNotice = command?.name === "off" || command?.name === "status";
       if (role.role === "primary" && !skipInitialNotice && !noticed.has(sessionId)) {
         noticed.add(sessionId);
-        const notice = await sessionNotice({ session_id: sessionId, cwd }, { config, debug, nativeOnly: true });
+        const notice = await sessionNotice({ session_id: sessionId, locale, cwd }, { config, debug, nativeOnly: true });
         if (notice?.message) chunks.push(notice.message);
         if (notice?.context) chunks.push(notice.context);
       }
@@ -738,7 +740,7 @@ export function apply(ctx) {
           const turnId = userMsgs.at(-1)?.id ?? `dsh_${Date.now()}_${stepSeq}`;
           activeTurnBySession.set(sessionId, turnId);
           const recalled = await recall(
-            { session_id: sessionId, cwd, prompt, prompt_id: turnId, transcript_path: sessionId },
+            { session_id: sessionId, locale, cwd, prompt, prompt_id: turnId, transcript_path: sessionId },
             { config, debug },
           );
           if (recalled?.systemMessage) chunks.push(recalled.systemMessage);

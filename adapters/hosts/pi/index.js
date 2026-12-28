@@ -13,7 +13,8 @@ import { recall } from "../../../core/memory/recall.js";
 import { finishRecording, recordLive } from "../../../core/memory/recording.js";
 import { pruneState, readStateDetail, recordTurnAuth } from "#everos/session-store";
 import { checkToolAllowed, isEverosToolName } from "../generic/tool-guard-core.js";
-import { executeNativeTool, NATIVE_TOOLS } from "../generic/native-tools.js";
+import { hostLocale } from "#everos/host-input";
+import { executeNativeTool, nativeTools } from "../generic/native-tools.js";
 import { clearSessionHistory, recordCompaction, rememberTurn, replaceHostBranch, scanCompactions, scanToTaggedMessages } from "./transcript.js";
 import {
   AGENT_NAME,
@@ -72,7 +73,7 @@ export default function everosPiExtension(pi) {
     return entries;
   };
 
-  for (const def of NATIVE_TOOLS) {
+  for (const def of nativeTools(hostLocale(pi))) {
     pi.registerTool({
       name: def.name,
       label: def.label,
@@ -209,9 +210,10 @@ export default function everosPiExtension(pi) {
       const config = isReadOnlyCmd ? loadConfig(process.env, { readOnly: true }) : loadConfig();
       const parts = [];
 
+      const locale = hostLocale(event, ctx, pi);
       if (!isReadOnlyCmd && noticedSession !== sessionId) {
         noticedSession = sessionId;
-        const notice = await sessionNotice({ session_id: sessionId, cwd }, { config, debug, nativeOnly: true });
+        const notice = await sessionNotice({ session_id: sessionId, locale, cwd }, { config, debug, nativeOnly: true });
         if (notice?.message) parts.push(notice.message);
         if (notice?.context) parts.push(notice.context);
       }
@@ -220,7 +222,7 @@ export default function everosPiExtension(pi) {
         const turnId = `pi_${Date.now()}_${turnSeq + 1}`;
         activeTurnBySession.set(sessionId, turnId);
         const recalled = await recall(
-          { session_id: sessionId, cwd, prompt, prompt_id: turnId, transcript_path: sessionId },
+          { session_id: sessionId, locale, cwd, prompt, prompt_id: turnId, transcript_path: sessionId },
           { config, debug, prepareContext: () => {
             if (typeof ctx.sessionManager?.getBranch === "function") loadHostHistory(ctx);
           } },
