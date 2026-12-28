@@ -27,7 +27,7 @@ runHook("SessionStart", async (input, ctx) => {
     return undefined;
   }
   const config = loadConfig();
-  const { message, context } = await sessionNotice(input, { ...ctx, config });
+  const { message, context } = await sessionNotice(input, { ...ctx, config, startupDisplay: true });
   const lines = [message].filter(Boolean);
   if (!lines.length && !context) return undefined;
   return { ...(lines.length ? { systemMessage: lines.join("\n") } : {}), ...(context ? { additionalContext: context } : {}) };

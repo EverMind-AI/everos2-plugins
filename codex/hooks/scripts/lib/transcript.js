@@ -296,6 +296,7 @@ export async function inspectCodexTranscript(filePath) {
     if (entry?.type !== "session_meta") return { isSubagent: false, parentSessionId: null, readError: false };
     return {
       isSubagent: isSubagentSessionMeta(entry.payload),
+      ...(entry.payload?.source === "cli" ? {surface:"cli"} : {}),
       parentSessionId: parentSessionFromMeta(entry.payload),
       readError: false,
     };
@@ -317,6 +318,7 @@ export async function inspectSubagentTranscript(filePath, input, directParentId 
       isSubagent: false,
       parentSessionId: null,
       parentSessions: null,
+      ...(info.surface ? {surface:info.surface} : {}),
       unresolved: Boolean(info.readError),
       unresolvedParents: false,
     };

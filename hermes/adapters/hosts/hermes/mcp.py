@@ -25,6 +25,7 @@ from ....core.tools.routing import (
 )
 from ....ports.client import ClientConfig, EverosError
 from ....ports.memory import ControlBlockedError, PolicyPausedError
+from .handoff import allow_claim
 from .interaction import active_conversation
 from .schemas import TOOL_SCHEMAS
 from .tool_names import _NATIVE_TO_MCP
@@ -125,10 +126,33 @@ def call_mcp(
             }
         )
 
+    with provider._lock:
+        guarded = mcp_tool.startswith("task") and sid in provider._handoff_turn
+        guard = provider._handoff_turn.get(sid)
+    if guarded:
+        allowed = allow_claim(client, guard, gen, sid, state, mcp_tool, mcp_args)
+        with provider._lock:
+            if (
+                not allowed
+                or provider._session_id != sid
+                or provider._cfg_gen != gen
+                or provider._handoff_turn.get(sid) is not guard
+            ):
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "message": "Only the verified new conversation may claim this pending handoff once.",
+                    }
+                )
+            # Reserve the only attempt before dispatch, even if delivery is uncertain.
+            provider._handoff_turn[sid] = None
     try:
         out = client.call_mcp_tool(mcp_tool, mcp_args, cwd=cwd)
     except ControlBlockedError as err:
         return _blocked_response(err, mcp_call=True)
+    if guarded:
+        # Never retry an acceptance without its original session or fresh checks.
+        return json.dumps(out, ensure_ascii=False)
     retry_field = repair_field(mcp_tool, call, own_sid)
     if retry_field and provider._is_missing_calling_session(out):
         retry_dispatched = False

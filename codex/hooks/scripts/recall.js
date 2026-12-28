@@ -2,6 +2,7 @@
 import { loadConfig } from "./lib/config.js";
 import { sessionEvent } from "./lib/host-input.js";
 import { runHook } from "./lib/hook-io.js";
+import { openHandoff } from "./lib/handoff-window.js";
 import { recall } from "./lib/recall.js";
 import { rememberPrompt } from "./lib/state.js";
 import { parseCommand, setupRequest } from "./lib/command-input.js";
@@ -40,6 +41,14 @@ runHook("UserPromptSubmit", async (input, ctx) => {
   const config = cmd?.name === "status" || cmd?.name === "off" || (unidentified && !isPrivate)
     ? ctx.config
     : loadConfig();
+  const origin = process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE ?? "";
+  const surface = /desktop/i.test(origin) ? "desktop" :
+    /^codex[-_ ](?:tui|cli|cli_rs)$/i.test(origin) ? "cli" : info?.surface;
+  const launch = await openHandoff(input, config, ctx.debug, surface);
+  if (launch) {
+    if (launch.additionalContext) rememberPrompt(config.dataDir, input.session_id, input.turn_id, prompt);
+    return launch;
+  }
   const nextCtx = { ...ctx, config };
   // Destination commands must be able to refuse without any state mutation.
   // Transcript conversion also recognizes commands when backfilling history.

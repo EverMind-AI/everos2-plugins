@@ -164,7 +164,19 @@ class _FakeEveros2Engine:
                 if self.path.startswith(
                     "/api/v3/collab/projects/proj-hermes/navigation?"
                 ):
-                    self._send(200, {"data": {"sections": outer.nav_sections}})
+                    self._send(
+                        200,
+                        {
+                            "data": {
+                                "sections": outer.nav_sections,
+                                "handoffs": getattr(outer, "handoffs", []),
+                            }
+                        },
+                    )
+                    return
+                if self.path.startswith("/api/v3/collab/tasks/"):
+                    task = outer.tasks.get(self.path.rsplit("/", 1)[-1])
+                    self._send(200, {"data": task or {}})
                     return
                 if self.path == "/api/v3/imports/batch":
                     self._send(
@@ -289,7 +301,7 @@ class _FakeEveros2Engine:
                                 ),
                             }
                     payload: dict[str, Any] = {
-                        "subject": {"id": "alice"},
+                        "subject": {"id": getattr(outer, "subject", "alice")},
                         "projects": projects_out,
                         "assistant_scope": (
                             outer.assistant_scope

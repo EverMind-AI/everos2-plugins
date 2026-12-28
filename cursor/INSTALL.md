@@ -41,6 +41,26 @@ If current, resume the original request. `not_configured` confirms that
 the tool responds. Check automatic memory separately using results from
 prompt and stop events. Avoid test writes.
 
+### Accept a handoff in a separate chat
+
+After a notification, send `新对话接手`, `新会话接手` or `新对话接受` on
+its own. For multiple tasks, include the ID, for example
+`新对话接手 task:t1`. The [submission hook](https://cursor.com/docs/hooks)
+stops that request in the original conversation and displays a first
+message for the new chat. The original conversation leaves the task pending.
+
+1. In the same project window, choose **New Chat**. Use the displayed
+   [local prompt link](https://cursor.com/docs/integrations/deeplinks)
+   to prefill the message. Confirm the project and empty chat before
+   sending. The link cannot select the workspace or guarantee a fresh chat.
+2. If the link opens an existing chat or is plain text, paste the displayed
+   message into the new chat. On the interactive CLI, start `agent` in a
+   separate terminal in the same project with the setup from step 2 above.
+   Paste the message as the first prompt.
+3. Wait for the new chat to verify the assigned recipient, pending status,
+   project and absence of a holder. Check the claim result in that chat.
+   If startup hooks are still running, wait for initialization and retry.
+
 ## 4. Recover only if needed
 
 Reload only the affected IDE window or CLI session if it still runs the old copy.

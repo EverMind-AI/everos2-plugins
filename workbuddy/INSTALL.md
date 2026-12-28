@@ -41,6 +41,27 @@ If current, resume the original request. `not_configured` confirms that
 the tool responds. Check automatic memory separately using results from
 the registered command hooks. Avoid test writes.
 
+### Accept a handoff in a separate local task
+
+After a pending handoff appears, send `新对话接手`, `新会话接手` or
+`新对话接受` in the current task. For multiple handoffs, specify the task
+as in `新对话接手 task:t1`. The hook stops this turn and gives you a
+copyable first message containing the verified project and task IDs.
+
+In [新建任务](https://www.workbuddy.cn/docs/workbuddy/Create-Task), open
+**选择分组**, choose the same local project folder and send only that
+message as the first turn. Keep the same EverOS account. An unselected
+folder can put the task in a different directory. A [conversation
+branch](https://www.workbuddy.cn/docs/workbuddy/Conversation) carries
+earlier context. WorkBuddy's [signed sharing
+protocol](https://open.workbuddy.cn/docs/third-party-app) can overwrite a
+draft and cannot guarantee a fresh task in that folder.
+
+The new task checks the project, recipient, pending status and holder
+before claiming with its own session. If the check fails, verify the
+folder, account and current assignment on the board. The original task
+does not claim the handoff.
+
 ## 4. Recover only if needed
 
 After a change, preserve progress and restart WorkBuddy only if needed.

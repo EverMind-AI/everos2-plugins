@@ -37,6 +37,23 @@ If current, resume the original request. `not_configured` confirms that
 the tool responds. Check automatic memory separately using results from
 `before_agent_start` and `agent_end`. Avoid test writes.
 
+### Take a handoff in a separate chat
+
+In a trusted, saved Pi terminal session, reply `新对话接手`, `新会话接手`
+or `新对话接受` to a pending handoff. You can also run
+`/everos handoff-new`. If several tasks are pending, specify the ID,
+for example `/everos handoff-new task:T123`. To continue in the current
+chat instead, reply `就在这里接手`.
+
+Pi [switches to a new session](https://docs.earendil.com/pi/latest/extensions#ctxnewsessionoptions)
+in the same terminal and project. The first message contains only a fixed
+request and the verified project and task IDs. The new chat checks the
+recipient, pending status and holder before claiming. The previous chat
+does not claim the task. Cancelling the switch leaves that chat open.
+If automatic switching is unavailable, use `/new` in the project and
+paste the verified prompt. If delivery is uncertain, check the new chat
+before resending.
+
 ## 4. Recover only if needed
 
 If this instance is stale, use [Pi’s reload control](https://docs.earendil.com/pi/latest/extensions)

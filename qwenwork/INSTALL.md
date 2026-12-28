@@ -44,6 +44,27 @@ If current, resume the original request. `not_configured` confirms that
 the tool responds. Check automatic memory separately using results from
 the registered command hooks. Avoid test writes.
 
+### Accept a handoff in a new desktop task
+
+When a pending handoff appears during other work, send `新对话接手`,
+`新会话接手` or `新对话接受` on its own. For several tasks, specify the ID,
+for example `新会话接手 task:t1`. The original task checks the assignment
+and returns a single line to copy. It leaves the task unclaimed.
+
+Use [New task](https://docs.qwenwork.ai/zh/desktop/settings) (default
+**⌘N** on macOS). Confirm the same account, [project and working
+folder](https://docs.qwenwork.ai/zh/desktop/projects-and-tasks), then
+send the copied line as the first message. The new task checks the
+project, recipient, pending status and absence of a holder again before
+claiming with its own session. Verify the result on the EverOS board.
+
+The published [hook contract](https://docs.qwenwork.ai/zh/desktop/hooks)
+does not document opening a visible local task with a prompt or guarantee
+display of submit-hook output. If no line appears, open a new task in
+that project, select the handoff skill and ask it to verify the task ID,
+recipient, pending status and holder before accepting. Keep the original
+task open until you confirm the result.
+
 ## 4. Recover only if needed
 
 After a change, preserve progress and restart QwenWork only if needed.

@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { sessionEvent } from "./lib/host-input.js";
 import { inspectParentConversation, runHook } from "./lib/hook-io.js";
 import { projectToolInput } from "./lib/project-tools.js";
+import { guardHandoff } from "./lib/new-chat.js";
 import { joinUpdatedInput } from "./lib/join-input.js";
 import { checkToolAllowed, isEverosToolName, isSubagentAllowedTool, normalizeToolName } from "./lib/tool-guard-core.js";
 import { recordSubagentBridgeCall } from "./lib/state.js";
@@ -49,6 +50,8 @@ runHook("PreToolUse", async (input, { config }) => {
     requireExplicitWrite: true, primary, parentSession,
   });
   if (scope.deny) return scope;
+  const handoff = await guardHandoff(input, config, normalized);
+  if (handoff) return handoff;
   const updatedInput = scope.updatedInput ?? joinUpdatedInput(normalized, input.tool_input, input.explicit_cwd, PLUGIN_ROOT);
   if (input.session_id && input.session_id !== "unknown") {
     recordSubagentBridgeCall(config.dataDir, {

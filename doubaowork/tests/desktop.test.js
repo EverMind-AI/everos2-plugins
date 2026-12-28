@@ -300,3 +300,19 @@ test("live and archive readers exclude the same non-public reply markup and pres
   }
   assert.deepEqual(engine.sessions.get("dbw-test").turns.map(row=>row.content), [prompt, "Visible response"]);
 });
+
+test("installed Doubao ZIP blocks handoff commands when it cannot verify a workspace or recipient", async t => {
+  const { hook, connect } = desktop();
+  const engine = await startFakeEngine();
+  t.after(() => engine.close());
+  connect(engine.url);
+  const prompt = "新对话接手";
+  for (const extra of [{cwd:"relative"}, {session_id:""}, {is_subagent:true}, {agent_type:"subagent"}]) {
+    assert.equal(JSON.parse(await hook(submit, {prompt, ...extra})).decision, "block");
+  }
+  assert.equal(engine.requests.length, 0);
+  const result = JSON.parse(await hook(submit, {prompt, agent_type:"main", agent_id:"m_one"}));
+  assert.equal(result.decision, "block");
+  assert.ok(engine.requests.some(r => r.path.endsWith("/me")));
+  assert.ok(!engine.requests.some(r => /tasks|handoff|memories\/add/.test(r.path)));
+});

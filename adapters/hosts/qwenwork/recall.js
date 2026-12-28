@@ -4,6 +4,7 @@ import { runHook } from "../../../ports/hook-io.js";
 import { recall } from "../../../core/memory/recall.js";
 import { parseCommand } from "../../../core/tools/commands.js";
 import { invitationForAssistant, privateInput } from "../../../core/onboarding/private-input.js";
+import { openHandoff } from "./new-chat.js";
 import { inspectFlashSession, promptText } from "./transcript.js";
 
 function unresolvedMessage(errorReason) {
@@ -12,7 +13,7 @@ function unresolvedMessage(errorReason) {
     : "EverOS: could not verify session identity from the host database; memory commands are paused.";
 }
 
-runHook("UserPromptSubmit", (input, ctx) => {
+runHook("UserPromptSubmit", async (input, ctx) => {
   const prompt = promptText(input.prompt);
   const cmd = prompt ? parseCommand(prompt) : null;
   const isSetupCmd = ["profile", "confirm", "web"].includes(cmd?.name);
@@ -38,5 +39,6 @@ runHook("UserPromptSubmit", (input, ctx) => {
   const config = cmd?.name === "status" || cmd?.name === "off" || (unidentified && !isPrivate)
     ? ctx.config
     : loadConfig();
-  return recall({ ...input, prompt }, { ...ctx, config });
+  const handoff = await openHandoff({ ...input, prompt }, config);
+  return handoff ?? recall({ ...input, prompt }, { ...ctx, config });
 });

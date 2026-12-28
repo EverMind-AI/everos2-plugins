@@ -2,6 +2,11 @@ import { useChinese } from "../../../core/connection/connection-summary.js";
 
 export const mcpClient = {
   inspectHooks,
+  async guardHandoff(input, config, tool, args) {
+    if (!/^task(?:_|$)/.test(tool) || !input.turn_id) return null;
+    const { guardHandoff } = await import("./handoff-window.js");
+    return guardHandoff(input, config, args);
+  },
   context(meta) {
     const turn = meta?.["x-codex-turn-metadata"];
     return {

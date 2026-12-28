@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { loadConfig } from "./lib/config.js";
 import { sessionEvent } from "./lib/host-input.js";
-import { runHook } from "./lib/hook-io.js";
+import { runHook } from "./lib/base-hook-io.js";
 import * as transcript from "./lib/transcript.js";
 import { finishRecording } from "./lib/recording.js";
 import { pruneState } from "./lib/state.js";

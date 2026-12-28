@@ -38,6 +38,30 @@ an independent copy for OpenCode unless a shared update was requested.
 git -C ~/.everos2/plugins-repo pull --ff-only
 ```
 
+### Optional new-chat handoffs in the local terminal
+
+On OpenCode 1.18.21, add the [TUI module](https://github.com/anomalyco/opencode/blob/v1.18.21/packages/plugin/src/tui.ts)
+to the existing `plugin` list in `tui.json` once. Use the absolute file URL
+for the installed `opencode/tui.js`. Keep the server plugin above enabled
+and use the same local EverOS profile in both processes.
+
+```json
+{
+  "plugin": ["file:///absolute/path/to/everos2-plugins/opencode/tui.js"]
+}
+```
+
+After a project handoff reminder, enter `/everos-handoff-new` or reply
+`新会话接手`, `新对话接手` or `新对话接受`. Select the task in the current
+terminal. Escape cancels. The plugin opens a separate conversation in the
+same workspace and submits a fixed request with the project and task IDs.
+The new conversation checks the recipient, pending status and holder before
+claiming. The original conversation stays available in the session list.
+
+Without the TUI module, use `/new` in the same project and paste the
+verified request from the notification. If submission is uncertain, open
+the indicated session first and check whether the message already arrived.
+
 ## 3. Verify this chat
 
 Check for `everos_join` and call `everos_status` with `{}` in this chat.

@@ -162,6 +162,9 @@ export function createClient(config) {
       const qs = session ? `?session=${encodeURIComponent(session)}` : "";
       return call("GET", `/collab/projects/${encodeURIComponent(projectId)}/navigation${qs}`, undefined, signal);
     },
+    handoffTask(id, signal) {
+      return call("GET", `/collab/tasks/${encodeURIComponent(id)}`, undefined, signal);
+    },
     search(body, signal) { return call("POST", "/memories/search", body, signal); },
     listMemories(params = {}, signal) {
       const qs = new URLSearchParams();

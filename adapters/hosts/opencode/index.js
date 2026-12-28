@@ -12,11 +12,11 @@ import {
   firstCleanupStartIndex,
 } from "../generic/generic-transcript.js";
 import { extractText, parseTimestampMs } from "../generic/generic-turn.js";
-import { sessionNotice } from "../../../core/tools/notice.js";
+import { handoffPrompt, parseHandoffPrompt, parseHandoffRequest, sessionNotice, verifiedHandoff } from "../../../core/tools/notice.js";
 import { recall } from "../../../core/memory/recall.js";
 import { finishRecording, recordLive } from "../../../core/memory/recording.js";
-import { connectionKey, pruneState, readStateDetail, recordTurnAuth } from "#everos/session-store";
-import { checkToolAllowed, isEverosToolName, isSubagentAllowedTool } from "../generic/tool-guard-core.js";
+import { connectionKey, engineSessionIdFor, pruneState, readStateDetail, recordTurnAuth } from "#everos/session-store";
+import { checkToolAllowed, isEverosToolName, isSubagentAllowedTool, normalizeToolName } from "../generic/tool-guard-core.js";
 import { executeNativeTool, NATIVE_TOOLS } from "../generic/native-tools.js";
 import { buildZodArgs } from "./zod-schema.js";
 import {
@@ -426,10 +426,10 @@ export const EverosPlugin = async (pluginCtx = {}) => {
     return normalized;
   }
 
-  async function finishControl(message) {
+  async function finishControl(message, title = "EverOS") {
     try {
       await clientApi?.tui?.showToast?.({
-        body: { title: "EverOS", message, variant: "info", duration: 15000 },
+        body: { title, message, variant: "info", duration: 15000 },
         signal: deadline(COMMAND_DEADLINE_MS),
       });
     } catch (error) { debug(`command receipt unavailable: ${error.message}`); }
@@ -469,6 +469,23 @@ export const EverosPlugin = async (pluginCtx = {}) => {
   }
 
 
+  async function guardHandoff(name, args, sessionId, config) {
+    const tool = normalizeToolName(name);
+    if (!/^task(?:_|$)/.test(tool)) return;
+    const target = parseHandoffPrompt(sessionState.get(sessionId)?.lastPrompt);
+    if (!target) return;
+    const before = readStateDetail(config.dataDir, sessionId).state?.handoffReceipt;
+    if (tool === "task" && args.action === "update" && args.status === "in_progress" &&
+        !args.force && !args.owner && args.session === engineSessionIdFor(config.dataDir, sessionId) &&
+        args.id === target.task && args.project_id === target.project &&
+        before?.project === target.project && before.launch?.task !== target.task) {
+      const checked = await verifiedHandoff({ session_id: sessionId, cwd: baseCwd }, config, before, target.task)
+        .catch(() => null);
+      if (checked) return;
+    }
+    throw new Error("EverOS：无法确认本会话、项目、本人收件人、待交接状态或持有人，已停止领取。");
+  }
+
   const hostZod = await resolveHostZod(pluginCtx);
   let tools;
   if (hostZod) {
@@ -487,6 +504,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
           if (role.role === "subagent" && allowedInSubagent && role.unresolved) {
             return "EverOS: could not verify parent session privacy; memory tools are paused.";
           }
+          await guardHandoff(def.name, args, sid, loadConfig(process.env, { readOnly: true }));
           const res = await executeNativeTool(def.name, args, {
             cwd: execCtx.directory ?? baseCwd,
             hostSessionId: sid,
@@ -553,6 +571,31 @@ export const EverosPlugin = async (pluginCtx = {}) => {
       try {
         const sessionId = input.sessionID ?? input.sessionId ?? "default";
         const text = extractText(output?.parts ?? output?.message?.parts ?? input?.parts ?? input?.content ?? "");
+        // Consume only a standalone user request. Never submit the request to
+        // the source model, including when verification or the local UI fails.
+        const parts = output.parts ?? output.message?.parts ?? input.parts;
+        const request = parts?.length === 1 && parts[0].type === "text" &&
+          !parts[0].synthetic && !parts[0].ignored && parseHandoffRequest(parts[0].text);
+        if (request) {
+          let message = "请先核对本人待接手的任务，再用「新会话接手 task:ID」指定一项。原会话未领取。";
+          let title = "EverOS";
+          try {
+            if (nonEmptyId(sessionId) && await isConfirmedPrimarySession(sessionId, input)) {
+              const config = loadConfig(process.env, { readOnly: true });
+              const before = readStateDetail(config.dataDir, sessionId).state?.handoffReceipt;
+              const target = await verifiedHandoff({ session_id: sessionId, cwd: baseCwd }, config, before, request.id);
+              if (target) {
+                title = `EverOS · ${sessionId}`;
+                message = `请在本窗口确认新会话接手。如未弹出选择框，在同目录用 /new 后粘贴：
+${handoffPrompt(target)}`;
+              } else if (!request.id && before?.ids?.length > 1) {
+                title = `EverOS · ${sessionId}`;
+                message = "有多项交接，请选择一项，或在「新会话接手」后指定任务编号。";
+              }
+            }
+          } catch { /* Keep the source turn stopped even on connection errors. */ }
+          return await finishControl(message, title);
+        }
         const earlyCmd = text ? parseCommand(text) : null;
         const isSetupCmd = ["profile", "confirm", "web"].includes(earlyCmd?.name);
         const isPrivateMsg = Boolean(text && (isSetupCmd || (privateInput(text) && !invitationForAssistant(text))));
@@ -692,6 +735,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         primary: role.role === "primary", parentSession: role.parentSession,
       });
       if (deny) throw new Error(deny);
+      await guardHandoff(name, output?.args ?? input.args ?? {}, sessionId, config);
     },
 
     event: async ({ event } = {}) => {

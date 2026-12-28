@@ -8,10 +8,10 @@ import {
   firstCleanupStartIndex,
 } from "../generic/generic-transcript.js";
 import { parseTimestampMs, toEverosTurnMessages } from "../generic/generic-turn.js";
-import { sessionNotice } from "../../../core/tools/notice.js";
+import { handoffPrompt, parseHandoffRequest, sessionNotice, verifiedHandoff } from "../../../core/tools/notice.js";
 import { recall } from "../../../core/memory/recall.js";
 import { finishRecording, recordLive } from "../../../core/memory/recording.js";
-import { pruneState, readStateDetail, recordTurnAuth } from "#everos/session-store";
+import { connectionKey, pruneState, readStateDetail, recordTurnAuth } from "#everos/session-store";
 import { checkToolAllowed, isEverosToolName } from "../generic/tool-guard-core.js";
 import { executeNativeTool, NATIVE_TOOLS } from "../generic/native-tools.js";
 import { clearSessionHistory, recordCompaction, rememberTurn, replaceHostBranch, scanCompactions, scanToTaggedMessages } from "./transcript.js";
@@ -23,12 +23,13 @@ import {
  * EverOS 2.0 native Pi Coding Agent extension (zero external dependencies, Node 20+ ESM).
  *
  * Wired hooks & APIs:
+ * - `session_start`: show pending handoffs in trusted terminal sessions
  * - `before_agent_start`: session notice + EverOS memory recall -> `{ systemPrompt }`
  * - `tool_call`: enforces `/everos personal`, scope isolation, and fail-closed tool guard
  * - `agent_end`: writes completed turn from `event.messages` + updates privacy-safe `before`
  * - `session_compact`: records the persisted compaction, resets local ledger, and seals session
  * - `session_shutdown`: seals session + ends activity
- * - `registerCommand("everos", ...)`: `/everos status|off|on|personal|sync`
+ * - `registerCommand("everos", ...)`: `/everos status|off|on|personal|sync|handoff-new`
  * - `registerTool(...)`: full consolidated EverOS native toolset (memory, governance, collab, and workspace tools)
  */
 export default function everosPiExtension(pi) {
@@ -64,6 +65,80 @@ export default function everosPiExtension(pi) {
   const debug = (msg) => {
     if (loadConfig(process.env, { readOnly: true }).debug) process.stderr.write(`[everos:pi] ${msg}\n`);
   };
+
+  const visibleSession = ctx => ctx.mode === "tui" && ctx.hasUI && ctx.isProjectTrusted?.() === true &&
+    ctx.cwd && ctx.sessionManager?.getSessionId?.() && !isSubagentContext(ctx);
+  const handoffInput = ctx => ({ session_id: sessionIdOf(ctx), cwd: ctx.cwd });
+  const unavailable = "EverOS：无法确认唯一的待接手任务。请核对账号和项目，有多条时请用 /everos handoff-new task:任务ID。";
+
+  // The first command may run before the first model turn. Only a trusted
+  // terminal can show this notice. Re-fetch model context at turn time so a
+  // change of connection or recording scope cannot replay an old overview.
+  pi.on("session_start", async (event = {}, ctx = {}) => {
+    if (isSubagentContext(ctx, event) || !visibleSession(ctx)) return;
+    try {
+      const config = loadConfig(process.env, { readOnly: true });
+      if (!isConnected(config)) return;
+      const notice = await sessionNotice(handoffInput(ctx), {config, debug, nativeOnly:true, startupDisplay:true});
+      if (notice?.handoffSnapshot && config.isCurrent?.() !== false) {
+        ctx.ui.notify(notice.message.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ""), "info");
+      }
+    } catch { debug("Pi startup handoff unavailable"); }
+  });
+
+  let switching = false;
+  async function openHandoff(ctx, id, manual = false) {
+    if (switching) return;
+    switching = true;
+    let switched = false;
+    let fallback = unavailable;
+    try {
+      const source = handoffInput(ctx);
+      const config = loadConfig(process.env, { readOnly: true });
+      const key = connectionKey(config);
+      let before = readStateDetail(config.dataDir, source.session_id).state.handoffReceipt;
+      const canSwitch = !manual && visibleSession(ctx) && typeof ctx.newSession === "function" &&
+        typeof ctx.waitForIdle === "function";
+      if (canSwitch) await ctx.waitForIdle();
+      // Older clients may receive the command before any startup event.
+      if (!before && !canSwitch && isConnected(config) && ctx.isProjectTrusted?.() !== false) {
+        before = (await sessionNotice(source, {config, debug, nativeOnly:true})).handoffSnapshot;
+      }
+      const target = await verifiedHandoff(source, config, before, id);
+      if (!target) return ctx.ui?.notify?.(unavailable, "warning");
+      const prompt = handoffPrompt(target);
+      fallback = "EverOS：请在同一项目用 /new 新建对话，再发送以下内容。\n" + prompt;
+      if (!canSwitch || !visibleSession(ctx) || ctx.cwd !== source.cwd || sessionIdOf(ctx) !== source.session_id ||
+          ctx.isIdle?.() === false) return ctx.ui?.notify?.(fallback, "info");
+      const result = await ctx.newSession({
+        // Pi has retired the previous extension and called session_start on
+        // the replacement. Only this callback's context can address it.
+        withSession: async fresh => {
+          if (switched) return;
+          switched = true;
+          try {
+            const next = loadConfig(process.env, { readOnly: true });
+            if (!visibleSession(fresh) || fresh.cwd !== source.cwd || sessionIdOf(fresh) === source.session_id ||
+                connectionKey(next) !== key ||
+                !await verifiedHandoff(handoffInput(fresh), next, before, target.task)) {
+              return fresh.ui?.notify?.(unavailable, "warning");
+            }
+            if (typeof fresh.sendUserMessage !== "function" || fresh.isIdle?.() === false ||
+                fresh.sessionManager.getBranch?.().some(entry => entry.type === "message")) {
+              return fresh.ui?.notify?.(fallback, "warning");
+            }
+            try { await fresh.sendUserMessage(prompt); }
+            catch { fresh.ui?.notify?.("EverOS：请先确认新会话是否已收到指令，避免重复领取。\n" + prompt, "warning"); }
+          } catch { fresh.ui?.notify?.(unavailable, "warning"); }
+        },
+      });
+      if (result?.cancelled) ctx.ui.notify("EverOS：已取消新会话接手，原会话未领取。", "info");
+    } catch {
+      if (!switched) ctx.ui?.notify?.(fallback, "warning");
+    } finally {
+      switching = false;
+    }
+  }
 
   const loadHostHistory = (ctx) => {
     if (typeof ctx?.sessionManager?.getBranch !== "function") throw new Error("Pi complete session history is unavailable; nothing was synced or enabled");
@@ -111,10 +186,15 @@ export default function everosPiExtension(pi) {
 
   if (typeof pi.registerCommand === "function") {
     pi.registerCommand("everos", {
-      description: "EverOS memory controls: /everos status | profile list | confirm <code> | off | on | personal | sync | web [code]",
+      description: "EverOS: /everos status | profile list | confirm <code> | off | on | personal | sync | web [code] | handoff-new [task:ID]",
       async handler(args, ctx) {
         const sessionId = sessionIdOf(ctx);
         const text = `/everos ${String(args ?? "").trim()}`.trim();
+        if (/^\/everos handoff-new(?:\s|$)/.test(text)) {
+          const request = /^\/everos handoff-new(?:[ \t]+(?:task:)?([A-Za-z0-9_-]{1,64}))?$/.exec(text);
+          if (!request || isSubagentContext(ctx)) return ctx.ui?.notify?.(unavailable, "warning");
+          return openHandoff(ctx, request[1] ?? null);
+        }
         const cmd = parseCommand(text) ?? { name: "status", arg: "" };
         const subagent = isSubagentContext(ctx);
         if (subagent && cmd.name !== "off" && cmd.name !== "status") {
@@ -154,6 +234,25 @@ export default function everosPiExtension(pi) {
   // model turn. A message injected by another extension is not user consent.
   pi.on("input", async (event = {}, ctx = {}) => {
     const text = String(event.text ?? "").trim();
+    const request = parseHandoffRequest(text);
+    const command = /^\/everos handoff-new(?:[ \t]+task:([A-Za-z0-9_-]{1,64}))?$/.exec(text);
+    if (request || command) {
+      if (isSubagentContext(ctx, event) || event.images?.length) return { action:"handled" };
+      if (command && event.source === "extension") {
+        // Older Pi releases ignore expandPromptTemplates. Keep the literal
+        // command out of the model turn and give the manual fallback.
+        await openHandoff(ctx, command[1] ?? null, true);
+      } else if (request && event.source === "interactive") {
+        if (visibleSession(ctx) && typeof pi.sendUserMessage === "function" && typeof pi.registerCommand === "function") {
+          const suffix = request.id ? " task:" + request.id : "";
+          try { pi.sendUserMessage("/everos handoff-new" + suffix, {expandPromptTemplates:true}); }
+          catch { await openHandoff(ctx, request.id, true); }
+        } else {
+          await openHandoff(ctx, request.id, true);
+        }
+      }
+      return { action:"handled" };
+    }
     const cmd = parseCommand(text);
     const isSetupCmd = ["profile", "confirm", "web"].includes(cmd?.name);
     if (!isSetupCmd && !privateInput(text)) return;

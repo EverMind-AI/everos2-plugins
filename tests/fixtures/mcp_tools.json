@@ -286,12 +286,15 @@
       "name": "task_handoff",
       "input_schema": {
         "properties": {
+          "action": {},
           "branch": {},
+          "commit": {},
           "dropped": {},
           "files": {},
           "id": {},
           "next": {},
           "project_id": {},
+          "reason": {},
           "release_session": {},
           "session": {},
           "summary": {},

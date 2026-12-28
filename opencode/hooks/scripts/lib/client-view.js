@@ -7,7 +7,7 @@ const operations = [
   "linkDir", "server",
   "status", "openSession", "getSession", "getProject", "add", "consolidate",
   "getTask", "createImport", "getImport", "listImports", "updateImport", "reportActivity", "endActivity",
-  "navigation", "search", "listMemories", "getProfile", "putDocument",
+  "navigation", "handoffTask", "search", "listMemories", "getProfile", "putDocument",
 ];
 
 export function memoryOperations(client) {

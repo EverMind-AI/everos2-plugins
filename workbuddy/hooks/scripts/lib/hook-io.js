@@ -4,6 +4,7 @@ import { sessionEvent } from "./host-input.js";
 import { runHook as runBaseHook } from "./base-hook-io.js";
 import { parseCommand } from "./command-input.js";
 import { privateInput } from "./private-input.js";
+import { routeHandoff } from "./mcp-client.js";
 import { userText } from "./transcript.js";
 
 const isWorkspace = cwd => typeof cwd === "string" && path.isAbsolute(cwd) && path.resolve(cwd) !== "/";
@@ -30,6 +31,10 @@ export function runHook(event, handler) {
     if (!sessionEvent(input).primary && ["SessionStart", "Stop", "SessionEnd", "PreCompact"].includes(event)) {
       ctx.debug(`${event}: skipping subagent session`);
       return undefined;
+    }
+    if (event === "UserPromptSubmit") {
+      const handoff = await routeHandoff(input, ctx.config);
+      if (handoff) return handoff;
     }
     if (isWorkspace(input.cwd) || !["SessionStart", "UserPromptSubmit", "Stop"].includes(event)) {
       return handler(input, ctx);

@@ -3,29 +3,29 @@
 export const hosts = {
   codex: {
     name: "Codex", prefix: "$everos:", controls: true, filterSetup: true, builtinBrowser: true,
-    mcpClient: true, root: ["hook-status"], hooks: ["capture", "recall", "session-start"], stop: true, local: ["native-memory"],
+    mcpClient: true, root: ["hook-status"], hooks: ["capture", "recall", "session-start"], stop: true, local: ["native-memory", "handoff-window"],
   },
   "claude-code": {
     name: "Claude Code", prefix: "/everos:", controls: true, filterSetup: true,
-    mcpClient: true, hooks: ["artifact", "recall"], stop: true, prompt: true, transcript: "hooks/prompt-transcript",
+    mcpClient: true, hooks: ["artifact", "recall"], local: ["new-chat"], stop: true, prompt: true, transcript: "hooks/prompt-transcript",
   },
   cursor: {
     name: "Cursor", prefix: "/everos:", generic: true,
-    hooks: ["capture", "flush", "recall", "session-start", "tool-guard"], local: ["hook-io", "latest"],
+    hooks: ["capture", "flush", "recall", "session-start", "tool-guard"], local: ["hook-io", "latest", "new-chat"],
   },
   antigravity: {
     name: "Antigravity", prefix: "/everos-", generic: true,
-    hooks: ["capture", "recall", "session-start", "tool-guard"], local: ["hook-io"],
+    hooks: ["capture", "recall", "session-start", "tool-guard"], local: ["hook-io", "new-chat"],
   },
   opencode: {
-    name: "OpenCode", prefix: "/everos:", generic: true, native: true, root: ["index"], local: ["zod-schema"],
+    name: "OpenCode", prefix: "/everos:", generic: true, native: true, root: ["index", "tui", "tui-verify"], local: ["zod-schema"],
   },
   pi: {
     name: "Pi", prefix: "/everos ", generic: true, native: true, embedded: true, root: ["index"], local: ["history-ids"],
   },
   dsh: { name: "DSH", prefix: "/everos-", generic: true, native: true, root: ["index"] },
   workbuddy: {
-    name: "WorkBuddy", prefix: "everos ", filterSetup: true, foregroundHistory: true, managed: true,
+    name: "WorkBuddy", mcpClient: true, prefix: "everos ", filterSetup: true, foregroundHistory: true, managed: true,
     hooks: ["recall"], stop: true, prompt: true, wrapIO: true, genericReader: true, local: ["shared"],
   },
   doubaowork: {
@@ -34,8 +34,8 @@ export const hosts = {
     local: ["trajectory.mjs"], transcript: "hooks/prompt-transcript",
   },
   qwenwork: {
-    name: "QwenWork", prefix: "everos ", filterSetup: true, foregroundHistory: true, managed: true,
-    hooks: ["recall"], stop: true, prompt: true, bilingualSkills: true, local: ["flash.mjs"], baseTranscript: "hooks/prompt-transcript",
+    name: "QwenWork", mcpClient: true, wrapIO: true, prefix: "everos ", filterSetup: true, foregroundHistory: true, managed: true,
+    hooks: ["recall"], stop: true, prompt: true, bilingualSkills: true, local: ["flash.mjs", "new-chat"], baseTranscript: "hooks/prompt-transcript",
   },
 };
 export const assistants = { ...hosts, hermes: { name: "Hermes", prefix: "/everos:" } };
@@ -121,6 +121,7 @@ export function entries(host) {
     if (!options.embedded) {
       items.set("mcp.js", "adapters/hosts/mcp/mcp.js");
       items.set(lib + "mcp-context.js", "adapters/hosts/mcp/mcp-context.js");
+      if (!hosts[host].mcpClient || hosts[host].managed) items.set(lib + "relay.js", "adapters/hosts/mcp/relay.js");
       const client = hosts[host].mcpClient ? host : "mcp";
       items.set(lib + "mcp-client.js", "adapters/hosts/" + client + "/mcp-client.js");
       if (!hosts[host].managed) items.set("hooks/node.sh", "adapters/hosts/mcp/node.sh");

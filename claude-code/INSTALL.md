@@ -61,3 +61,26 @@ when available. Leave permission reviews to the user.
 
 Recheck step 3. Never launch a separate MCP client, write an invitation
 file or script, or repeat an application. Resume from status first.
+
+## Accept a handoff in a new conversation
+
+If another topic is in progress, choose where to continue. Send
+`新对话接手`, `新会话接手` or `新对话接受` on its own. With several pending
+tasks, include the ID shown in the notice, for example `新对话接手 task:t1`.
+Use `就在这里接手` to stay in the current conversation.
+
+On a local Mac using the default Claude profile, EverOS asks Terminal to
+start [an interactive Claude Code session](https://code.claude.com/docs/en/cli-reference)
+in the same directory. The first message contains a fixed request and
+the verified project and task IDs. The original turn stops without taking
+the task. Check the new terminal for any trust or approval prompts.
+
+If automatic launch is unavailable, use the displayed `claude` command
+in a new terminal in the same directory. In the
+[Desktop Code tab](https://code.claude.com/docs/en/desktop#work-in-parallel-with-sessions),
+choose **New session**, select the same local folder and send the text
+inside the command’s quotes. The `--desktop` flag cannot pass a first message.
+Use the same account and an enabled EverOS installation. Check
+[`UserPromptSubmit` and `PreToolUse`](https://code.claude.com/docs/en/hooks)
+in `/hooks` if verification fails. The new session must confirm the project,
+recipient, pending status and absence of a holder before taking the task.

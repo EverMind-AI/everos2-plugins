@@ -593,6 +593,7 @@ var operations = [
   "reportActivity",
   "endActivity",
   "navigation",
+  "handoffTask",
   "search",
   "listMemories",
   "getProfile",
@@ -723,6 +724,7 @@ var CONNECTION_SCOPED_KEYS = [
   "intent",
   "live",
   "liveShown",
+  "handoffReceipt",
   "writeMode",
   "engineStatus",
   "compactionGen",
@@ -813,6 +815,18 @@ function parseSyncIntent(raw) {
     ...Number.isInteger(raw.ownerPrivacyGen) && raw.ownerPrivacyGen >= 0 ? { ownerPrivacyGen: raw.ownerPrivacyGen } : {}
   };
 }
+function parseHandoffReceipt(raw) {
+  const valid = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+  if (!isPlainObject(raw) || !valid(raw.subject) || !valid(raw.project) || !Array.isArray(raw.ids) || !raw.ids.length || !raw.ids.every(valid)) return null;
+  const { subject, project, ids, launch: launch2 } = raw;
+  const out = { subject, project, ids };
+  if (isPlainObject(launch2) && ids.includes(launch2.task) && Number.isSafeInteger(launch2.at)) {
+    out.launch = { task: launch2.task, at: launch2.at };
+    if (valid(launch2.thread)) out.launch.thread = launch2.thread;
+    if (valid(launch2.prompt)) out.launch.prompt = launch2.prompt;
+  }
+  return out;
+}
 function parseConnectionFields(raw) {
   const bound = isPlainObject(raw?.boundProject) && typeof raw.boundProject.id === "string" && raw.boundProject.id.trim();
   const destination2 = ["auto", "personal", "project"].includes(raw?.destination) ? raw.destination : raw?.destination === void 0 && bound ? "project" : "auto";
@@ -824,9 +838,11 @@ function parseConnectionFields(raw) {
   const engineCompactionCount = Number.isInteger(raw?.engineCompactionCount) && raw.engineCompactionCount >= engineCompactions.length ? raw.engineCompactionCount : engineCompactions.length;
   const transcriptCursor = parseCursor(raw?.transcriptCursor);
   const syncIntent = parseSyncIntent(raw?.syncIntent);
+  const handoffReceipt = parseHandoffReceipt(raw?.handoffReceipt);
   const committedMessageIds = stringList(raw?.committedMessageIds, STATE_MAX_COMMITTED_IDS);
   return {
     destination: destination2,
+    ...handoffReceipt ? { handoffReceipt } : {},
     ...raw?.initialProject === null || typeof raw?.initialProject === "string" && raw.initialProject ? { initialProject: raw.initialProject } : {},
     ...destination2 === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {},
     ...destination2 === "auto" && raw?.autoConfirmed === true ? { autoConfirmed: true } : {},
@@ -1651,6 +1667,9 @@ function createClient(config) {
     navigation(projectId, session, signal) {
       const qs = session ? `?session=${encodeURIComponent(session)}` : "";
       return call("GET", `/collab/projects/${encodeURIComponent(projectId)}/navigation${qs}`, void 0, signal);
+    },
+    handoffTask(id, signal) {
+      return call("GET", `/collab/tasks/${encodeURIComponent(id)}`, void 0, signal);
     },
     search(body, signal) {
       return call("POST", "/memories/search", body, signal);
@@ -3010,6 +3029,7 @@ async function inspectCodexTranscript(filePath) {
     if (entry?.type !== "session_meta") return { isSubagent: false, parentSessionId: null, readError: false };
     return {
       isSubagent: isSubagentSessionMeta(entry.payload),
+      ...entry.payload?.source === "cli" ? { surface: "cli" } : {},
       parentSessionId: parentSessionFromMeta(entry.payload),
       readError: false
     };
@@ -3030,6 +3050,7 @@ async function inspectSubagentTranscript(filePath, input, directParentId = null)
       isSubagent: false,
       parentSessionId: null,
       parentSessions: null,
+      ...info.surface ? { surface: info.surface } : {},
       unresolved: Boolean(info.readError),
       unresolvedParents: false
     };
@@ -5380,7 +5401,7 @@ var hosts = {
     root: ["hook-status"],
     hooks: ["capture", "recall", "session-start"],
     stop: true,
-    local: ["native-memory"]
+    local: ["native-memory", "handoff-window"]
   },
   "claude-code": {
     name: "Claude Code",
@@ -5389,6 +5410,7 @@ var hosts = {
     filterSetup: true,
     mcpClient: true,
     hooks: ["artifact", "recall"],
+    local: ["new-chat"],
     stop: true,
     prompt: true,
     transcript: "hooks/prompt-transcript"
@@ -5398,21 +5420,21 @@ var hosts = {
     prefix: "/everos:",
     generic: true,
     hooks: ["capture", "flush", "recall", "session-start", "tool-guard"],
-    local: ["hook-io", "latest"]
+    local: ["hook-io", "latest", "new-chat"]
   },
   antigravity: {
     name: "Antigravity",
     prefix: "/everos-",
     generic: true,
     hooks: ["capture", "recall", "session-start", "tool-guard"],
-    local: ["hook-io"]
+    local: ["hook-io", "new-chat"]
   },
   opencode: {
     name: "OpenCode",
     prefix: "/everos:",
     generic: true,
     native: true,
-    root: ["index"],
+    root: ["index", "tui", "tui-verify"],
     local: ["zod-schema"]
   },
   pi: {
@@ -5427,6 +5449,7 @@ var hosts = {
   dsh: { name: "DSH", prefix: "/everos-", generic: true, native: true, root: ["index"] },
   workbuddy: {
     name: "WorkBuddy",
+    mcpClient: true,
     prefix: "everos ",
     filterSetup: true,
     foregroundHistory: true,
@@ -5453,6 +5476,8 @@ var hosts = {
   },
   qwenwork: {
     name: "QwenWork",
+    mcpClient: true,
+    wrapIO: true,
     prefix: "everos ",
     filterSetup: true,
     foregroundHistory: true,
@@ -5461,7 +5486,7 @@ var hosts = {
     stop: true,
     prompt: true,
     bilingualSkills: true,
-    local: ["flash.mjs"],
+    local: ["flash.mjs", "new-chat"],
     baseTranscript: "hooks/prompt-transcript"
   }
 };

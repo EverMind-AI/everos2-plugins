@@ -3,6 +3,7 @@ import { loadConfig } from "./lib/config.js";
 import { captureEnabled } from "./lib/session-policy.js";
 import { sessionEvent } from "./lib/host-input.js";
 import { runHook } from "./lib/hook-io.js";
+import { routeHandoff } from "./lib/new-chat.js";
 import { parseCommand } from "./lib/commands.js";
 import { invitationForAssistant, privateInput } from "./lib/private-input.js";
 import { recall } from "./lib/recall.js";
@@ -10,6 +11,8 @@ import { readStateDetail, updateState } from "./lib/state.js";
 
 runHook("beforeSubmitPrompt", async (input, ctx) => {
   const prompt = (input.prompt ?? "").trim();
+  const handoff = await routeHandoff(input, ctx.config);
+  if (handoff) return handoff;
   const cmd = prompt ? parseCommand(prompt) : null;
   const isSetupCmd = ["profile", "confirm", "web"].includes(cmd?.name);
   const isPrivate = Boolean(prompt && (isSetupCmd || (privateInput(prompt) && !invitationForAssistant(prompt))));
