@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const KEY = "evk_test_key";
 // the memory tools the engine lists to every caller over MCP
-export const MCP_TOOLS = ["memory_search", "memory_get", "memory_correct", "raw_read", "session_open", "session_append"];
+export const MCP_TOOLS = ["memory_search", "read", "memory_get", "memory_correct", "raw_read", "session_open", "session_append"];
 
 /** An address nothing listens on: a port bound and released (fetch blocks well-known ports like 9 outright). */
 export async function deadUrl() {

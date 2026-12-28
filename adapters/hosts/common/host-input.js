@@ -1,5 +1,13 @@
 import { parseSetupText } from "#everos/input-format";
 
+// Only read locale hints on the host envelope, never user text or tool arguments.
+export function hostLocale(...sources) {
+  for (const s of sources) {
+    const hint = s?.uiLanguage ?? s?.ui_language ?? s?.uiLocale ?? s?.ui_locale ?? s?.locale ?? s?._meta?.["openai/locale"];
+    if (typeof hint === "string" && hint.trim()) return hint;
+  }
+}
+
 // Codex Desktop / IDE serializes a picked $ skill chip as a Markdown link:
 //   [$everos:off](/path/to/skills/off/SKILL.md)
 //   [$everos:off?label=Everos%3A+Off&icon=...](/path/to/skills/off/SKILL.md)
@@ -120,6 +128,7 @@ export function setupEvent(input) {
 // require a genuine host session. Missing identifiers cannot grant access.
 export function sessionEvent(input = {}) {
   return {
+    locale: hostLocale(input),
     prompt: input.prompt ?? "", turn: input.prompt_id ?? input.turn_id ?? null,
     id: input.session_id, transcript: input.transcript_path, cwd: input.cwd,
     primary: isPrimaryInput(input),

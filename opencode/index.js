@@ -17,7 +17,8 @@ import { recall } from "./hooks/scripts/lib/recall.js";
 import { finishRecording, recordLive } from "./hooks/scripts/lib/recording.js";
 import { connectionKey, pruneState, readStateDetail, recordTurnAuth } from "./hooks/scripts/lib/state.js";
 import { checkToolAllowed, isEverosToolName, isSubagentAllowedTool } from "./hooks/scripts/lib/tool-guard-core.js";
-import { executeNativeTool, NATIVE_TOOLS } from "./hooks/scripts/lib/native-tools.js";
+import { hostLocale } from "./hooks/scripts/lib/host-input.js";
+import { executeNativeTool, nativeTools } from "./hooks/scripts/lib/native-tools.js";
 import { buildZodArgs } from "./hooks/scripts/lib/zod-schema.js";
 import {
   clearSessionBuffer,
@@ -473,7 +474,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
   let tools;
   if (hostZod) {
     tools = {};
-    for (const def of NATIVE_TOOLS) {
+    for (const def of nativeTools(hostLocale(pluginCtx))) {
       tools[def.name] = {
         description: def.description,
         args: buildZodArgs(hostZod, def.parameters),
@@ -642,11 +643,12 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         }
         const config = loadConfig();
         const mem = getCtx(sessionId);
+        const locale = hostLocale(input, pluginCtx);
         if (!Array.isArray(output.system)) output.system = [];
 
         if (!mem.noticed) {
           mem.noticed = true;
-          const notice = await sessionNotice({ session_id: sessionId, cwd: baseCwd }, { config, debug, nativeOnly: true });
+          const notice = await sessionNotice({ session_id: sessionId, locale, cwd: baseCwd }, { config, debug, nativeOnly: true });
           if (notice?.message) output.system.push(notice.message);
           if (notice?.context) output.system.push(notice.context);
         }
@@ -661,6 +663,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
             {
               session_id: sessionId,
               cwd: baseCwd,
+              locale,
               prompt: mem.lastPrompt,
               prompt_id: mem.lastTurnId,
               transcript_path: sessionId,

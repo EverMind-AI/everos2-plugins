@@ -37,8 +37,10 @@ import { fileURLToPath } from "node:url";
 import { authorizeTool, isSubagentAllowedTool, toolPrivacyChanged, toolPrivacySnapshot } from "../../../core/tools/tool-access.js";
 import { projectToolInput } from "../../../core/project/project-tools.js";
 import { resolveAnchors } from "../../../core/project/anchors.js";
-import { loadConfig } from "#everos/configuration";
+import { loadConfig, resolvePromptLang } from "#everos/configuration";
+import { hostLocale } from "#everos/host-input";
 import { forwardMcp, isMissingCallingSession, mcpFailure } from "#everos/transport";
+import { MEMORY_FEEDBACK } from "../../../core/memory/feedback.js";
 import { AGENT_NAME } from "../../../ports/constants.js";
 import { switchPrompts } from "../common/switch-prompt.js";
 import { JOIN_TOOL, SCOPE_TOOL, SESSION_PROJECT_TOOL } from "../../../core/onboarding/onboarding-tools.js";
@@ -292,7 +294,7 @@ function answerLocally(message, reason = null, baseline = configSignature()) {
 }
 
 // Generic MCP client names do not distinguish desktop from the terminal.
-let clientInfo;
+let clientInfo, clientLocale;
 async function hookReview(config, meta, observed) {
   const trust = await mcpClient.inspectHooks?.(config, clientInfo, mcpContext.workspace(meta, usableWorkspaceDir));
   return inspectAutomation(config, trust, observed);
@@ -343,7 +345,10 @@ input.on("line", async (line) => {
   const message = messageOf(line);
   if (!message || (message.method === "tools/call" && message.id == null)) return;
   if (prompts.receive(message)) return;
-  if (message?.method === "initialize" && !initialized) clientInfo = message.params?.clientInfo;
+  if (message?.method === "initialize" && !initialized) {
+    clientInfo = message.params?.clientInfo;
+    clientLocale = hostLocale(clientInfo, message.params);
+  }
   if (message?.method === "notifications/initialized") {
     initialized = true;
   }
@@ -679,10 +684,15 @@ input.on("line", async (line) => {
       if (message?.method === "tools/list" && Array.isArray(answer.result?.tools)) {
         const filtered = answer.result.tools.filter((tool) => !HIDDEN_TOOLS.has(tool.name) && ![JOIN_TOOL.name,SCOPE_TOOL.name,SESSION_PROJECT_TOOL.name,"everos_project_history"].includes(tool.name) && !isWorkspaceTool(tool.name));
         if (!stdinClosed) watchForProject(filtered.some(tool => tool.name === "board") ? null : toolRefreshFile(cfg.dataDir));
-        const search = filtered.find((tool) => tool.name === "memory_search");
-        if (search) {
-          search.inputSchema = SEARCH_SCHEMA;
-          search.description = [PERSONAL_SEARCH_GUIDANCE, search.description].filter(Boolean).join(" ");
+        const lang = resolvePromptLang(cfg.lang, hostLocale(message.params) ?? clientLocale);
+        const guidance = MEMORY_FEEDBACK[lang].tools;
+        for (const tool of filtered) {
+          if (tool.name === "memory_search") {
+            tool.inputSchema = SEARCH_SCHEMA;
+            tool.description = [PERSONAL_SEARCH_GUIDANCE, tool.description, guidance].filter(Boolean).join(" ");
+          } else if (tool.name === "read" || tool.name === "current" || tool.name === "navigation") {
+            tool.description = [tool.description, guidance].filter(Boolean).join(" ");
+          }
         }
         const projectHistory = await historyTool();
         answer.result.tools = [...filtered, JOIN_TOOL, STATUS_TOOL, SCOPE_TOOL, SESSION_PROJECT_TOOL, ...PROJECT_TOOLS, ...(projectHistory ? [projectHistory.tool] : [])];

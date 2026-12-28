@@ -139,6 +139,17 @@ explicit lookups. Its prompt hook cannot inject search results.
   timeout even when the search returns HTTP 200. It still delivers available
   results and marks them as potentially incomplete. A completed search with no
   matches stays silent by default. Hermes exposes the outcome in `recall_status()`.
+- **How memory influenced a decision.** A recall notice tells you what the
+  assistant received. When a past detail changes a decision or check, the
+  assistant should explain it once beside that step in a plan, progress
+  update or reply. For example, “**You mentioned the chart will be printed
+  in black and white**, so I’ll use different line styles.” In Markdown,
+  the bold text in that item identifies the remembered detail and its
+  source or timing. A new risk or trade-off may warrant another mention.
+  The assistant should omit unused or overridden memories, private details
+  and internal IDs. It should preserve strict output formats and keep these
+  explanations out of text written for others. The explanation comes from
+  the assistant. The plugin cannot verify which memories it used.
 - **Fail-open.** Every hook exits 0 and stays silent on error, except one
   warning line per session: "memory is off" when the session starts without
   the engine, or "this prompt goes without memories" when a prompt's recall
@@ -363,8 +374,22 @@ on every hook/turn, no restart needed; override its path with `EVEROS_PLUGIN_CON
 | `memory` | `"all"`, `"agent_memory"` | `"all"` | Both modes recall with `top_k: 100` and a default 15 s recall deadline. `all` includes profiles and team records. `agent_memory` opens new sessions with `mode: "work"`, requests only its five memory types on the Work track, and omits profiles, team guidance, git activity and live work. Both preserve project attribution and explicit sync. |
 | `tier` | `"light"`, `"medium"`, `"heavy"` | `"medium"` | Retrieval tier for automatic recall and manual search. |
 | `track` | `"chat"`, `"work"` | `"work"` | Search track, independent of personal or project scope. |
-| `lang` | `"auto"`, `"zh"`, `"en"` | `"auto"` | Template language for AgentMemory XML headings/dates. `"auto"` detects Chinese vs English from AgentMemory items (falling back to the current prompt). |
+| `lang` | `"auto"`, `"zh"`, `"en"` | `"auto"` | Language for memory feedback instructions and AgentMemory XML headings and dates. See below for how `"auto"` works. |
 | `consolidate_auto` | `true`, `false` | `true` | Automatically triggers `POST /api/v3/memories/consolidate` when the caller's newly extracted leaf memories (`state`, `experience`, `constraint` — excluding container nodes and consolidation outputs) reach `consolidate_count` (default `200`), or reach `consolidate_idle_count` (default `30`) after strictly more than `consolidate_idle_ms` (default 4 hours) with no recorded activity across hosts (`~/.config/everos2/consolidate-state.json`). |
+
+For feedback instructions, `EVEROS_PLUGIN_LANG` overrides `lang`. In `auto`
+mode the plugin uses a supported interface locale supplied by the host,
+then the plugin process locale (`LC_ALL`, `LC_MESSAGES`, `LANG`, or the runtime
+default), falling back to English. Remote processes may see the server’s
+locale. Set `lang` to `zh` or `en` to select the desired instructions there.
+Session guidance, the short recall reminder and memory tool descriptions
+select one language when they are created. Reopen the session or reload
+tools if the host caches them. Static skills refer to the runtime guidance.
+The assistant should reply in the language you request or otherwise match
+your message, regardless of the instruction language.
+
+For AgentMemory XML headings and dates, `auto` still checks the recalled
+AgentMemory text first and falls back to the current prompt.
 
 The plugins share search defaults. Set `EVEROS_PLUGIN_TIER` or `EVEROS_PLUGIN_TRACK` to override the file. Invalid settings fall back to the built-in defaults. A manual call can override either value for one search, for example `memory_search(query="release plan", tier="heavy", track="work", project_id="current")`. Use `everos_memory_search` on native hosts. Omit `project_id` for personal results only. Invalid manual choices are rejected.
 

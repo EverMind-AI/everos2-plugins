@@ -7,7 +7,7 @@ import { isAgentMemoryItem } from "./agent-memory.js";
 import { parseCommand, runCommand } from "../tools/commands.js";
 import { setupRequest } from "../tools/command-input.js";
 import { compactionCountForEngine, observeCompactionsInRecall } from "./compaction.js";
-import { isConnected, resolveLang } from "#everos/configuration";
+import { isConnected, resolveLang, resolvePromptLang } from "#everos/configuration";
 import { supportsWorkQuery, validCachedStatus } from "#everos/capabilities";
 import { createClient, deadline, describeError } from "#everos/memory-client";
 import { automaticDecision, ensureSessionDetail } from "./session.js";
@@ -217,7 +217,7 @@ function beginSearch({ config, debug, sessionId, snapshot, state }) {
   return previousRecalls;
 }
 
-function renderAndCommit({ config, debug, sessionId, snapshot, found, profile, prompt, ownSession }) {
+function renderAndCommit({ config, debug, sessionId, snapshot, found, profile, prompt, ownSession, locale }) {
   // Detect AgentMemory template language strictly from AgentMemory items before
   // falling back to the user prompt, so a #1 English generic hit cannot flip
   // Chinese AgentMemory into English templates.
@@ -225,6 +225,7 @@ function renderAndCommit({ config, debug, sessionId, snapshot, found, profile, p
     ? found.items.filter((i) => isAgentMemoryItem(i)).map((i) => i?.content)
     : [];
   const lang = resolveLang(config.lang, ...agentContents, prompt);
+  const feedbackLang = resolvePromptLang(config.lang, locale);
 
   const renderWithLedger = (ledger) => render(
     found.items,
@@ -235,6 +236,7 @@ function renderAndCommit({ config, debug, sessionId, snapshot, found, profile, p
       ownSession,
       ledger,
       lang,
+      feedbackLang,
     },
   );
 
@@ -577,7 +579,7 @@ export async function recall(input, { config, debug, injectContext = true, prepa
   const timedOut = truncatedBy === "time" || (Array.isArray(degraded) && degraded.includes("deadline"));
   if (Array.isArray(degraded) && degraded.length) debug(`degraded routes: ${degraded.join(", ")}`);
 
-  const rendered = renderAndCommit({ config, debug, sessionId, snapshot, found, profile, prompt, ownSession });
+  const rendered = renderAndCommit({ config, debug, sessionId, snapshot, found, profile, prompt, ownSession, locale: event.locale });
   if (rendered === undefined) return undefined;
   const freshLive = agentOnly || config.track === "chat" ? null : takeLiveWork({ config, sessionId, connKey });
 

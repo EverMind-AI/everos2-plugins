@@ -9,12 +9,13 @@ import { historySkill } from "./installation.js";
 import { statusLine } from "./commands.js";
 import { resumeApplications } from "./claim-credential.js";
 import { transportWarning } from "./onboarding-api.js";
-import { isConnected, loadConfig } from "./config.js";
+import { isConnected, loadConfig, resolvePromptLang } from "./config.js";
 import { maybeConsolidate } from "./consolidate.js";
 import { probeEngineStatus } from "./engine-status.js";
 import { createClient, deadline, describeError } from "./memory-api.js";
 import { neutralizeFenceTokens } from "./render.js";
 import { automaticDecision } from "./session.js";
+import { MEMORY_FEEDBACK } from "./feedback.js";
 import { AGENT_NAME, COMMAND_PREFIX, HISTORY_IMPORT, ME_TIMEOUT_MS } from "./constants.js";
 import {
   connectionKey,
@@ -280,5 +281,8 @@ export async function sessionNotice(input, { config, debug, nativeOnly = false }
     const historyHint = `When the user asks to import recent workspace history, check its progress, or resume an import, read the import-history skill at ${JSON.stringify(historySkill())} and use its bundled script. Importing is optional and requires a confirmed preview.`;
     context = [context, historyHint].filter(Boolean).join("\n\n");
   }
+  // Personal and memory-only sessions can answer directly without loading tools.
+  const lang = resolvePromptLang(config.lang, event.locale);
+  context = [context, MEMORY_FEEDBACK[lang].reply].filter(Boolean).join("\n\n");
   return { message: lines.length ? lines.join("\n") : null, on: true, context };
 }

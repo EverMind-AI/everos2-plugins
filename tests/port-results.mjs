@@ -62,7 +62,7 @@ export async function resultCases(t) {
   return {
     credentials:{...filters, isSetupMessage:text, isMemoryCleanupTool:text, hasMemoryCleanupCall:[event], omitMemoryCleanupTurns:[[]]},
     installation:{pluginVersion:[], historySkill:[], startPersonal:[]},
-    "host-input":{literalInput:text, promptSession:[event], sessionEvent:[event], setupEvent:[event],
+    "host-input":{hostLocale:[{locale:"zh-CN"}], literalInput:text, promptSession:[event], sessionEvent:[event], setupEvent:[event],
       stripHostWrappers:text, unpackCommand:text},
     presentation:{neutralizeFenceTokens:text, render:[[]], renderLive:[[]], summaryLine:[{}]},
     interaction:{askWorkspace:[cancel,{target:serverUrl, action:"init",plan:{}}],
@@ -108,7 +108,8 @@ export async function resultCases(t) {
       load:[file], select:[file,host,env,false], selectLocal:[file,host], update:[file,()=>true],
       withJoinLock:[file,signal,()=>true], withSubmission:[file,'a'.repeat(64),()=>true], write:[file,profile]},
     configuration:{fixedProfile:[env], overrides:[env], isConnected:[cfg], isLoopback:[serverUrl],
-      loadConfig:[env], normalizeUrl:[serverUrl], readJsonObject:[file], resolveLang:["en","hello"]},
+      loadConfig:[env], normalizeUrl:[serverUrl], readJsonObject:[file], resolveLang:["en","hello"],
+      resolvePromptLang:["auto","zh-CN",env]},
     "pairing-store":{loadPairing:[pair],savePairing:[pair,{server:serverUrl,verifier:"private"}]},
     "application-store":{discardApplications:[cfg],pairingPath:[cfg],removePairing:[pair],
       records:[cfg],savePrivate:[note,{}],saveRecords:[cfg,[]]},

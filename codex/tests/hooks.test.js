@@ -126,6 +126,23 @@ test("Codex desktop skill-mention links trigger upload/status switches and leave
   } finally { await engine.close(); }
 });
 
+test("feedback language stays independent of recalled text and prompt language", async () => {
+  const engine = await startFakeEngine({ searchFn: () => ({
+    items: [{ id: "c1", type: "constraint", content: "Older tablets still require compatibility.", why: { route: "constraint", rank: 1 } }],
+    meta: { truncated: null, degraded: [] },
+  }) });
+  const box = sandbox({ url: engine.url, key: KEY, plugin: { lang: "auto" } });
+  try {
+    const input = { session_id: "019a0000-0000-7000-8000-000000000041", cwd: box.home, turn_id: "test-1",
+      hook_event_name: "UserPromptSubmit", prompt: "Should I remove the old API?", uiLanguage: "zh-CN" };
+    const { json } = await runHookScript("hooks/scripts/recall.js", input, { ...box.env, LANG: "en_US" });
+    const block = json.hookSpecificOutput.additionalContext;
+    assert.match(block.split("\n")[1], /记忆不可信/);
+    assert.match(block, /Older tablets still require compatibility/);
+    assert.match(block, /Where recalled work memory disagrees/);
+  } finally { await engine.close(); }
+});
+
 test("recall: the profile shows the caller's profile_item entries cleanly", async () => {
   const engine = await startFakeEngine({
     profileFn: () => [
@@ -146,6 +163,8 @@ test("recall: the profile shows the caller's profile_item entries cleanly", asyn
     assert.equal(profiles[0].query.limit, "200");
     const block = json.hookSpecificOutput.additionalContext;
     assert.ok(block.includes("Profile:\n- Prefers short answers.\n- Works late.\n"), block);
+    assert.match(block.split("\n")[1], /In Markdown bold facts behind a choice/);
+    assert.doesNotMatch(json.systemMessage ?? "", /🧠|用到的记忆/);
     assert.ok(!/user_profile|schema_version|description:/.test(block), block);
   } finally { await engine.close(); }
 });

@@ -17,7 +17,8 @@ import { recall } from "../../../core/memory/recall.js";
 import { finishRecording, recordLive } from "../../../core/memory/recording.js";
 import { connectionKey, pruneState, readStateDetail, recordTurnAuth } from "#everos/session-store";
 import { checkToolAllowed, isEverosToolName, isSubagentAllowedTool } from "../generic/tool-guard-core.js";
-import { executeNativeTool, NATIVE_TOOLS } from "../generic/native-tools.js";
+import { hostLocale } from "#everos/host-input";
+import { executeNativeTool, nativeTools } from "../generic/native-tools.js";
 import { buildZodArgs } from "./zod-schema.js";
 import {
   clearSessionBuffer,
@@ -473,7 +474,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
   let tools;
   if (hostZod) {
     tools = {};
-    for (const def of NATIVE_TOOLS) {
+    for (const def of nativeTools(hostLocale(pluginCtx))) {
       tools[def.name] = {
         description: def.description,
         args: buildZodArgs(hostZod, def.parameters),
@@ -642,11 +643,12 @@ export const EverosPlugin = async (pluginCtx = {}) => {
         }
         const config = loadConfig();
         const mem = getCtx(sessionId);
+        const locale = hostLocale(input, pluginCtx);
         if (!Array.isArray(output.system)) output.system = [];
 
         if (!mem.noticed) {
           mem.noticed = true;
-          const notice = await sessionNotice({ session_id: sessionId, cwd: baseCwd }, { config, debug, nativeOnly: true });
+          const notice = await sessionNotice({ session_id: sessionId, locale, cwd: baseCwd }, { config, debug, nativeOnly: true });
           if (notice?.message) output.system.push(notice.message);
           if (notice?.context) output.system.push(notice.context);
         }
@@ -661,6 +663,7 @@ export const EverosPlugin = async (pluginCtx = {}) => {
             {
               session_id: sessionId,
               cwd: baseCwd,
+              locale,
               prompt: mem.lastPrompt,
               prompt_id: mem.lastTurnId,
               transcript_path: sessionId,

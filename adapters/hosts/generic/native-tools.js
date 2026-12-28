@@ -6,8 +6,9 @@ import { prepareProjectUse, invokeSessionTool } from "../../../core/tools/invoke
 import { resumePairing } from "../interaction/pairing-worker.js";
 import { PROJECT_TOOLS, runWorkspaceTool, STATUS_TOOL } from "../../../core/tools/workspace.js";
 import { joinInstructions } from "../../../core/connection/connect.js";
-import { isConnected, loadConfig } from "#everos/configuration";
+import { isConnected, loadConfig, resolvePromptLang } from "#everos/configuration";
 import { statusLine } from "../../../core/tools/commands.js";
+import { MEMORY_FEEDBACK } from "../../../core/memory/feedback.js";
 import { COMMAND_PREFIX } from "../../../ports/constants.js";
 import { handleInvitation } from "../../../core/onboarding/handle-invitation.js";
 import { effectiveToolState } from "../../../core/tools/tool-access.js";
@@ -16,12 +17,6 @@ import { projectToolInput } from "../../../core/project/project-tools.js";
 import { checkToolAllowed, normalizeToolName } from "./tool-guard-core.js";
 
 resumePairing();
-
-
-function setupHint() {
-  const config = loadConfig(process.env, { readOnly: true });
-  return isConnected(config) ? "" : ` ${joinInstructions(config)}`;
-}
 
 export const NATIVE_TO_MCP = {
   everos_memory_search: "memory_search",
@@ -50,13 +45,13 @@ export const NATIVE_TOOLS = [
   })),
   ...[JOIN_TOOL, STATUS_TOOL, SCOPE_TOOL, SESSION_PROJECT_TOOL].map(({name,description,inputSchema}) => ({
     name, label: name === SESSION_PROJECT_TOOL.name ? "EverOS Session Project" : name === "everos_join" ? "EverOS Join" : name === "everos_status" ? "EverOS Status" : "EverOS Recording Settings",
-    description: description + (name === "everos_join" ? setupHint() : ""), parameters: inputSchema,
+    description, parameters: inputSchema,
   })),
   {
     name: "everos_memory_search",
     label: "EverOS Memory Search",
     description:
-      PERSONAL_SEARCH_GUIDANCE + " Search project knowledge, documents, wiki or decisions with the requested project ID.",
+      `${PERSONAL_SEARCH_GUIDANCE} Search project knowledge, documents, wiki or decisions with the requested project ID.`,
     parameters: SEARCH_SCHEMA,
   },
   {
@@ -172,7 +167,7 @@ export const NATIVE_TOOLS = [
     name: "everos_read",
     label: "EverOS Read",
     description:
-      "Open a cited record: session:<id> (original messages in order), memory:<id>, wiki:<path> (e.g. wiki:index.md), item:<id>, entity:<name>, task:<id_or_title>, source:<id>, or chunk:<id> (or refs for a chunk batch).",
+      `Open a cited record: session:<id> (original messages in order), memory:<id>, wiki:<path> (e.g. wiki:index.md), item:<id>, entity:<name>, task:<id_or_title>, source:<id>, or chunk:<id> (or refs for a chunk batch).`,
     parameters: {
       type: "object",
       properties: {
@@ -193,7 +188,7 @@ export const NATIVE_TOOLS = [
   {
     name: "everos_project_context",
     label: "EverOS Project Context",
-    description: "Read the current project's team rules, open tasks, and shared knowledge pages from EverOS.",
+    description: `Read the current project's team rules, open tasks, and shared knowledge pages from EverOS.`,
     parameters: {
       type: "object",
       properties: {
@@ -260,7 +255,7 @@ export const NATIVE_TOOLS = [
   {
     name: "everos_current",
     label: "EverOS Current Value",
-    description: "Read the settled current value of one property of an entity (entity + attr), with history and open disputes.",
+    description: `Read the settled current value of one property of an entity (entity + attr), with history and open disputes.`,
     parameters: {
       type: "object",
       properties: {
@@ -443,6 +438,21 @@ export const NATIVE_TOOLS = [
     },
   },
 ];
+
+// Bind descriptions at registration. Independent hosts may share this module.
+export function nativeTools(locale) {
+  const config = loadConfig(process.env, { readOnly: true });
+  const guidance = MEMORY_FEEDBACK[resolvePromptLang(config.lang, locale)].tools;
+  return NATIVE_TOOLS.map(tool => {
+    if (tool.name === "everos_join" && !isConnected(config)) {
+      return { ...tool, description: tool.description + " " + joinInstructions(config) };
+    }
+    if (["memory_search", "read", "current", "navigation"].includes(NATIVE_TO_MCP[tool.name])) {
+      return { ...tool, description: tool.description + " " + guidance };
+    }
+    return tool;
+  });
+}
 
 function cleanArgs(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};

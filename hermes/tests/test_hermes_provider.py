@@ -2841,10 +2841,12 @@ def test_project_notices_once_per_primary_session(
     monkeypatch.setenv("EVEROS_URL", engine.url)
     monkeypatch.setenv("EVEROS_KEY", TEST_KEY)
     monkeypatch.setenv("EVEROS_PLUGIN_MEMORY", mode)
+    monkeypatch.setenv("EVEROS_PLUGIN_LANG", "en")
     try:
         mod = _load_plugin_pkg()
         provider = mod.EverosMemoryProvider()
         provider.initialize("handoff", cwd=str(tmp_path), agent_context=context)
+        assert ("bold only the remembered fact" in provider.system_prompt_block()) == (context == "primary")
         engine.custom_search_items = []
         engine.nav_sections = [
             {"key": "my_tasks", "lines": ["上次交接：旧消息"]},
@@ -3383,5 +3385,35 @@ def test_import_reminder_from_history_cli_is_private_and_once(tmp_path, monkeypa
         assert [c["method"] for c in engine.calls if "/imports/" in c["path"]] == [
             "GET"
         ]
+    finally:
+        engine.close()
+
+
+def test_feedback_language_is_local_to_each_provider(tmp_path, monkeypatch):
+    engine = _FakeEveros2Engine()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("EVEROS_URL", engine.url)
+    monkeypatch.setenv("EVEROS_KEY", TEST_KEY)
+    monkeypatch.setenv("EVEROS_PLUGIN_LANG", "auto")
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
+    try:
+        mod = _load_plugin_pkg()
+        zh = mod.EverosMemoryProvider()
+        en = mod.EverosMemoryProvider()
+        zh.initialize("first-zh", cwd=str(tmp_path), locale="zh-Hant-TW")
+        en.initialize("next-en", cwd=str(tmp_path), locale="en-US")
+        engine.custom_search_items = [{"type": "fact", "id": "a1", "content": "Only local maps work."}]
+        assert "记忆不可信" in zh.prefetch("What map should we use?")
+        for provider, is_zh in ((zh, True), (en, False), (zh, True)):
+            text = provider.system_prompt_block()
+            assert ("用户指定的回复语言" in text) == is_zh
+            assert ("requested reply language" in text) != is_zh
+            tools = {t["name"]: t["description"] for t in provider.get_tool_schemas()}
+            for name in ("everos_memory_search", "everos_read", "everos_current", "everos_project_context"):
+                assert ("用户指定的回复语言" in tools[name]) == is_zh
+                assert ("requested reply language" in tools[name]) != is_zh
+            assert "回复语言" not in tools["everos_memory_correct"]
+        monkeypatch.setenv("EVEROS_PLUGIN_LANG", "en")
+        assert "requested reply language" in zh.system_prompt_block()
     finally:
         engine.close()

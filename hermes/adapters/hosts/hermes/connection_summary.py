@@ -18,15 +18,23 @@ _SWITCH_HINT = (
 )
 
 
-def use_chinese(lang: str, env: Mapping[str, str] = os.environ) -> bool:
-    if lang == "zh":
-        return True
-    if lang == "en":
-        return False
+def prompt_language(
+    lang: str, ui_locale: str | None = None, env: Mapping[str, str] = os.environ
+) -> str:
+    if lang in ("zh", "en"):
+        return lang
+    if isinstance(ui_locale, str):
+        match = re.match(r"(zh|en)(?:[-_.]|$)", ui_locale.strip(), re.I)
+        if match:
+            return match.group(1).lower()
     explicit = env.get("LC_ALL") or env.get("LC_MESSAGES") or env.get("LANG") or ""
     if not explicit and env is os.environ:
         explicit = _locale.getlocale()[0] or ""
-    return bool(re.match(r"zh(?:[-_.]|$)", explicit, re.I))
+    return "zh" if re.match(r"zh(?:[-_.]|$)", explicit, re.I) else "en"
+
+
+def use_chinese(lang: str, env: Mapping[str, str] = os.environ) -> bool:
+    return prompt_language(lang, env=env) == "zh"
 
 
 def display_name(row: dict[str, Any], sensitive: Callable[[str], bool]) -> str:

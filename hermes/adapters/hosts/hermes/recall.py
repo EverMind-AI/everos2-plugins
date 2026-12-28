@@ -17,7 +17,7 @@ from ....core.memory.ledger import AGENT_MEMORY_TYPES, AgentLedger, is_agent_mem
 from ....core.memory.render import resolve_lang
 from ....ports.client import AGENT_NAME, EverosError
 from ....ports.memory import ControlBlockedError, PolicyPausedError
-from .connection_summary import _SWITCH_HINT
+from .connection_summary import _SWITCH_HINT, prompt_language
 from .recall_block import MEMORY_CLOSE, MEMORY_OPEN, _neutralize_tags, _render_recall
 from .runtime import RecallStatus, is_trivial_prompt
 from .transcript import _CONTROL_RE, _strip_injected_memory
@@ -282,6 +282,7 @@ def prefetch(provider: NativeProvider, query: str, *, session_id: str = "") -> s
                 own_session_id=esid,
                 ledger=ledger,
                 lang=lang,
+                feedback_lang=prompt_language(cfg.lang, provider._ui_locale),
             )
             if emitted:
                 ledger.merge(emitted)

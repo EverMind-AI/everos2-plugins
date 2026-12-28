@@ -16,6 +16,10 @@ test("a working connection stays quiet on normal start, probes status, and opens
     const { code, json } = await runHookScript(SCRIPT, start, box.env);
     assert.equal(code, 0);
     assert.equal(json.systemMessage, undefined);
+    assert.match(json.hookSpecificOutput.additionalContext, /without labels, icons/);
+    assert.match(json.hookSpecificOutput.additionalContext, /When Markdown is allowed, bold only the remembered fact/);
+    assert.match(json.hookSpecificOutput.additionalContext, /strict output formats/);
+    assert.match(json.hookSpecificOutput.additionalContext, /Never mention an overridden memory/);
     // Only reads. The personal fallback preflight must carry hashes alone.
     const methods = engine.requests.map((r) => `${r.method} ${r.path}`).sort();
     assert.deepEqual(methods, ["GET /api/v3/me", "GET /api/v3/status", "POST /api/v3/me/recording-check"]);
@@ -24,6 +28,28 @@ test("a working connection stays quiet on normal start, probes status, and opens
     assert.equal(preflight.body.anchor_hashes.length, 1);
     assert.match(preflight.body.anchor_hashes[0], /^[0-9a-f]{64}$/);
     assert.equal(engine.sessions.size, 0);
+  } finally { await engine.close(); }
+});
+
+test("feedback language respects plugin overrides, host locale, then system locale", async () => {
+  const engine = await startFakeEngine();
+  try {
+    for (const [lang, override, locale, system, expected] of [
+      ["auto", "", "zh-Hant-TW", "en_US.UTF-8", "zh"],
+      ["auto", "", "en-GB", "zh_CN.UTF-8", "en"],
+      ["auto", "", undefined, "zh_CN.UTF-8", "zh"],
+      ["auto", "", undefined, "C.UTF-8", "en"],
+      ["zh", "", "en-US", "en_US", "zh"],
+      ["zh", "en", "zh-CN", "zh_CN", "en"],
+    ]) {
+      const box = sandbox({ url: engine.url, key: KEY, plugin: { lang } });
+      const env = { ...box.env, LANG: system, EVEROS_PLUGIN_LANG: override };
+      const { json } = await runHookScript(SCRIPT, { ...start, locale }, env);
+      const text = json.hookSpecificOutput.additionalContext;
+      assert.equal(text.includes("用户指定的回复语言"), expected === "zh");
+      assert.equal(text.includes("requested reply language"), expected === "en");
+      assert.doesNotMatch(text, /上次\*\*浅灰色/);
+    }
   } finally { await engine.close(); }
 });
 
@@ -75,6 +101,7 @@ test("a session in a project tells its agent how to work beside the team, with i
     assert.equal(code, 0);
     const context = json.hookSpecificOutput.additionalContext;
     assert.match(context, /^<everos_team_rules>/);
+    assert.equal(context.split("without labels, icons").length, 2);
     assert.match(context, /current conversation and relevant Agent Memory/);
     assert.match(context, /preferences and prior facts use memory_search\(query=\.\.\., track="chat"\) without project_id/);
     assert.match(context, /Respect the user's explicit track and scope.*Only consult team memory for shared knowledge.*experiments/);
@@ -123,6 +150,8 @@ test("agent_memory mode omits team rules and reports capabilities on explicit st
     assert.equal(missing.json.systemMessage, undefined);
     assert.match(missing.json.hookSpecificOutput.additionalContext, /import-history.*SKILL\.md/);
     assert.doesNotMatch(missing.json.hookSpecificOutput.additionalContext, /everos_team_rules|everos_project_overview/, "no team rules in agent_memory mode");
+    assert.match(missing.json.hookSpecificOutput.additionalContext, /只在原有的计划、进度更新或回复中/);
+    assert.doesNotMatch(missing.json.hookSpecificOutput.additionalContext, /When Markdown is allowed/);
     const statusMissing = await runHookScript(RECALL, { session_id: "s1", prompt: "/everos:status", cwd: checkout }, box.env);
     assert.match(statusMissing.json.stopReason, /Desktop/);
     assert.match(statusMissing.json.stopReason, /memory=agent_memory, lang=zh/);

@@ -67,6 +67,9 @@ test("the plugin's MCP server is the bridge in this directory, with no key in it
     assert.equal(read(".codex-plugin/plugin.json").mcpServers, "./.mcp.json");
     // Codex hands an MCP server only the variables it is told to.
     assert.ok(server.env_vars.includes("EVEROS_AUTH__CLIENT_CONFIG"));
+    for (const key of ["EVEROS_PLUGIN_LANG", "LC_ALL", "LC_MESSAGES", "LANG"]) {
+      assert.ok(server.env_vars.includes(key), key);
+    }
     // Measured on Codex 0.167: `${PLUGIN_ROOT}` is not expanded in a plugin's
     // .mcp.json (as cwd: "No such file or directory"; in args: node exits and
     // the handshake fails); a cwd of "." is the plugin root.

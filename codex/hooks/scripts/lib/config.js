@@ -227,6 +227,18 @@ export function isConnected(config) {
   return Boolean(config.url && config.key);
 }
 
+// A saved document's language need not match the interface used to read it.
+export function resolvePromptLang(configLang, uiLocale, env = process.env) {
+  if (configLang === "zh" || configLang === "en") return configLang;
+  const ui = typeof uiLocale === "string" && /^(zh|en)(?:[-_.]|$)/i.exec(uiLocale.trim());
+  if (ui) return ui[1].toLowerCase();
+  let locale = env?.LC_ALL || env?.LC_MESSAGES || env?.LANG;
+  if (!locale && env === process.env) {
+    try { locale = Intl.DateTimeFormat().resolvedOptions().locale; } catch { /* No locale data. */ }
+  }
+  return /^zh(?:[-_.]|$)/i.test(locale ?? "") ? "zh" : "en";
+}
+
 const CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
 
 /**

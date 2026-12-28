@@ -6,6 +6,8 @@ from typing import Any
 
 from ....assembly import service
 from .collaboration_tools import COLLABORATION_TOOLS
+from .connection_summary import prompt_language
+from .feedback_text import MEMORY_FEEDBACK
 from .memory_tools import MEMORY_TOOLS
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -75,3 +77,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     *MEMORY_TOOLS,
     *COLLABORATION_TOOLS,
 ]
+
+
+def localized_tools(lang: str, ui_locale: str | None) -> list[dict[str, Any]]:
+    """Keep the shared schema immutable when providers use different languages."""
+    guidance = MEMORY_FEEDBACK[prompt_language(lang, ui_locale)]["tools"]
+    reads = {"everos_memory_search", "everos_read", "everos_current", "everos_project_context"}
+    return [
+        {**tool, "description": tool["description"] + " " + guidance}
+        if tool["name"] in reads else tool
+        for tool in TOOL_SCHEMAS
+    ]

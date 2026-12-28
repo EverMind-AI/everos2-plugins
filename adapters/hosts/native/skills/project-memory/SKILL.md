@@ -54,3 +54,7 @@ a whole codebase to verify a claim that one file settles.
 
 If the tools report no project, or no compiled wiki yet, skip this and work
 from the repository.
+
+## Say when it helped
+
+{{memory_use}}

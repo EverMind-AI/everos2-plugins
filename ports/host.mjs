@@ -7,7 +7,7 @@ export const HostAdapter = {
   credentials: ["redactInvitation", "includesCredential", "includesCredentialFragment", "redactInviteCodes",
     "isSetupMessage", "isMemoryCleanupTool", "hasMemoryCleanupCall", "omitMemoryCleanupTurns"],
   installation: ["pluginVersion", "historySkill", "startPersonal"],
-  "host-input": ["literalInput", "promptSession", "sessionEvent", "setupEvent", "stripHostWrappers", "unpackCommand"],
+  "host-input": ["hostLocale", "literalInput", "promptSession", "sessionEvent", "setupEvent", "stripHostWrappers", "unpackCommand"],
   presentation: ["neutralizeFenceTokens", "render", "renderLive", "summaryLine"],
 };
 
