@@ -102,13 +102,31 @@ test("Git excerpts are dated evidence, not verified membership or priority", asy
     {kind:"intro", title:"Atlas", ref:"wiki:index.md", text:"Maps."},
     {kind:"document", title:"Git history", ref:"git:"+"a".repeat(40),
       text:"Lin · fix: align the coastline", updated_at:"2026-12-20T09:00:00Z"},
+    {kind:"document", title:"Git history", ref:"git:"+"b".repeat(40),
+      text:"Lin · feat: add tidal markers", updated_at:"2026-12-19T09:00:00Z"},
   ];
   const {welcome} = await service.status("invitation");
   assert.deepEqual(welcome.sources, service.sources);
   assert.match(welcome.introduction, /## 项目近期进展/);
-  assert.match(welcome.introduction, /## 近期贡献者/);
-  assert.match(welcome.introduction, /按 Git 署名/);
+  assert.doesNotMatch(welcome.introduction, /## 成员近期工作|## 项目当前重点/);
+  assert.match(welcome.introduction, /## 近期贡献者（按 Git 署名）/);
+  assert.match(welcome.introduction, /each contributor.*concrete change.*own commit/i);
+  assert.match(welcome.introduction, /no identity disclaimer/i);
+  assert.match(welcome.introduction, /Bullet limit: 1/);
+  assert.doesNotMatch(welcome.introduction, /Lin|coastline/);
   assert.match(welcome.introduction, /never infer membership/i);
+  assert.equal(service.reads.length, 1);
+});
+
+test("dated member activity remains distinct from Git bylines", async t => {
+  const service = await lab(t);
+  service.sources = [
+    {kind:"activity", title:"Coastline", actor:"Sam", ref:"item:T1", text:"Mapped the coast", updated_at:"2026-12-21T09:00:00Z"},
+    {kind:"document", title:"Git history", ref:"git:"+"b".repeat(40), text:"Lin · fix: align the coastline", updated_at:"2026-12-20T09:00:00Z"},
+  ];
+  const {welcome} = await service.status("invitation");
+  assert.match(welcome.introduction, /## 成员近期工作/);
+  assert.doesNotMatch(welcome.introduction, /## 近期贡献者/);
   assert.equal(service.reads.length, 1);
 });
 
