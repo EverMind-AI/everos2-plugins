@@ -390,6 +390,22 @@ test("a release updates the guides, every package and the marketplace together",
   assert.equal(JSON.parse(read("pi/package.json")).version, version);
 });
 
+test("connection guidance applies before installation, including a blocked first chat", () => {
+  const guide = name => fs.readFileSync(path.join(root, name), "utf8");
+  const en = guide("CONNECT.md").split("## 1.")[0];
+  const zh = guide("CONNECT.zh-CN.md").split("## 1.")[0];
+  assert.match(en, /quietly.*installation/i);
+  assert.match(zh, /静默.*安装/);
+  assert.match(en, /one next action/i);
+  assert.match(zh, /下一步该做的一件事/);
+  assert.match(en, /verified result/i);
+  assert.match(zh, /已核实的结果/);
+  const desktop = guide("claude-code/INSTALL.md").split("**Desktop")[1].split("**Interactive")[0].replace(/\s+/g, " ");
+  assert.match(desktop, /new chat/i);
+  assert.match(desktop, /original connection message/i);
+  assert.match(desktop, /unsubmitted/i);
+});
+
 test("the onboarding index links once to each standalone guide, including native providers", () => {
   const index = fs.readFileSync(path.join(root, "CONNECT.md"), "utf8");
   const translation = fs.readFileSync(path.join(root, "CONNECT.zh-CN.md"), "utf8");

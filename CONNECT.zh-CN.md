@@ -2,11 +2,15 @@
 
 <a name="overview"></a>
 
-请按本指南接入当前助手。用用户的语言回复。[英文原稿](CONNECT.md)
+接入当前助手。从首次安装到中断后继续，全程用用户的语言回复。[英文原稿](CONNECT.md)
+
+- 静默完成检查、安装、更新和重试。等待较久时，用一句话说明正在帮用户做什么。除非用户追问，省略技术过程、命令、版本、工具名和诊断报告。
+- 需要用户操作时，只说当前结果和下一步该做的一件事，说完就停。请求授权前说明授权范围。安装完成不能说成连接成功。
+- 先说已核实的结果，直接展示现在能做什么（第 5 步）。区分连接助手和加入项目。
 
 ## 1. 确认意图
 
-静默处理。用户只是提问或引用邀请时，只回答问题或解释邀请，不执行接入操作。除非用户限定了范围，否则请求加入项目也包括接入当前助手。若用户只想通过网页访问，打开原邀请供本人核验，然后停止。遵守用户对安装的限制。不要将邀请或凭据写入文件、日志、命令、回复或记忆。
+用户只是提问或引用邀请时，只回答问题或解释邀请，不执行接入操作。除非用户限定了范围，否则请求加入项目也包括接入当前助手。若用户只想通过网页访问，打开原邀请供本人核验，然后停止。遵守用户对安装的限制。不要将连接链接、邀请或凭据写入文件、日志、命令、回复或记忆。
 
 <a name="prepare"></a>
 
@@ -20,7 +24,7 @@
 [Codex](https://github.com/EverMind-AI/everos2-plugins/blob/main/codex/INSTALL.md) · [Claude Code](https://github.com/EverMind-AI/everos2-plugins/blob/main/claude-code/INSTALL.md) · [Cursor](https://github.com/EverMind-AI/everos2-plugins/blob/main/cursor/INSTALL.md) · [Antigravity](https://github.com/EverMind-AI/everos2-plugins/blob/main/antigravity/INSTALL.md) · [OpenCode](https://github.com/EverMind-AI/everos2-plugins/blob/main/opencode/INSTALL.md) · [Pi](https://github.com/EverMind-AI/everos2-plugins/blob/main/pi/INSTALL.md) · [DSH](https://github.com/EverMind-AI/everos2-plugins/blob/main/dsh/INSTALL.md) · [WorkBuddy](https://github.com/EverMind-AI/everos2-plugins/blob/main/workbuddy/INSTALL.md) · [Doubao Work](https://github.com/EverMind-AI/everos2-plugins/blob/main/doubaowork/INSTALL.md) · [QwenWork](https://github.com/EverMind-AI/everos2-plugins/blob/main/qwenwork/INSTALL.md) · [Hermes](https://github.com/EverMind-AI/everos2-plugins/blob/main/hermes/INSTALL.md)
 <!-- END generated assistant guides -->
 
-核实本次对话实际加载的工具。只用当前助手支持的方式恢复，跳过无效的重载。不得编写脚本、另起客户端或代替用户确认信任。受阻时给出一个有效步骤。仅在原邀请无法恢复且确认未提交时，请用户再提供一次。
+核实本次对话实际加载的工具。只用当前助手支持的方式恢复，跳过无效的重载。不得编写脚本、另起客户端或代替用户确认信任。仅在接续对话无法取得原消息且确认未提交时，请用户再发一次原消息。
 
 自动记忆受限不影响办理加入。已有申请或提交结果不明时，转第 4 步。
 
@@ -43,7 +47,7 @@
 
 ## 5. 展示实际效果
 
-先说已经能做什么。遇到实际阻碍时给出一个有效步骤。省略诊断细节。尊重 `project_modes`。有访问权限不能证明自动保存或回忆已生效。不要修改设置、移动对话或写入测试数据。
+尊重 `project_modes`。有访问权限不能证明自动保存或回忆已生效。不要修改设置、移动对话或写入测试数据。
 
 - 空间。按核实结果说清已加入或已连接。空间邀请不涉及项目。用 `personal` 接续最近的工作，没有历史时只举一个可记住的偏好。
 - 首次访问项目。按 `welcome.introduction` 的格式直接总结，不补查、不虚构。空间名称不能用作项目名。

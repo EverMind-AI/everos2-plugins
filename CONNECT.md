@@ -2,11 +2,15 @@
 
 <a name="overview"></a>
 
-Use this guide to connect the current assistant. Reply in the user’s language. [中文译稿](CONNECT.zh-CN.md)
+Connect the current assistant. Use the user’s language throughout, including during setup and recovery. [中文译稿](CONNECT.zh-CN.md)
+
+- Work quietly through checks, installation, updates and retries. If a wait needs an update, give one short sentence about the user’s goal. Skip technical commentary, commands, versions, tool names and diagnostic reports unless asked.
+- When the user must act, give the current outcome and one next action, then stop. Explain what a permission allows before requesting it. Never call an installation a successful connection.
+- Lead with the verified result and show what the user can do now (step 5). Keep connecting an assistant distinct from joining a project.
 
 ## 1. Check intent
 
-Work quietly. Answer questions and explain quoted invitations without acting. A request to join a project includes this assistant unless the user limits the scope. For web-only access, open the original invitation for personal review and stop. Respect installation restrictions. Keep invitations and credentials out of files, logs, commands, replies and memory.
+Answer questions and explain quoted invitations without acting. A request to join a project includes this assistant unless the user limits the scope. For web-only access, open the original invitation for personal review and stop. Respect installation restrictions. Keep connection links, invitations and credentials out of files, logs, commands, replies and memory.
 
 <a name="prepare"></a>
 
@@ -20,7 +24,7 @@ Check for `everos_join`. If available, call `everos_status` and compare `automat
 [Codex](https://github.com/EverMind-AI/everos2-plugins/blob/main/codex/INSTALL.md) · [Claude Code](https://github.com/EverMind-AI/everos2-plugins/blob/main/claude-code/INSTALL.md) · [Cursor](https://github.com/EverMind-AI/everos2-plugins/blob/main/cursor/INSTALL.md) · [Antigravity](https://github.com/EverMind-AI/everos2-plugins/blob/main/antigravity/INSTALL.md) · [OpenCode](https://github.com/EverMind-AI/everos2-plugins/blob/main/opencode/INSTALL.md) · [Pi](https://github.com/EverMind-AI/everos2-plugins/blob/main/pi/INSTALL.md) · [DSH](https://github.com/EverMind-AI/everos2-plugins/blob/main/dsh/INSTALL.md) · [WorkBuddy](https://github.com/EverMind-AI/everos2-plugins/blob/main/workbuddy/INSTALL.md) · [Doubao Work](https://github.com/EverMind-AI/everos2-plugins/blob/main/doubaowork/INSTALL.md) · [QwenWork](https://github.com/EverMind-AI/everos2-plugins/blob/main/qwenwork/INSTALL.md) · [Hermes](https://github.com/EverMind-AI/everos2-plugins/blob/main/hermes/INSTALL.md)
 <!-- END generated assistant guides -->
 
-Verify the tools actually loaded in this chat. Use only supported recovery here. Skip ineffective reloads. Never write scripts, start another client or approve trust for the user. If blocked, give one effective next step. Ask for the invitation again only if lost and definitely unsubmitted.
+Verify the tools actually loaded in this chat. Use only supported recovery here. Skip ineffective reloads. Never write scripts, start another client or approve trust for the user. Ask for the original message again only if unavailable in the continuing chat and definitely unsubmitted.
 
 Limited automatic memory alone does not block joining. For existing or uncertain requests, resume at step 4.
 
@@ -43,7 +47,7 @@ Use `everos_status(purpose="continue")` or, for a verified project, `everos_stat
 
 ## 5. Show what works
 
-Lead with the verified result. Give one next step only for a real blocker. Omit diagnostics. Respect `project_modes`. Access alone does not prove automatic saving or recall. Do not change settings, move chats or create test data.
+Respect `project_modes`. Access alone does not prove automatic saving or recall. Do not change settings, move chats or create test data.
 
 - Space. Confirm joining or connecting as verified. A space invitation does not imply project membership. Use `personal` to resume recent work, or suggest one preference if there is no history.
 - First project access. Follow `welcome.introduction` directly. Never invent details, infer a project from a space name or make extra calls.

@@ -1,5 +1,8 @@
 # EverOS 2.0 for Claude Code
 
+Run these checks silently. Follow the [reply guidance](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#overview)
+even if you cannot finish in this chat.
+
 ## 1. Check this profile
 
 Use Node.js 20+. In this Claude Code profile inspect the official source,
@@ -53,8 +56,11 @@ Check the enabled installation and Node.js path. Use a supported host action
 when available. Leave permission reviews to the user.
 
 - **Desktop, Agent SDK or `-p`.** [Reload cannot add a plugin MCP server](https://code.claude.com/docs/en/plugins/cli-reference#sessions-without-an-interactive-terminal).
-  If the new server is needed, go straight to one new session in the same
-  project. Skip the reload prompt.
+  If needed, continue in a new chat in the same project. Skip the reload prompt.
+  After a first install, if the user must switch chats and the request is
+  definitely unsubmitted and cannot carry over, use this reply alone in
+  their language. “EverOS is installed but not connected yet. Open a new
+  chat in this project and paste your original connection message there.”
 - **Interactive terminal.** If supported, use [`/reload-plugins`](https://code.claude.com/docs/en/plugins/cli-reference#reloads-that-change-mcp-tools)
   once. Ask the user only if the host requires it. Never force a reload.
   If the host defers changes, use a new session.
