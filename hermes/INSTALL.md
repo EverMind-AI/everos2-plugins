@@ -50,6 +50,27 @@ If current, resume the original request. `not_configured` confirms that
 the tool responds. Check automatic memory separately using results from
 `prefetch` and `sync_turn`. Avoid test writes.
 
+### Accept a handoff in a fresh Hermes chat
+
+In a connected project chat, send `新会话接手`, `新对话接手` or
+`新对话接受`. With multiple pending transfers, specify one, for example
+`新会话接手 task:t1`. The provider checks your project and the pending
+assignment. It leaves the task unclaimed and supplies a short prompt
+containing only verified IDs and fixed instructions.
+
+1. Copy that prompt before switching. Stay in the same account and project.
+2. Run [`/new`](https://hermesagent.com/docs/reference/slash-commands)
+   alone. Text after the command sets the title. Confirm the switch.
+3. Paste the prompt as the first message. Check that the new chat reports a
+   successful claim before editing. To cancel, skip sending the prompt.
+
+[Hermes plugin message injection](https://hermesagent.com/docs/user-guide/features/plugins)
+cannot open and select a fresh visible local conversation. The user performs
+the switch. A resumed conversation, an unavailable provider, or missing
+assignment details can prevent verification. Check the project and task on
+the board. If you prefer the original chat, explicitly say `就在这里接手`.
+Never force a claim or reuse a previous holder's session.
+
 ## 4. Recover only if needed
 
 Check the active provider. If needed, use supported refresh controls

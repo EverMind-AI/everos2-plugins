@@ -366,6 +366,11 @@ export async function startFakeEngine(options = {}) {
         if (fields.external_id) documents.set(place, doc);
         return send(held ? 200 : 201, doc);
       }
+      const pending = /^\/api\/v3\/collab\/tasks\/([A-Za-z0-9_-]+)$/.exec(path);
+      if (pending && req.method === "GET" && options.pendingHandoffs?.includes(pending[1])) {
+        return send(200, { id:pending[1], project_id:projectIds()[0], holder:null, status:"pending_handoff",
+          handoff:{to_subject_id:subject} });
+      }
       const activity = path.match(/^\/api\/v3\/collab\/projects\/([^/]+)\/activity(\/end)?$/);
       if (activity && req.method === "POST") {
         if (!projectIds().includes(decodeURIComponent(activity[1]))) return fail(404, "not_found", "no such project");

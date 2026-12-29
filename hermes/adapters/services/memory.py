@@ -489,6 +489,11 @@ class Everos2Client:
         res = self._api("GET", f"/imports/{identifier}", timeout=timeout)
         return res if isinstance(res, dict) else {}
 
+    def collab_task(self, task_id: str, *, timeout: float) -> dict[str, Any]:
+        task = urllib.parse.quote(task_id, safe="")
+        res = self._api("GET", f"/collab/tasks/{task}", timeout=timeout)
+        return res if isinstance(res, dict) else {}
+
     def navigation(
         self, project_id: str, session_id: str, *, timeout: float
     ) -> dict[str, Any]:
@@ -584,6 +589,7 @@ class MemoryOperations:
         self.get_task = client.get_task
         self.add_messages = client.add_messages
         self.import_status = client.import_status
+        self.collab_task = client.collab_task
         self.navigation = client.navigation
         self.end_activity = client.end_activity
         self.call_mcp_tool = client.call_mcp_tool

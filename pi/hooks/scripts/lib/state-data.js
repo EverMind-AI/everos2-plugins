@@ -55,6 +55,7 @@ const CONNECTION_SCOPED_KEYS = [
   "intent",
   "live",
   "liveShown",
+  "handoffReceipt",
   "writeMode",
   "engineStatus",
   "compactionGen",
@@ -200,6 +201,22 @@ function parseSyncIntent(raw) {
   };
 }
 
+// A handoff receipt is local to the connection that displayed the notice.
+// Never persist the sender's prose, a launch command, or the original conversation.
+function parseHandoffReceipt(raw) {
+  const valid = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+  if (!isPlainObject(raw) || !valid(raw.subject) || !valid(raw.project) ||
+      !Array.isArray(raw.ids) || !raw.ids.length || !raw.ids.every(valid)) return null;
+  const {subject, project, ids, launch} = raw;
+  const out = {subject, project, ids};
+  if (isPlainObject(launch) && ids.includes(launch.task) && Number.isSafeInteger(launch.at)) {
+    out.launch = {task:launch.task, at:launch.at};
+    if (valid(launch.thread)) out.launch.thread = launch.thread;
+    if (valid(launch.prompt)) out.launch.prompt = launch.prompt;
+  }
+  return out;
+}
+
 function parseConnectionFields(raw) {
   const bound = isPlainObject(raw?.boundProject) && typeof raw.boundProject.id === "string" && raw.boundProject.id.trim();
   const destination = ["auto", "personal", "project"].includes(raw?.destination)
@@ -214,9 +231,11 @@ function parseConnectionFields(raw) {
     : engineCompactions.length;
   const transcriptCursor = parseCursor(raw?.transcriptCursor);
   const syncIntent = parseSyncIntent(raw?.syncIntent);
+  const handoffReceipt = parseHandoffReceipt(raw?.handoffReceipt);
   const committedMessageIds = stringList(raw?.committedMessageIds, STATE_MAX_COMMITTED_IDS);
   return {
     destination,
+    ...(handoffReceipt ? {handoffReceipt} : {}),
     ...(raw?.initialProject === null || (typeof raw?.initialProject === "string" && raw.initialProject)
       ? { initialProject: raw.initialProject } : {}),
     ...(destination === "auto" && raw?.autoPaused === true ? { autoPaused: true } : {}),

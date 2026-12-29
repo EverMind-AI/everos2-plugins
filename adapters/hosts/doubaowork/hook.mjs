@@ -1,10 +1,14 @@
 // Installed next to the shared runtime. Doubao sends two events per turn and
 // no transcript, so retain only an authorized prompt awaiting its matching Stop.
 import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import fs from "node:fs";
 import path from "node:path";
 import { checkpoint, liveTools, visibleReply } from "./trajectory.mjs";
 import { parseCommand, setupRequest } from "../../../core/tools/command-input.js";
+import { parseHandoffRequest, parseHandoffPrompt, handoffSessionActive, handoffPrompt, sessionNotice, verifiedHandoff } from "../../../core/tools/notice.js";
+import { promptSession } from "#everos/host-input";
 import { pairedTurnGuard } from "../../../core/memory/capture-policy.js";
 import { isConnected } from "#everos/configuration";
 import { STATE_MAX_PROMPTS } from "../../../ports/constants.js";
@@ -36,7 +40,66 @@ function normalize(raw) {
       raw.cwd.includes("\0") || !fs.statSync(raw.cwd, { throwIfNoEntry: false })?.isDirectory()) return;
   // Keep the desktop session namespace separate from the other adapters.
   const sid = /^[A-Za-z0-9_-]{1,55}$/.test(session) ? "dbw-" + session : "dbwh-" + digest(session);
-  return { session_id: sid, turn_id: digest(turn), cwd: fs.realpathSync(raw.cwd), text };
+  // Doubao can also provide an agent ID for the main agent.
+  const main = raw.agent_type === "main";
+  const primary = (main || !raw.agent_type) &&
+    !!promptSession({ ...raw, session_id: session, agent_id: main ? undefined : raw.agent_id });
+  return { session_id: sid, turn_id: digest(turn), cwd: fs.realpathSync(raw.cwd), text, primary };
+}
+
+const open = process.platform === "darwin" ? promisify(execFile) : null;
+const unverified = "EverOS 未能确认唯一的待接手任务，未领取。请核对账号、项目和交接状态。多项时请发送「新会话接手 task:任务ID」。";
+
+// Doubao has no SessionStart or model-context injection. Bootstrap the receipt
+// only on the explicit command or its exact draft, never on an ordinary prompt.
+export async function handleHandoff({session_id, cwd, text, primary}, ctx, run = open) {
+  const request = parseHandoffRequest(text);
+  const incoming = parseHandoffPrompt(text);
+  if (!request && !incoming) return null;
+  const {config} = ctx;
+  const deny = {stop:unverified};
+  if (!primary || !isConnected(config) || config.needsApproval || config.profileError ||
+      config.memory === "agent_memory" || config.isCurrent?.() === false) return deny;
+  try {
+    const current = readStateDetail(config.dataDir, session_id);
+    const previous = current.state.prompts._workspace;
+    const workspace = digest(cwd);
+    if (!current.ok || !handoffSessionActive(current.state, config) || (previous && previous !== workspace)) return deny;
+    const input = {session_id, cwd};
+    const saved = current.state.handoffReceipt;
+    if (incoming && (saved?.launch || previous)) return deny;
+    const {handoffSnapshot} = await sessionNotice(input, ctx);
+    if (!handoffSnapshot) return deny;
+    // Refresh for the next request, but never silently change a previous selection.
+    const before = saved ?? handoffSnapshot;
+    if (incoming && incoming.project !== before.project) return deny;
+    const target = await verifiedHandoff(input, config, before, incoming ? incoming.task : request.id);
+    if (!target) return deny;
+    if (incoming) return null; // Only the destination may submit the draft to the model.
+
+    const at = Date.now();
+    const held = mutateState(config.dataDir, session_id, state => {
+      const receipt = state.handoffReceipt;
+      if (!handoffSessionActive(state, config, target.project) ||
+          (state.prompts._workspace && state.prompts._workspace !== workspace) ||
+          receipt?.project !== target.project || receipt.subject !== before.subject ||
+          !receipt.ids.includes(target.task) || (receipt.launch && at - receipt.launch.at < 90000)) return null;
+      // Keep the source marked as used even when the pending list later empties.
+      return {...state, prompts:{...state.prompts, _workspace:workspace},
+        handoffReceipt:{...receipt, launch:{task:target.task, at}}};
+    });
+    if (!held.written || config.isCurrent?.() === false) return {stop:"请检查已打开的新对话或重新核对项目，未重复打开或领取。"};
+    const draft = handoffPrompt(target);
+    const link = "doubaowork://flow/chat/chat_page?open_new_conversation=1&input_text=" + encodeURIComponent(draft);
+    let outcome = "请手动在原项目新建豆包工作对话，粘贴以下首句。";
+    if (run) {
+      try {
+        await run("/usr/bin/open", [link], {timeout:900});
+        outcome = "已请求打开新对话并预填。若未打开，请手动在原项目新建对话并粘贴以下首句。";
+      } catch { /* The same draft works even without a registered handler. */ }
+    }
+    return {stop:outcome + "请确认账号、项目和 EverOS 连接器后发送。原对话未领取。\n" + draft};
+  } catch { return deny; }
 }
 
 function authorizedAtSubmit(config, sessionId, turnId) {
@@ -130,14 +193,31 @@ async function capture({ session_id, turn_id, cwd, text }, { config, debug }) {
 
 if (event === "UserPromptSubmit" || event === "Stop") {
   await runHook(event, async (raw, ctx) => {
-    const input = normalize(raw);
-    if (!input) return;
+    const handoff = event === "UserPromptSubmit" && typeof raw?.prompt === "string" &&
+      (parseHandoffRequest(raw.prompt) || parseHandoffPrompt(raw.prompt));
+    const block = reason => JSON.stringify({decision:"block", reason});
+    let input;
+    try { input = normalize(raw); } catch { /* Workspace unavailable. */ }
+    if (!input) {
+      if (handoff) process.stdout.write(block(unverified));
+      return;
+    }
     // Leave room inside the desktop's five-second command timeout.
     ctx.config.recallTimeoutMs = Math.min(3000, ctx.config.recallTimeoutMs);
     if (event === "Stop") return capture(input, ctx);
-    const result = await submit(input, ctx);
+    // The host fails open on timeout. Flush a blocking decision before its
+    // deadline even when the service is slow, cancelling any late launch.
+    let result;
+    if (handoff) {
+      const timer = setTimeout(() => {
+        process.stdout.write(block(unverified), () => process.exit(0));
+      }, 4000);
+      try { result = await handleHandoff(input, ctx); }
+      finally { clearTimeout(timer); }
+    }
+    result ??= await submit(input, ctx);
     // The desktop only accepts a blocking decision or empty output.
     const reason = result?.stop;
-    if (reason) process.stdout.write(JSON.stringify({ decision: "block", reason }));
+    if (reason) process.stdout.write(block(reason));
   });
 }

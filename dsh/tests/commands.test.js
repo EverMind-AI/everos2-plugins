@@ -37,7 +37,7 @@ test("DSH human commands address one session and sync complete host history afte
   };
   try {
     plugin.apply(ctx);
-    assert.deepEqual([...commands.keys()].sort(), ["everos-confirm", "everos-off", "everos-on", "everos-personal", "everos-profile", "everos-status", "everos-sync", "everos-web"]);
+    assert.deepEqual([...commands.keys()].sort(), ["everos-confirm", "everos-handoff-new", "everos-off", "everos-on", "everos-personal", "everos-profile", "everos-status", "everos-sync", "everos-web"]);
     assert.ok(plugin.inject.includes("commands"));
     const agent = { sessionId: "dsh-native", cwd: root };
     const other = { sessionId: "dsh-other", cwd: root };

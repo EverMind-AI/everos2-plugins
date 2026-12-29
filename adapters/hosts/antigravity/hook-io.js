@@ -335,6 +335,7 @@ function normalizeAgyInput(raw, eventName) {
     ...raw,
     hook_event_name: resolvedEvent,
     session_id: sessionId,
+    ...(raw.rootConversationId && raw.rootConversationId !== sessionId ? { primary: false } : {}),
     ...(parentFromDb ? { primary: false, parent_conversation_id: parentFromDb } : {}),
     ...(parentInspection?.unresolved ? { _identityUnresolved: true, _identityErrorReason: parentInspection.errorReason } : {}),
     cwd: explicitCwd ?? process.cwd(),

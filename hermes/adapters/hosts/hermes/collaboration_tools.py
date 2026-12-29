@@ -475,15 +475,25 @@ COLLABORATION_TOOLS: list[dict[str, Any]] = [
         "name": "everos_task_handoff",
         "description": (
             "Record a task checkpoint, release this session's hold (release_session=true), "
-            "or transfer the task to a named teammate (to)."
+            "transfer the task to a named teammate (to, moving it to pending_handoff), "
+            "or decline a pending handoff (action='reject', reason=...)."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "id": {"type": "string", "description": "Task ID or name."},
+                "action": {
+                    "type": "string",
+                    "enum": ["handoff", "reject"],
+                    "description": "'handoff' (default) or 'reject' to return a pending handoff to its sender.",
+                },
                 "summary": {
                     "type": "string",
-                    "description": "One or two sentences on where things stand.",
+                    "description": "Required for action='handoff': clear summary of where things stand.",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Required for action='reject': why the pending handoff is declined.",
                 },
                 "release_session": {
                     "type": "boolean",
@@ -505,6 +515,7 @@ COLLABORATION_TOOLS: list[dict[str, Any]] = [
                     "description": "Relevant file paths.",
                 },
                 "branch": {"type": "string", "description": "Git branch."},
+                "commit": {"type": "string", "description": "Latest pushed git commit SHA."},
                 "to": {
                     "type": "string",
                     "description": "Target teammate name or ID for transfer.",
@@ -512,7 +523,7 @@ COLLABORATION_TOOLS: list[dict[str, Any]] = [
                 "project_id": {"type": "string", "description": "Actual project ID."},
                 "session": {"type": "string", "description": "Agent session ID."},
             },
-            "required": ["id", "summary"],
+            "required": ["id"],
         },
     },
     {

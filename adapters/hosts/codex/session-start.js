@@ -20,7 +20,7 @@ runHook("SessionStart", async (input, ctx) => {
     return undefined;
   }
   const config = loadConfig();
-  const { message, on, context } = await sessionNotice(input, { ...ctx, config });
+  const { message, on, context } = await sessionNotice(input, { ...ctx, config, startupDisplay: true });
   const lines = message ? [message] : [];
   // Codex's own memory injects ~27,500 characters at session start. Running
   // both is a choice; say so once so it is made rather than discovered.

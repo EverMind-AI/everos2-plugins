@@ -58,6 +58,29 @@ changes, start a new chat. An unlinked workspace can record only when personal r
 outside projects is permitted. A Doubao project number cannot identify an
 EverOS project.
 
+### Accept a handoff in a new chat
+
+Ask the EverOS connector to list your pending handoffs in the linked project.
+Doubao Work has no startup hook for a blank chat. To keep an existing topic
+separate, send `新对话接手`, `新会话接手` or `新对话接受` as a message on its
+own. For several pending tasks include the ID, for example
+`新会话接手 task:t1`. A greeting, a question or `接手` alone never opens a chat.
+
+The personal plugin blocks the source message and checks the current account,
+project and pending handoffs. On macOS it requests a new Doubao Work chat via
+the [official local deep link](https://open.doubao.com/document/plugin-docs-center/build/mcp-server-development/plugin-development-spec/doubao-deep-link-and-direct-navigation).
+Only the verified EverOS project and task IDs enter the fixed draft. PC
+requires you to send it yourself. The link cannot select a workspace or
+confirm that a new chat opened. Check the account, original project folder
+and enabled EverOS connector first. If necessary open a new chat in that
+folder and paste the last line of the source message's blocking notice.
+
+Send the unchanged draft as the **first message**. The hook rechecks the
+project and pending assignment. The new chat must verify the recipient,
+pending status and absence of a holder on the board and task details before
+claiming with its own session. The source chat never claims the task.
+If verification fails, check the assignment again before retrying.
+
 ## 4. Troubleshoot only on request
 
 To verify capture, check the original via `read` with its session reference.

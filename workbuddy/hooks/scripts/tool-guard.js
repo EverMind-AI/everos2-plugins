@@ -8,7 +8,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sessionEvent } from "./lib/host-input.js";
-import { runHook } from "./lib/base-hook-io.js";
+import { runHook } from "./lib/hook-io.js";
 import * as transcript from "./lib/transcript.js";
 import { authorizeTool, isSubagentAllowedTool } from "./lib/tool-access.js";
 import { projectToolInput } from "./lib/project-tools.js";
@@ -129,6 +129,8 @@ runHook("PreToolUse", async (input, { config }) => {
         : "EverOS: could not verify parent session privacy; memory tools are paused.",
     };
   }
+  const guard = await mcpClient.guardHandoff?.(input, config, tool, toolInput);
+  if (guard) return guard;
   let updatedInput = null;
   if (access.project) {
     const scope = projectToolInput(tool, toolInput, input.session_id, config, {
