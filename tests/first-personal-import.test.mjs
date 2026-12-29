@@ -99,6 +99,7 @@ test("a lost confirm reply resumes the same batch with the same report, once per
   await f.cli("resume","--id",task.batch_id);
   await f.drain();
   assert.equal(f.engine.imports.size,1);
+  assert.equal(f.tasks()[0].error, undefined);
   assert.deepEqual(f.engine.reports.filter(r => r.action==="confirm").slice(0,2),
     [task.pending_report,task.pending_report]);
   assert.equal(f.engine.sessions.get("one").turns.length,2);

@@ -12094,14 +12094,17 @@ async function uploadTask(context, file, task, lifetime) {
       if (lifetime.aborted) throw new Error("Worker lifetime ended; resume this import.");
       if (stopped) throw stopped;
       const remote = await client.getImport(task.batch_id, deadline(1e4));
-      if (remote.sessions.find((s) => s.source_key === item.source_key)?.upload_state === "uploaded") continue;
+      const registered = remote.sessions.find((s) => s.source_key === item.source_key);
+      if (registered?.upload_state === "uploaded") {
+        delete item.error;
+        continue;
+      }
       try {
         let eligible2;
         if (personal) {
           const identity2 = await verifyDestination(context.config, { anchors: true });
           eligible2 = personalDirectory(identity2.projects);
-          const saved2 = remote.sessions.find((s) => s.source_key === item.source_key);
-          if (!context.config.isCurrent() || historyOwner(context.config.url, identity2) !== owner || !eligible2(item.cwd) || item.id === context.currentSession || stamp(item) !== item.stamp || saved2?.session_id !== item.session_id || !validPersonalEntry(saved2, task.host)) {
+          if (!context.config.isCurrent() || historyOwner(context.config.url, identity2) !== owner || !eligible2(item.cwd) || item.id === context.currentSession || stamp(item) !== item.stamp || registered?.session_id !== item.session_id || !validPersonalEntry(registered, task.host)) {
             throw new Error("Personal history source or destination changed.");
           }
         }
@@ -12111,8 +12114,7 @@ async function uploadTask(context, file, task, lifetime) {
             checked = await recheck(await verifyDestination(context.config));
             await checked.checkDirectories(item.review_dirs);
           }
-          const saved2 = remote.sessions.find((s) => s.source_key === item.source_key);
-          if (saved2?.session_id !== item.session_id || saved2.project_id !== item.project_id) {
+          if (registered?.session_id !== item.session_id || registered.project_id !== item.project_id) {
             throw new Error("Registered session no longer matches the confirmed project.");
           }
         }
@@ -12237,6 +12239,7 @@ async function uploadTask(context, file, task, lifetime) {
         });
         if (!closed) throw new Error("Session changed before closing. Check the import and resume.");
         await send("seal", { source_key: item.source_key, task_id: closed.task_id ?? null });
+        delete item.error;
       } catch (error) {
         if (stopped || lifetime.aborted) throw error;
         await send("fail", { source_key: item.source_key, error: { code: "upload_failed", message: "Resume from the initiating device after resolving the source or connection issue." } });
@@ -12244,6 +12247,7 @@ async function uploadTask(context, file, task, lifetime) {
         save();
       }
     }
+    delete task.error;
     task.state = "uploaded";
     save();
   } finally {
