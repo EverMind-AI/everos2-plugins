@@ -9983,15 +9983,18 @@ async function readSnapshot(item, workspace, transcript, verifyDirectory) {
 }
 
 // clients/plugins/core/history/import/transfer.mjs
-async function verifyDestination(config) {
+async function verifyDestination(config, { anchors = false } = {}) {
   const client = historyClient(config);
-  const me = await client.identity(deadline(1e4)).catch((error) => {
+  const me = await client.me(deadline(1e4), { anchors }).catch((error) => {
     throw new Error("Could not verify your EverOS identity. " + describeError(error));
   });
   if (!sameIdentity(config, me)) {
     throw new Error("The engine did not confirm this profile's personal identity. Check your connection.");
   }
   if (!verifiedProjects(me)) throw new Error("Could not verify project access. Check the connection before importing.");
+  if (anchors && me.projects.some((project) => !Array.isArray(project.anchors))) {
+    throw new Error("Cannot distinguish personal and project work without project anchors.");
+  }
   return me;
 }
 function localState(item, config, { allowProject = false, sourceRoots } = {}) {
@@ -10634,6 +10637,8 @@ function onboarding(config, env = process.env) {
 
 // clients/plugins/core/history/import/tasks.mjs
 var hash = (value) => createHash11("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
+var PERSONAL_HISTORY = "all_personal";
+var MAX_SESSIONS = 1e3;
 function taskContext(host, env = process.env) {
   if (!pluginHosts.includes(host)) throw new Error("Unknown initiating plugin host.");
   if (!Object.hasOwn(adapters, host)) throw new Error("History import is unavailable for this assistant.");
@@ -10701,6 +10706,16 @@ function checkSnapshot(context, item) {
     throw new Error("Session changed; preview again.");
   }
   return local;
+}
+function frozenMessages(local, messages) {
+  return {
+    dataDir: local.dataDir,
+    privacyGen: local.state.privacyGen ?? 0,
+    ...writeControl(readControl(local)),
+    message_ids: messages.map((m) => m.message_id),
+    message_hashes: Object.fromEntries(messages.map((m) => [m.message_id, hash(m)])),
+    messages_total: messages.length
+  };
 }
 async function preview3(context, workspacePath, days, { agentReview = false, approved, project, scope, claimReview, source, askRoots, selected = [], description, background } = {}) {
   if (source !== void 0 && (typeof source !== "string" || !Object.hasOwn(adapters, source))) {
@@ -10816,12 +10831,7 @@ One-time locations only. The assistant's model may process project context, sele
       }
       Object.assign(entry, target, {
         prescreen: prescreen(item, target, messages, workspace, inspect2, agentReview),
-        dataDir: local.dataDir,
-        privacyGen: local.state.privacyGen ?? 0,
-        ...writeControl(readControl(local)),
-        message_ids: messages.map((m) => m.message_id),
-        message_hashes: Object.fromEntries(messages.map((m) => [m.message_id, hash(m)])),
-        messages_total: messages.length
+        ...frozenMessages(local, messages)
       });
       if (multi && entry.prescreen.model_eligible) {
         await checked.checkDirectories(visited);
@@ -10944,7 +10954,7 @@ One-time locations only. The assistant's model may process project context, sele
 }
 async function start(context, previewId, choices, { ask, project } = {}) {
   const prepared = readJson(manifestPath(context, "previews", previewId));
-  if (prepared.stage === "locate" || !Array.isArray(prepared.entries)) throw new Error("Preview the project conversations first.");
+  if (prepared.stage === "locate" || prepared.days === PERSONAL_HISTORY || !Array.isArray(prepared.entries)) throw new Error("Preview the project conversations first.");
   if (prepared.fingerprint !== context.fingerprint || prepared.host !== context.host) throw new Error("Preview belongs to another connection.");
   if (project !== void 0 && prepared.invitation?.project !== project) throw new Error("Select the original project preview.");
   if (prepared.invitation && (prepared.id !== previewId || prepared.invitation.initiator !== (context.currentSession ? hash(context.currentSession) : null))) {
@@ -10973,7 +10983,7 @@ async function start(context, previewId, choices, { ask, project } = {}) {
     if (item.fixed && projectId !== item.project_id) throw new Error("An existing binding cannot move to another destination.");
     selected.push({ ...item, destination: choice.destination, project_id: projectId });
   }
-  if (selected.length > 1e3) throw new Error("Select up to 1,000 conversations per batch. Review the remainder separately.");
+  if (selected.length > MAX_SESSIONS) throw new Error("Select up to 1,000 conversations per batch. Review the remainder separately.");
   if (!selected.length) return { state: "empty", message: "No sessions selected; no import task created." };
   const me = await verifyDestination(context.config);
   const owner = historyOwner(context.config.url, me);
@@ -11043,22 +11053,24 @@ ${item.messages_total} messages. The batch still requires confirmation.`;
     }
     assertCurrent(context);
   }
-  if (!task) {
-    task = {
-      ...prepared,
-      owner,
-      entries: selected,
-      choices_digest: hash(choices),
-      request_id: previewId,
-      device_id: importDeviceId(context),
-      state: "registering",
-      generation: 0,
-      revision: 0,
-      worker_id: null,
-      batch_id: null
-    };
-    atomicJson(file, task);
-  }
+  task ??= saveTask(context, { ...prepared, id: previewId, owner, entries: selected, choices_digest: hash(choices) });
+  return registerTask(context, file, task);
+}
+function saveTask(context, prepared) {
+  const task = {
+    ...prepared,
+    request_id: prepared.id,
+    device_id: importDeviceId(context),
+    state: "registering",
+    generation: 0,
+    revision: 0,
+    worker_id: null,
+    batch_id: null
+  };
+  atomicJson(manifestPath(context, "tasks", prepared.id), task);
+  return task;
+}
+async function registerTask(context, file, task) {
   if (!task.batch_id) {
     const body = {
       request_id: task.request_id,
@@ -11085,11 +11097,15 @@ ${item.messages_total} messages. The batch still requires confirmation.`;
       }
       throw error;
     }
+    if (!made?.id || task.days === PERSONAL_HISTORY && (made.request_id !== task.request_id || made.days !== PERSONAL_HISTORY)) {
+      throw new Error("Server did not confirm the requested history range.");
+    }
     task.batch_id = made.id;
     task.state = "queued";
+    delete task.error;
     atomicJson(file, task);
     if (task.invitation) {
-      const scope = hash([owner, context.host, task.invitation.project]);
+      const scope = hash([task.owner, context.host, task.invitation.project]);
       try {
         atomicJson(manifestPath(context, path16.join("reminders", scope), task.request_id), { id: task.batch_id });
       } catch {
@@ -11098,16 +11114,34 @@ ${item.messages_total} messages. The batch still requires confirmation.`;
   }
   return { id: task.batch_id, request_id: task.request_id, state: task.state };
 }
+function unregisteredPersonal(context, owner) {
+  return localTasks(context).filter(({ task }) => task.days === PERSONAL_HISTORY && !task.batch_id && task.owner === owner && task.host === context.host && task.fingerprint === context.fingerprint && ["interrupted", "registering"].includes(task.state));
+}
 async function status(context, id) {
-  await verifyDestination(context.config);
+  const me = await verifyDestination(context.config);
   const client = createClient2(context.config);
-  return id ? client.getImport(id, deadline(1e4)) : client.listImports(deadline(1e4));
+  if (id) return client.getImport(id, deadline(1e4));
+  const result = await client.listImports(deadline(1e4));
+  const local = unregisteredPersonal(context, historyOwner(context.config.url, me));
+  if (!local.length) return result;
+  return { ...result, pending_registration: local.map(({ task }) => ({
+    request_id: task.request_id,
+    state: task.state,
+    sessions: task.entries.length
+  })) };
 }
 async function resume(context, id) {
   if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error("Invalid import ID.");
   const me = await verifyDestination(context.config);
   const owner = historyOwner(context.config.url, me);
   const client = createClient2(context.config);
+  const pending = unregisteredPersonal(context, owner).find(({ task }) => task.request_id === id);
+  if (pending) {
+    if (!context.config.isCurrent() || context.config.envKey || !context.config.subject) {
+      throw new Error("Reconnect the original personal account before resuming.");
+    }
+    return registerTask(context, pending.file, pending.task);
+  }
   const remote = await client.getImport(id, deadline(1e4));
   if (remote.id !== id || !remote.request_id) throw new Error("Cannot verify the original import.");
   if (remote.resume_available === false) {
@@ -11870,56 +11904,92 @@ async function dispatchReviews(context, project, rows2, background, experienceId
 // clients/plugins/adapters/hosts/history/worker.mjs
 import fs14 from "node:fs";
 import path19 from "node:path";
-import { randomUUID as randomUUID5 } from "node:crypto";
+import { randomUUID as randomUUID6 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { parseArgs as parseArgs2 } from "node:util";
 
 // clients/plugins/core/history/import/personal.mjs
 import path18 from "node:path";
+import { randomUUID as randomUUID4 } from "node:crypto";
+function personalDirectory(projects) {
+  const inspect2 = directoryLookup(projects);
+  return (cwd) => {
+    const facts = inspect2(cwd);
+    return facts.readable && !facts.matches.length;
+  };
+}
+function validPersonalEntry(item, host) {
+  return item?.host === host && item.destination === "personal" && item.project_id === null;
+}
 async function personalImport({ host, fingerprint: fingerprint2, origin }, reply) {
   const ctx = taskContext(host);
   const { config, sourceRoots, currentSession } = ctx;
   const active = () => ctx.fingerprint === fingerprint2 && config.isCurrent() && !config.envKey;
   if (!active() || !config.subject || !/^[a-f0-9]{64}$/.test(origin)) throw Error("Missing personal grant");
-  const me = await verifyDestination(config);
+  const me = await verifyDestination(config, { anchors: true });
   if (!active()) throw Error("Connection changed");
   const source = adapters[host];
+  const scanned_at = (/* @__PURE__ */ new Date()).toISOString();
   const { items, warnings } = await discover(path18.parse(process.cwd()).root, [host], { sourceRoots });
-  const inspect2 = directoryLookup(me.projects);
-  const eligible2 = (cwd) => {
-    const facts = inspect2(cwd);
-    return facts.readable && !facts.matches.length;
-  };
-  let delivered = false, failed = warnings.length > 0, sent = 0;
+  const eligible2 = personalDirectory(me.projects);
+  const entries = [];
+  const sessions = /* @__PURE__ */ new Set();
+  let delivered = false, failed = warnings.length > 0;
   for (const item of items) {
     if (!active()) break;
     if (item.host !== host || hash(item.id) === origin || item.id === currentSession) continue;
     try {
       const local = localState(item, config, { sourceRoots });
       if (local.blocked || local.state.wrote || local.state.hasEngineTurns || !eligible2(item.cwd)) continue;
+      const session_id = local.state.engineSessionId ?? sessionIdFor(item.id);
+      if (sessions.has(session_id)) continue;
       const scan = await readSnapshot(item, item.cwd, source.transcript, eligible2);
       if (!scan || includesCredential(scan)) continue;
-      const messages = snapshotMessages(item, scan, local.state, config, 0, null, readControl(local).aliases);
+      const messages = snapshotMessages(item, scan, local.state, config, 0, session_id, readControl(local).aliases);
       if (!messages.length || messages.some((m) => isSetupMessage(m) || privacySignal(JSON.stringify(m), true, item.cwd) === "privacy_hold")) continue;
-      const excerpts = messages.filter((m) => ["user", "assistant"].includes(m.role) && typeof m.content === "string" && m.content.trim() && !privacySignal(m.content, false, item.cwd)).slice(-6).map((m) => ({ role: m.role, text: [...m.content].slice(0, 480).join("") }));
       if (!active()) break;
-      if (!delivered && excerpts.some((row) => row.role === "user")) {
-        reply({ source_status: "ready", excerpts });
-        delivered = true;
+      if (!delivered) {
+        const excerpts = messages.filter((m) => ["user", "assistant"].includes(m.role) && typeof m.content === "string" && m.content.trim() && !privacySignal(m.content, false, item.cwd)).slice(-6).map((m) => ({ role: m.role, text: [...m.content].slice(0, 480).join("") }));
+        if (excerpts.some((row) => row.role === "user")) {
+          reply({ source_status: "ready", excerpts });
+          delivered = true;
+        }
       }
-      const done = await transfer(item, item.cwd, config, { sourceRoots, active });
-      if (done.sent) sent++;
+      const { snippet, title, ...locator } = item;
+      entries.push({
+        ...locator,
+        source_key: hash(item.key),
+        session_id,
+        destination: "personal",
+        project_id: null,
+        engineLastSeq: 0,
+        ...frozenMessages(local, messages)
+      });
+      sessions.add(session_id);
     } catch {
       failed = true;
     }
   }
-  if (!delivered) reply({ source_status: !active() || failed || sent ? "unavailable" : "empty" });
-  return { sent, failed };
+  if (!delivered) reply({ source_status: !active() || failed || entries.length ? "unavailable" : "empty" });
+  if (!active() || !entries.length) return;
+  for (let offset = 0; offset < entries.length; offset += MAX_SESSIONS) {
+    saveTask(ctx, {
+      id: randomUUID4(),
+      host,
+      fingerprint: fingerprint2,
+      owner: historyOwner(config.url, me),
+      workspace_name: "Personal history",
+      days: PERSONAL_HISTORY,
+      scanned_at,
+      entries: entries.slice(offset, offset + MAX_SESSIONS)
+    });
+  }
+  return ctx;
 }
 
 // clients/plugins/core/history/import/deliver.mjs
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 function restoreBinding(context, item, previous) {
   if (!previous) return;
   const current = connectionKey(context.config);
@@ -11936,6 +12006,13 @@ async function uploadTask(context, file, task, lifetime) {
   const me = await verifyDestination(context.config);
   const owner = historyOwner(context.config.url, me);
   if (task.host !== context.host || task.fingerprint !== context.fingerprint || task.owner && task.owner !== owner) throw new Error("The verified import destination changed.");
+  const personal = task.days === PERSONAL_HISTORY;
+  if (personal) {
+    if (!context.config.subject || context.config.envKey || !context.config.isCurrent() || task.owner !== owner || task.invitation || !task.entries.every((item) => validPersonalEntry(item, task.host))) {
+      throw new Error("Invalid personal history scope.");
+    }
+    if (!task.batch_id) await registerTask(context, file, task);
+  }
   const client = createClient2(context.config);
   const workspace = task.invitation?.roots?.map((r) => r.dir) ?? task.workspace;
   const recheck = (identity2) => projectWorkspace(
@@ -11954,12 +12031,13 @@ async function uploadTask(context, file, task, lifetime) {
   const send = (action, fields = {}) => {
     const next = chain.then(async () => {
       if (stopped) throw stopped;
+      if (personal && !context.config.isCurrent()) throw new Error("Personal account changed.");
       const input = task.pending_report ?? {
         action,
         generation: task.generation,
         revision: task.revision + 1,
         worker_id: task.worker_id,
-        report_id: randomUUID4(),
+        report_id: randomUUID5(),
         ...fields
       };
       task.pending_report = input;
@@ -11992,7 +12070,10 @@ async function uploadTask(context, file, task, lifetime) {
     save();
   }
   const current = await client.getImport(task.batch_id, deadline(1e4));
-  task.worker_id = randomUUID4();
+  if (personal && (current.days !== PERSONAL_HISTORY || current.sessions.length !== task.entries.length)) {
+    throw new Error("Cannot verify the personal history batch.");
+  }
+  task.worker_id = randomUUID5();
   task.generation = current.generation;
   task.revision = 0;
   await send("claim", { revision: 0 });
@@ -12015,6 +12096,15 @@ async function uploadTask(context, file, task, lifetime) {
       const remote = await client.getImport(task.batch_id, deadline(1e4));
       if (remote.sessions.find((s) => s.source_key === item.source_key)?.upload_state === "uploaded") continue;
       try {
+        let eligible2;
+        if (personal) {
+          const identity2 = await verifyDestination(context.config, { anchors: true });
+          eligible2 = personalDirectory(identity2.projects);
+          const saved2 = remote.sessions.find((s) => s.source_key === item.source_key);
+          if (!context.config.isCurrent() || historyOwner(context.config.url, identity2) !== owner || !eligible2(item.cwd) || item.id === context.currentSession || stamp(item) !== item.stamp || saved2?.session_id !== item.session_id || !validPersonalEntry(saved2, task.host)) {
+            throw new Error("Personal history source or destination changed.");
+          }
+        }
         if (checked) {
           checkSelection(task, item, item.project_id);
           if (checked.roots) {
@@ -12027,8 +12117,8 @@ async function uploadTask(context, file, task, lifetime) {
           }
         }
         const check = () => {
-          if (taskContext(context.host).fingerprint !== context.fingerprint) throw new Error("Plugin connection changed.");
-          const local = localState(item, context.config, { allowProject: true, sourceRoots: context.sourceRoots });
+          if (personal && !context.config.isCurrent() || taskContext(context.host).fingerprint !== context.fingerprint) throw new Error("Plugin connection changed.");
+          const local = localState(item, context.config, { allowProject: !personal, sourceRoots: context.sourceRoots });
           if (local.blocked || local.dataDir !== item.dataDir) throw new Error("Session privacy state changed.");
           if ((readControl(local).controlStamp ?? null) !== (readControl(item).controlStamp ?? null)) {
             throw new Error("Session upload switch changed; preview again.");
@@ -12052,9 +12142,9 @@ async function uploadTask(context, file, task, lifetime) {
         const snapshotItem = { ...item, stamp: stamp(item) };
         const scan = await readSnapshot(
           snapshotItem,
-          workspace,
+          personal ? item.cwd : workspace,
           adapters[item.host].transcript,
-          checked ? (cwd) => inReview(checked.lookup(cwd), task.invitation.project) : void 0
+          checked ? (cwd) => inReview(checked.lookup(cwd), task.invitation.project) : eligible2
         );
         if (!scan) throw new Error("Session contains an off command.");
         const opened = await client.openSession({
@@ -12175,7 +12265,7 @@ var alive = (pid) => {
 function acquire(context) {
   fs14.mkdirSync(context.dir, { recursive: true, mode: 448 });
   const lock = path19.join(context.dir, "worker.lock");
-  const token = randomUUID5();
+  const token = randomUUID6();
   try {
     const fd = fs14.openSync(lock, "wx", 384);
     fs14.writeFileSync(fd, JSON.stringify({ pid: process.pid, token }));
@@ -12217,6 +12307,9 @@ function launch(context) {
     fs14.closeSync(fd);
   }
 }
+function runnable({ task }) {
+  return ["queued", "uploading"].includes(task.state) || task.days === PERSONAL_HISTORY && task.state === "registering";
+}
 async function run2(context) {
   let release = acquire(context);
   if (!release) return;
@@ -12231,11 +12324,11 @@ async function run2(context) {
   process.once("SIGINT", stop);
   try {
     while (!controller.signal.aborted) {
-      const next = localTasks(context).find(({ task }) => ["queued", "uploading"].includes(task.state));
+      const next = localTasks(context).find(runnable);
       if (!next) {
         release();
         release = null;
-        if (!localTasks(context).some(({ task }) => task.state === "queued")) break;
+        if (!localTasks(context).some(runnable)) break;
         release = acquire(context);
         if (!release) break;
         continue;
@@ -12385,7 +12478,7 @@ if (process.argv[1] && fs14.existsSync(process.argv[1]) && fs14.realpathSync(pro
           if (process.connected) process.disconnect();
         });
       };
-      personalImport(binding, reply).catch(() => reply({ source_status: "unavailable" }));
+      personalImport(binding, reply).then((context) => context && run2(context)).catch(() => reply({ source_status: "unavailable" }));
     });
   } else main().then((result) => {
     if (result !== void 0) console.log(JSON.stringify(result));
@@ -12395,6 +12488,8 @@ if (process.argv[1] && fs14.existsSync(process.argv[1]) && fs14.realpathSync(pro
   });
 }
 export {
+  MAX_SESSIONS,
+  PERSONAL_HISTORY,
   activityMtime,
   adapters2 as adapters,
   agentEvidence,
@@ -12426,6 +12521,7 @@ export {
   discoverQwen,
   domainHints,
   fileStamp,
+  frozenMessages,
   hasZstdSupport,
   hash,
   hermesMtime,
@@ -12474,6 +12570,7 @@ export {
   readSnapshot,
   readWorkBuddySnapshot,
   readWorkspaceBrief,
+  registerTask,
   resume,
   retrySelected,
   reviewHistory,
@@ -12484,6 +12581,7 @@ export {
   rows,
   run2 as run,
   safeLabel,
+  saveTask,
   scanZstdFrames,
   seal,
   sensitive2 as sensitive,

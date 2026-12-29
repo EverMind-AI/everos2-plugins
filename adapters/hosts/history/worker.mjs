@@ -11,7 +11,7 @@ import { hosts } from "../../../build/plugin-registry.mjs";
 import { adapters } from "./transcripts.mjs";
 import { cliProjectContext, cliOffer, cliPreview, projectTool } from "../interaction/project-interaction.mjs";
 import { nativeChoice } from "../interaction/choice.mjs";
-import { atomicJson, localTasks, preview, readJson, resume, start, status, taskContext } from "../../../core/history/import/tasks.mjs";
+import { PERSONAL_HISTORY, atomicJson, localTasks, preview, readJson, resume, start, status, taskContext } from "../../../core/history/import/tasks.mjs";
 import { personalImport } from "../../../core/history/import/personal.mjs";
 import { uploadTask } from "../../../core/history/import/deliver.mjs";
 import { describeError } from "#everos/memory-client";
@@ -56,6 +56,11 @@ export function launch(context) {
   } finally { fs.closeSync(fd); }
 }
 
+function runnable({task}) {
+  return ["queued", "uploading"].includes(task.state) ||
+    (task.days === PERSONAL_HISTORY && task.state === "registering");
+}
+
 export async function run(context) {
   let release = acquire(context);
   if (!release) return;
@@ -65,10 +70,10 @@ export async function run(context) {
   process.once("SIGTERM", stop); process.once("SIGINT", stop);
   try {
     while (!controller.signal.aborted) {
-      const next = localTasks(context).find(({ task }) => ["queued", "uploading"].includes(task.state));
+      const next = localTasks(context).find(runnable);
       if (!next) {
         release(); release = null;
-        if (!localTasks(context).some(({ task }) => task.state === "queued")) break;
+        if (!localTasks(context).some(runnable)) break;
         release = acquire(context);
         if (!release) break;
         continue;
@@ -181,7 +186,8 @@ if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process
       const reply = value => {
         if (process.connected) process.send(value, () => { if (process.connected) process.disconnect(); });
       };
-      personalImport(binding,reply).catch(() => reply({source_status:"unavailable"}));
+      personalImport(binding, reply).then(context => context && run(context))
+        .catch(() => reply({source_status:"unavailable"}));
     });
   } else main().then(result => { if (result !== undefined) console.log(JSON.stringify(result)); })
     .catch(error => { console.error(JSON.stringify({ error: describeError(error) })); process.exitCode = 1; });
