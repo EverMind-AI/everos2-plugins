@@ -218,3 +218,34 @@ for (const action of ["accept", "cancel", "change"])
     );
     assert.deepEqual(writes, action === "accept" ? ["/connectors/c/sync"] : []);
   });
+
+for (const accept of [true, false])
+  test("Codex fallback requires a fresh local browser choice: " + accept, async () => {
+    const { reviewProjectChoice } = await import("../codex/hooks/scripts/lib/workspace-review.js");
+    const controller = new AbortController();
+    const prompt = { question: "Review only the test folder?", label: "Review", choices: ["Yes", "No"] };
+    let opened;
+    const page = new Promise(resolve => { opened = resolve; });
+    const answer = reviewProjectChoice(prompt, controller.signal, ({reviewUrl}) => {
+      opened(new URL(reviewUrl));
+      return true;
+    });
+    try {
+      const url = await Promise.race([page, answer]);
+      assert.ok(url instanceof URL, "the local review did not open");
+      const challenge = url.hash.split(".")[1];
+      assert.equal(url.hostname, "127.0.0.1");
+      url.hash = "";
+      const post = (step, body) => fetch(url + "/" + step, {
+        method: "POST",
+        headers: { origin: url.origin, "sec-fetch-site": "same-origin", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      assert.equal((await post("confirm", { challenge: "wrong", accept: true })).status, 403);
+      assert.deepEqual((await (await post("review", { challenge })).json()).data, prompt);
+      assert.equal((await post("confirm", { challenge, accept, numbers: [1] })).status, 403);
+      const { data } = await (await post("confirm", { challenge, accept })).json();
+      assert.equal(data.status, accept ? "applied" : "cancelled");
+      assert.equal(await answer, accept ? 0 : 1);
+    } finally { controller.abort(); }
+  });

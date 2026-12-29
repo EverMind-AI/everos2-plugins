@@ -307,7 +307,7 @@ async function historyTool() {
   // A missing optional history bundle must never disable ordinary connection.
   history ??= import("./skills/import-history/scripts/history.mjs")
     .then(({createProjectHistory}) => createProjectHistory({host: AGENT_NAME,
-      ask: (id, prompt) => prompts.ask(id, prompt)})).catch(() => null);
+      ask: (id, prompt) => prompts.ask(id, prompt, mcpClient.projectDecline)})).catch(() => null);
   return history;
 }
 
@@ -533,7 +533,10 @@ input.on("line", async (line) => {
     const args = message.params.arguments ?? {};
     const result = await runWorkspaceTool(message.params.name, args, {
       config: cfg, cwd: resolveJoinCwd(args, message.params._meta),
-      ask: prompt => prompts.ask(message.id, prompt),
+      ask: prompt => prompts.ask(message.id, prompt,
+        message.params.name === "everos_project_init" &&
+        ["discover_local", "link_local", "unlink_local"].includes(args.action)
+          ? mcpClient.projectDecline : undefined),
       sessionId: sessionSid ?? sendSid ?? undefined,
       primary: effectivePrimary,
       parentSession: effectiveParents,

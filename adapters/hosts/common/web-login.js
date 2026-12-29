@@ -15,13 +15,15 @@ export function openWebsite(url) {
 // Only a URL constructed by the local review/pairing code can reach this
 // path. Do not parse messages for links. A pasted invitation stays private
 // even when the host intercepts it before the model can request navigation.
-export function openReview(result, env = process.env) {
+export function openReview(result, env = process.env, localPrompt = false) {
   const url = result?.reviewUrl;
-  if (!result?.ok || !result.pending || !url || BUILTIN_BROWSER ||
+  if (!result?.ok || !result.pending || !url || (BUILTIN_BROWSER && !localPrompt) ||
       env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY || env.CI || env.NODE_TEST_CONTEXT ||
       env.EVEROS_NO_BROWSER === "1") return false;
   let dest;
   try { dest = new URL(url); } catch { return false; }
+  // A blocked host form cannot deliver a link to an in-app browser.
+  if (localPrompt && (!isLoopback(url) || dest.pathname !== "/plugins/workspace")) return false;
   if (dest.username || dest.password || dest.search || (dest.protocol !== "https:" && !isLoopback(url)) ||
       !/^https?:$/.test(dest.protocol)) return false;
   if (!validReviewLink(dest, result.data?.status === "web_only", AGENT_NAME, isLoopback(url))) return false;

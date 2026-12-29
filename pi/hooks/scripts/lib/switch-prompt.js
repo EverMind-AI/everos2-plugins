@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto";
 
 const prefix = "everos-switch-";
 
-// A dismissed form is not a refusal. Only a valid reply to this request can
-// authorize the operation or trigger the unsupported-method fallback.
+// Validate the RPC envelope before interpreting a form value or host decline.
+// A dismissed form never grants consent.
 function answerFor({ jsonrpc, result, error }, choices) {
   if (jsonrpc !== "2.0") return "unanswered";
   if (error !== undefined) return result === undefined && error?.code === -32601 ? "browser" : "unanswered";
@@ -26,8 +26,9 @@ export function switchPrompts(send) {
 
   function finish(answer) {
     if (!active) return;
-    const { timer, resolve } = active;
+    const { timer, resolve, controller } = active;
     active = undefined;
+    controller?.abort();
     clearTimeout(timer);
     resolve(answer);
   }
@@ -48,15 +49,26 @@ export function switchPrompts(send) {
         return true;
       }
       if (message.method !== undefined || typeof message.id !== "string" || !message.id.startsWith(prefix)) return false;
-      if (active?.id === message.id) finish(answerFor(message, active.choices));
+      const pending = active;
+      if (pending?.id !== message.id || pending.controller) return true;
+      const answer = answerFor(message, pending.choices);
+      if (answer === "cancel" && message.result?.action === "decline" && pending.onDecline) {
+        // Keep the original request deadline and cancellation semantics while
+        // a host-specific private control is open. Ignore duplicate responses.
+        pending.controller = new AbortController();
+        const done = value => { if (active === pending) finish(value); };
+        Promise.resolve(pending.onDecline(message.result, pending.prompt, pending.controller.signal))
+          .then(done, () => done("unanswered"));
+      } else finish(answer);
       return true;
     },
-    ask(parent, { question, label, choices }) {
+    ask(parent, prompt, onDecline) {
+      const { question, label, choices } = prompt;
       if (!enabled) return "browser";
       if (active) return "busy";
       return new Promise(resolve => {
         const id = prefix + randomUUID();
-        active = { id, parent, choices, resolve, timer: setTimeout(() => finish("timed_out"), 90000) };
+        active = { id, parent, choices, prompt, onDecline, resolve, timer: setTimeout(() => finish("timed_out"), 90000) };
         send({ jsonrpc: "2.0", id, method: "elicitation/create", params: {
           message: question, requestedSchema: choices ? {
             type: "object", properties: { selection: { type: "string", title: label, enum: choices } },

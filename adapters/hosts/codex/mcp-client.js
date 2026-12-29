@@ -1,6 +1,17 @@
 import { useChinese } from "../../../core/connection/connection-summary.js";
 
+import { reviewProjectChoice } from "../interaction/workspace-review.js";
+
 export const mcpClient = {
+  async projectDecline(result, prompt, signal) {
+    // Codex may decline non-empty forms before displaying them. Never retry
+    // a reasoned refusal or treat a bare decline as evidence of consent.
+    const meta = result._meta;
+    if (meta?.approvals_reviewer === "user") return "cancel";
+    if (meta?.approvals_reviewer !== "auto_review") return "unanswered";
+    if (Object.keys(meta).length !== 1 || result.content != null) return "cancel";
+    return reviewProjectChoice(prompt, signal);
+  },
   inspectHooks,
   context(meta) {
     const turn = meta?.["x-codex-turn-metadata"];
