@@ -302,12 +302,19 @@ async function hookReview(config, meta, observed) {
 
 const prompts = switchPrompts(request => process.stdout.write(JSON.stringify(request) + "\n"));
 
+function projectChoice(message) {
+  return { id: message.id, review: mcpClient.context?.(message.params._meta)?.projectReview };
+}
+
+function askProject({ id, review }, prompt) {
+  return prompts.ask(id, prompt, mcpClient.projectDecline, review);
+}
+
 let history;
 async function historyTool() {
   // A missing optional history bundle must never disable ordinary connection.
   history ??= import("./skills/import-history/scripts/history.mjs")
-    .then(({createProjectHistory}) => createProjectHistory({host: AGENT_NAME,
-      ask: (id, prompt) => prompts.ask(id, prompt, mcpClient.projectDecline)})).catch(() => null);
+    .then(({createProjectHistory}) => createProjectHistory({host: AGENT_NAME, ask: askProject})).catch(() => null);
   return history;
 }
 
@@ -476,7 +483,7 @@ input.on("line", async (line) => {
         } else {
           const tool = await historyTool();
           if (tool) {
-            const data = await tool.run(args, { requestId: message.id, sessionId: sessionSid });
+            const data = await tool.run(args, { requestId: projectChoice(message), sessionId: sessionSid });
             if (!includesCredential(data)) output = { ok: data.ok, text: JSON.stringify(data) };
           }
         }
@@ -533,10 +540,9 @@ input.on("line", async (line) => {
     const args = message.params.arguments ?? {};
     const result = await runWorkspaceTool(message.params.name, args, {
       config: cfg, cwd: resolveJoinCwd(args, message.params._meta),
-      ask: prompt => prompts.ask(message.id, prompt,
-        message.params.name === "everos_project_init" &&
+      ask: prompt => message.params.name === "everos_project_init" &&
         ["discover_local", "link_local", "unlink_local"].includes(args.action)
-          ? mcpClient.projectDecline : undefined),
+          ? askProject(projectChoice(message), prompt) : prompts.ask(message.id, prompt),
       sessionId: sessionSid ?? sendSid ?? undefined,
       primary: effectivePrimary,
       parentSession: effectiveParents,

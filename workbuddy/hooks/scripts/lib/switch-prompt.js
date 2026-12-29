@@ -33,6 +33,16 @@ export function switchPrompts(send) {
     resolve(answer);
   }
 
+  function openPrivate(pending, review) {
+    // Keep cancellation and the original deadline while the local page is open.
+    pending.controller = new AbortController();
+    const done = value => { if (active === pending) finish(value); };
+    try {
+      Promise.resolve(review(pending.prompt, pending.controller.signal))
+        .then(done, () => done("unanswered"));
+    } catch { done("unanswered"); }
+  }
+
   return {
     close() { finish("unanswered"); enabled = false; },
     receive(message) {
@@ -53,22 +63,18 @@ export function switchPrompts(send) {
       if (pending?.id !== message.id || pending.controller) return true;
       const answer = answerFor(message, pending.choices);
       if (answer === "cancel" && message.result?.action === "decline" && pending.onDecline) {
-        // Keep the original request deadline and cancellation semantics while
-        // a host-specific private control is open. Ignore duplicate responses.
-        pending.controller = new AbortController();
-        const done = value => { if (active === pending) finish(value); };
-        Promise.resolve(pending.onDecline(message.result, pending.prompt, pending.controller.signal))
-          .then(done, () => done("unanswered"));
+        openPrivate(pending, (prompt, signal) => pending.onDecline(message.result, prompt, signal));
       } else finish(answer);
       return true;
     },
-    ask(parent, prompt, onDecline) {
+    ask(parent, prompt, onDecline, reviewFirst) {
       const { question, label, choices } = prompt;
-      if (!enabled) return "browser";
+      if (!enabled && !reviewFirst) return "browser";
       if (active) return "busy";
       return new Promise(resolve => {
         const id = prefix + randomUUID();
         active = { id, parent, choices, prompt, onDecline, resolve, timer: setTimeout(() => finish("timed_out"), 90000) };
+        if (reviewFirst) return openPrivate(active, reviewFirst);
         send({ jsonrpc: "2.0", id, method: "elicitation/create", params: {
           message: question, requestedSchema: choices ? {
             type: "object", properties: { selection: { type: "string", title: label, enum: choices } },

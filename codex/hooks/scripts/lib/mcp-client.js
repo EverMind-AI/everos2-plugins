@@ -19,6 +19,10 @@ export const mcpClient = {
       session: turn?.thread_id ?? turn?.threadId ?? turn?.conversation_id ?? process.env.CODEX_THREAD_ID,
       turn: turn?.turn_id ?? turn?.turnId,
       workspaces: turn?.workspaces,
+      // Full-access Codex can return a bare decline without showing the form.
+      // Select a private control up front. These flags never grant consent.
+      projectReview: turn?.sandbox === "none" && turn.sandbox_mode === "danger-full-access" &&
+        turn.auto_review_enabled === false ? reviewProjectChoice : undefined,
     };
   },
   requiresExplicitWrite: true,
