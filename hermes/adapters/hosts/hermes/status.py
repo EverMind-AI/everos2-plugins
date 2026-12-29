@@ -19,6 +19,7 @@ from .connection_summary import (
     _SWITCH_HINT,
     connection_summary,
     display_name,
+    prompt_language,
     recording_notice,
     use_chinese,
 )
@@ -71,9 +72,12 @@ def _render_memory_message(
     state: dict[str, Any],
     identity: dict[str, Any],
     scope: dict[str, Any] | None,
+    *,
+    observed: bool,
+    language: str | None,
 ) -> tuple[str | None, str]:
     project, personal = _session_destination_view(provider, sid, cfg, state)
-    zh = use_chinese(cfg.lang)
+    zh = prompt_language(cfg.lang, language) == "zh"
     off = not state.get("upload", True)
     pause = state.get("recording_pause") if state["destination"] == "auto" else None
     message = connection_summary(
@@ -81,6 +85,7 @@ def _render_memory_message(
         scope,
         lambda text: service.includes_credential(text) or cfg.key in text,
         zh=zh,
+        observed=observed,
         session_project=None if (off or pause) else project,
         personal=personal and not off and not pause,
         **({"paused": True} if off else {}),
@@ -234,12 +239,13 @@ def status_tool(
             }
         )
     state = latest_state
-    project_id, message = _render_memory_message(
-        provider, sid, cfg, state, identity, scope
-    )
     with provider._lock:
         capture = provider._captures.get(sid) == state["privacy_gen"]
         recall = provider._recalls.get(sid) == state["privacy_gen"]
+    project_id, message = _render_memory_message(
+        provider, sid, cfg, state, identity, scope,
+        observed=capture and recall, language=args.get("language"),
+    )
     name = display_name(
         identity["subject"],
         lambda text: service.includes_credential(text) or cfg.key in text,
@@ -322,7 +328,7 @@ def status_tool(
             "upload": state["upload"],
             "next": (
                 "Answer progress questions briefly. Otherwise show what works using the supplied material. "
-                "Mention recording only if asked or a confirmed restriction affects the task. "
+                "Briefly explain this chat’s destination when connecting. "
                 "Never infer saving or recall from access, create test data or request a check-in."
             ),
             **({"project_reads": PROJECT_READS_HINT} if project_context else {}),

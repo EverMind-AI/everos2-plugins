@@ -131,10 +131,10 @@ def other_identity(target: str) -> str:
 
 def login_prompt(url: str, challenge: str) -> str:
     return (
-        "Only the person may confirm. Open the private page once if possible. "
+        "Only the person may confirm. Use the visible in-app browser first, then the default browser if unavailable. Open once. "
         "Otherwise point to Confirm connection. Never echo the link.\n"
         'Before replying, check the original request once with everos_status(purpose="continue"). '
         "Follow its current result.\n"
         f"确认连接 / Confirm connection\n{url}\n"
-        f"Only if prompted, compare {challenge[:4].upper()} {challenge[4:8].upper()}. Never forward these characters."
+        f"Check the account and destination, then compare {challenge[:4].upper()} {challenge[4:8].upper()}. Never forward these characters."
     )

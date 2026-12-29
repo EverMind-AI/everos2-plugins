@@ -5,8 +5,8 @@ import { resolvePromptLang } from "./config.js";
 import { assistantScope, createClient } from "./memory-api.js";
 import { effectiveProjectMode, memoryPolicy, sameIdentity, verifiedProjects, validScope } from "./connection-policy.js";
 
-export function useChinese(config, env = process.env) {
-  return resolvePromptLang(config?.lang, undefined, env) === "zh";
+export function useChinese(config, env = process.env, locale) {
+  return resolvePromptLang(config?.lang, locale, env) === "zh";
 }
 
 // Only the host can report an explicit refusal. A timeout or an interrupted
@@ -34,7 +34,7 @@ export function displayName(row, key) {
 }
 
 export function connectionSummary(me, scope, {
-  key, zh = false, reused = false, joinedProject, sessionProject, hookGuide, paused = false, off = false,
+  key, zh = false, reused = false, joinedProject, sessionProject, hookGuide, paused = false, off = false, readiness,
 } = {}) {
   const say = (en, cn) => zh ? cn : en;
   if (!sameIdentity({}, me)) return say("EverOS: identity unverified. Check your connection.", "暂时无法核实身份，请检查 EverOS 连接。");
@@ -65,15 +65,21 @@ export function connectionSummary(me, scope, {
     } else if (paused) {
       parts.push(say("This conversation is paused and won't be saved.", "本次对话已暂停，不会保存。"));
     } else if (sessionProject === null) {
-      parts.push(say("This folder is outside team projects.", "当前文件夹未关联团队项目。"));
+      parts.push(say("This chat stays personal. It is not assigned to a team project.", "当前对话归个人，不会记入团队项目。"));
     } else if (sessionProject !== undefined) {
       const policy = memoryPolicy(scope, membership, sessionProject);
       const proj = projects.find(p => p.id === sessionProject);
       const label = proj ? projectName(proj) : "";
       if (policy.mode === "collab") {
-        parts.push(say(`This conversation uses collaborative memory in ${label || "its project"}.`, `当前在${label || "本项目"}开启了协作读写（参考历史并共享经验摘要）。`));
+        parts.push(say(`This chat is in ${label || "its project"}.`, `当前对话属于${label || "该项目"}。`));
+        if (readiness === "ready") {
+          parts.push(say("Automatic saving and recall have both run in this chat.", "已确认自动保存和回忆都在本次对话中运行。"));
+        } else if (!hookGuide && readiness !== "off") {
+          parts.push(say("The project allows saving and recall. Both have yet to be verified together in this chat.",
+            "项目允许自动保存和回忆，尚未确认两项功能都在本次对话中运行。"));
+        }
       } else if (policy.mode === "readonly") {
-        parts.push(say(`${label || "This project"} is in read-only mode (references history, does not save).`, `${label || "本项目"}当前为只读（参考历史，不保存对话）。`));
+        parts.push(say(`${label || "This project"} is in read-only mode. Automatic saving is off.`, `${label || "本项目"}当前为只读，不会自动保存对话。`));
       } else {
         parts.push(say(`Automatic memory is off for ${label || "this project"}.`, `${label || "本项目"}的自动记忆已关闭。`));
       }
@@ -128,8 +134,8 @@ export function pauseMessage(reason, zh) {
       "你的加入项目申请正在等待管理员审批，当前对话的归属没有改变。",
     ],
     outside: [
-      "This folder is not linked to a team project and personal memory outside projects is off, so this chat stays local and is not saved. Send \"open EverOS web\" to turn it on in Settings → Automatic memory.",
-      "当前文件夹未关联团队项目，你的「非项目文件夹（个人记忆）」开关已关闭，本次对话仅留本机、不保存。如需开启，请发送「打开 EverOS 网页版」前往「设置 → 自动记忆」。",
+      "Personal memory outside projects is off, so this chat stays local and is not saved. Send \"open EverOS web\" to turn it on in Settings → Automatic memory.",
+      "你的「非项目文件夹（个人记忆）」开关已关闭，本次对话仅留本机、不保存。如需开启，请发送「打开 EverOS 网页版」前往「设置 → 自动记忆」。",
     ],
     project_off: [
       "Automatic memory is turned off for this project, so this chat stays local with no recall or saving. Send \"open EverOS web\" to change it in Settings → Automatic memory.",

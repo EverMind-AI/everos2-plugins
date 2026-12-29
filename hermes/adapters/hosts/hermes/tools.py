@@ -65,7 +65,8 @@ def handle_tool_call(
         parent_session_id = provider._parent_session_id
     sid = host_session or "hermes-session"
     if tool_name == "everos_status" and (
-        args.keys() - {"purpose", "project_id"}
+        args.keys() - {"purpose", "project_id", "language"}
+        or args.get("language", "en") not in ("zh", "en")
         or args.get("purpose", "status") not in ("status", "continue")
         or any(
             not isinstance(v, str)

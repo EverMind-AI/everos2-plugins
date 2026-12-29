@@ -27,7 +27,7 @@ test("auto session resolution stays unknown when a successful response omits pro
   assert.equal(adds(s).length, 0);
   const { stop } = await s.ask("everos status");
   assert.match(stop, /Could not match this folder to a project/);
-  assert.doesNotMatch(stop, /collaborative memory in|This folder is outside team projects|Stale/);
+  assert.doesNotMatch(stop, /This chat is in|This chat stays personal|Stale/);
 });
 
 test("personal session opening ignores repo anchors, stale bindings and parent session hints", async (t) => {

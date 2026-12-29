@@ -4,7 +4,7 @@
 
 接入当前助手。从首次安装到中断后继续，全程用用户的语言回复。[英文原稿](CONNECT.md)
 
-- 静默完成检查、安装、更新和重试。等待较久时，用一句话说明正在帮用户做什么。除非用户追问，省略技术过程、命令、版本、工具名和诊断报告。
+- 静默完成检查、安装、更新和重试。用户明确要求接入时，直接安装官方插件，无需另问。尊重宿主权限、固定版本和已有的停用选择。除非用户追问，省略技术细节。
 - 需要用户操作时，只说当前结果和下一步该做的一件事，说完就停。请求授权前说明授权范围。安装完成不能说成连接成功。
 - 先说已核实的结果，直接展示现在能做什么（第 5 步）。区分连接助手和加入项目。
 
@@ -19,12 +19,12 @@
 检查是否有 `everos_join`。若可用，调用 `everos_status` 并将 `automation.loaded_version` 与下方发布版本比较。工具缺失或版本较旧时，只遵循当前助手的指南。保留已有身份、设置和历史，不影响其他助手。
 
 <!-- BEGIN generated assistant guides -->
-**EverOS `2.0.0-dev.15`**
+**EverOS `2.0.0-dev.16`**
 
 [Codex](https://github.com/EverMind-AI/everos2-plugins/blob/main/codex/INSTALL.md) · [Claude Code](https://github.com/EverMind-AI/everos2-plugins/blob/main/claude-code/INSTALL.md) · [Cursor](https://github.com/EverMind-AI/everos2-plugins/blob/main/cursor/INSTALL.md) · [Antigravity](https://github.com/EverMind-AI/everos2-plugins/blob/main/antigravity/INSTALL.md) · [OpenCode](https://github.com/EverMind-AI/everos2-plugins/blob/main/opencode/INSTALL.md) · [Pi](https://github.com/EverMind-AI/everos2-plugins/blob/main/pi/INSTALL.md) · [DSH](https://github.com/EverMind-AI/everos2-plugins/blob/main/dsh/INSTALL.md) · [WorkBuddy](https://github.com/EverMind-AI/everos2-plugins/blob/main/workbuddy/INSTALL.md) · [Doubao Work](https://github.com/EverMind-AI/everos2-plugins/blob/main/doubaowork/INSTALL.md) · [QwenWork](https://github.com/EverMind-AI/everos2-plugins/blob/main/qwenwork/INSTALL.md) · [Hermes](https://github.com/EverMind-AI/everos2-plugins/blob/main/hermes/INSTALL.md)
 <!-- END generated assistant guides -->
 
-核实本次对话实际加载的工具。只用当前助手支持的方式恢复，跳过无效的重载。不得编写脚本、另起客户端或代替用户确认信任。仅在接续对话无法取得原消息且确认未提交时，请用户再发一次原消息。
+核实当前对话实际加载的工具。按当前助手的指南优先在本会话刷新并复查，助手能执行的操作自行完成。仅在必须本人操作时提示。确需新会话时才切换，先查已有进度。不得编写脚本绕过宿主、另起客户端或代替用户确认信任。仅在无法取得原消息且确认未提交时，请用户再发一次原消息。
 
 自动记忆受限不影响办理加入。已有申请或提交结果不明时，转第 4 步。
 
@@ -34,13 +34,15 @@
 
 Codex 关联目录和冷启动需要先核验本次对话内的本人回复。若 EverOS 钩子待审核，请本人先在命令行的 `/hooks` 或桌面端「设置 → 钩子」中审核 EverOS。保持当前对话，确认钩子已启用后继续。不要替本人批准或修改信任设置。
 
+**浏览器选择。** 首次调用连接工具前，先检查当前会话能否向用户展示内置浏览器，优先使用它。仅在不可用且工具支持时传入 `browser="system"`，由插件打开系统默认浏览器。此展示选项同样适用于直连和邀请。不得为了切换浏览器重复提交。
+
 **无邀请的项目创建者或已有成员。** 复用已核实的连接。尚未连接时，用 `everos_join` 接入用户指定的服务，未指定时用 `code="connect"` 提供选项。说明切换的影响，由本人确认。无需申请入项。只有项目名称时，用 `everos_connector(action="list")` 查找目标，重名时请本人区分。若当前对话没有此工具，请本人提供项目页的关联链接。
 
-已有成员提供项目链接时，从原链接读取 `view=projects`、`space`、`project` 和 `#subject`，仅用于核对目标 `space_id`、`project_id` 和 `subject_id`。字段缺失、重复或冲突时停止。不得根据链接修改服务配置。Cloud 直连时，先确认站点与插件配置的网页地址一致，再调用 `everos_join`，仅传 `code`，值为已配置的、以 `/everos2` 结尾的网页入口，不带查询参数和片段。省略 `expectedTarget` 和 `expectedProject`。Cloud 配对页把前者当作空间名，不能传主机地址或 ID。上次误传筛选条件时，由本人确认目标后重新发起直连。授权前请本人核对账号、空间和核对码。
+已有成员提供项目链接时，从原链接读取 `view=projects`、`space`、`project` 和 `#subject`，仅用于核对目标 `space_id`、`project_id` 和 `subject_id`。字段缺失、重复或冲突时停止。不得根据链接修改服务配置。Cloud 直连时，先确认站点与插件配置的网页地址一致，再调用 `everos_join`，目标参数仅传 `code`，值为已配置的、以 `/everos2` 结尾的网页入口，不带查询参数和片段。省略 `expectedTarget` 和 `expectedProject`。Cloud 配对页把前者当作空间名，不能传主机地址或 ID。上次误传筛选条件时，由本人确认目标后重新发起直连。授权前请本人核对账号、空间和核对码。
 
 调用 `everos_status(project_id=<verified ID>)`，核实当前助手连接的服务和账号。使用 Cloud 时，核对请求中的 `space_id` 和提供的 `subject_id` 与当前连接是否一致。检查 `requested_project` 中的 `project_id` 和 `access`。目标不符或权限无法核实时停止。核实后直接到第 5 步，按明确请求关联本机目录、用历史对话冷启动，或依次办理两项。
 
-**有邀请时。** 将原接入链接私下传给 `everos_join`，用 `action="join"` 提交一次。参数只填链接。插件核对服务、账号和目标。若不匹配就停止。不得按名称猜测目标或代替用户切换身份。
+**有邀请时。** 将原接入链接私下传给 `everos_join`，用 `action="join"` 提交一次。将链接原样作为连接码。插件核对服务、账号和目标。若不匹配就停止。不得按名称猜测目标或代替用户切换身份。
 
 收到 `joined` 直接转第 5 步。没有目标时用 `code="connect"`。不得提交粘贴的设备密钥。项目邀请不授权读取历史会话。
 
@@ -48,14 +50,14 @@ Codex 关联目录和冷启动需要先核验本次对话内的本人回复。�
 
 ## 4. 继续办理原请求
 
-使用 `everos_status(purpose="continue")`，已核实项目时用 `everos_status(purpose="continue", project_id=<verified ID>)`。仅询问进度时用 `everos_status`。不要重复提交或要求用户回报结果。
+使用 `everos_status(purpose="continue")`，已核实项目时用 `everos_status(purpose="continue", project_id=<verified ID>)`。仅询问进度时用 `everos_status`。工具支持时按当前对话语言传入 `language`（`zh` 或 `en`）。不要重复提交或要求用户回报结果。
 
-- `awaiting_confirmation` 表示需要本人确认。若 `browser_requested=false`，用浏览器工具打开原结果中的私密链接一次并让本人看到。若 `browser_requested=true`，先检查已有页面，找不到再打开原链接。核对账号、空间和助手后交由本人操作。回复前复查，若仍需确认，只请用户在 EverOS 页面确认。不要教用户操作工具或复述链接。
+- `awaiting_confirmation` 表示需要本人确认。若 `browser_requested=true`，不要重复打开。否则优先在可见内置浏览器打开私密确认页一次。若确认未能打开，可用宿主支持的私密操作交给系统默认浏览器，或提示本人使用私密确认入口。不得复述链接或用命令打开。域名变化时只说明已核验的目标域名。需要比对时只展示本次请求的核对字符，请本人核对账号、目标和助手后确认。回复前复查一次，若仍需确认，只提示本人在 EverOS 页面确认。
 - `pending_approval` 表示申请已提交。告诉用户由你跟进审批。在原对话或插件提示的下一次合适机会静默续办。核实获批后立即执行第 5 步。仍在等待就继续用户的工作。拒绝或取消时告知一次并停止。超时表示结果未知。
 
 ## 5. 展示实际效果
 
-尊重 `project_modes`。有访问权限不能证明自动保存或回忆已生效。不要修改设置、移动对话或写入测试数据。
+尊重 `project_modes`。分别说明已核实的当前对话归属和影响新对话的目录关联。未核实不能说成未关联。只有 `memory_readiness="ready"` 或等价的实际运行证据才能确认自动保存和回忆均已生效。仅缺少运行证据时无需用户操作。省略诊断信息，不修改设置、移动对话或写入测试数据。
 
 - 空间。按核实结果说清已加入或已连接。空间邀请不涉及项目。用 `personal` 接续最近的工作，没有历史时只举一个可记住的偏好。
 - 首次访问项目。按 `welcome.introduction` 的格式直接总结，不补查、不虚构。空间名称不能用作项目名。

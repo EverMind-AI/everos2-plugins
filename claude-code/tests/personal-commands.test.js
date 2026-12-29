@@ -173,8 +173,8 @@ test("status reports upload, destination and manual versus automatic resolution"
       assert.match(result.stop, /Personal memory outside projects is on/);
       assert.equal(result.stop.includes("You chose this conversation"), state.destination !== "auto");
       const project = state.boundProject ?? state.project;
-      assert.match(result.stop, project ? /collaborative memory in “Project”/
-        : project === null ? /This folder is outside team projects/
+      assert.match(result.stop, project ? /This chat is in “Project”/
+        : project === null ? /This chat stays personal/
         : /Collaborative memory is on for 1 project/);
     }
   }
@@ -190,7 +190,7 @@ test("status does not call an unverified legacy null a personal session", async 
     assert.equal(writeState(s.config.dataDir, "s1", { destination: "auto", upload: true, ...state }), true);
     const { stop } = await s.ask("everos status");
     assert.match(stop, /Could not match this folder to a project/);
-    assert.doesNotMatch(stop, /This folder is outside team projects|Local upload is on/);
+    assert.doesNotMatch(stop, /This chat stays personal|Local upload is on/);
   }
   assert.deepEqual(s.engine.requests.map(r => [r.method, r.path]), [1, 2].flatMap(() => [
     ["GET", "/api/v3/status"], ["GET", "/api/v3/me"], ["GET", "/api/v3/me/assistant-scope"],

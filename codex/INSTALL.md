@@ -64,7 +64,8 @@ carry over. Only the destination can accept this transfer.
 ## 4. If this chat needs attention
 
 - If tools are missing or stale, check the enabled installation and Node.js
-  path. Use supported refresh controls if available. If Codex needs
+  path. Use the current client’s plugin refresh control when available,
+  discover the tools again and repeat step 3 in this thread. If Codex needs
   [a new session](https://developers.openai.com/codex/plugins/), start
   one in the same project and recheck step 3. Never run a separate client
   or write an invitation file or script. Resume from status first.

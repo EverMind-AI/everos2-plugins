@@ -46,13 +46,18 @@ def test_only_permitted_writable_projects_can_be_named_as_memory_targets() -> No
     )
     personal = describe(ME, ONLY_ATLAS, bool_secret, personal=True, zh=True)
     assert (
-        "当前文件夹未关联团队项目" in personal
+        "当前对话归个人" in personal
+        and "当前文件夹未关联" not in personal
         and "非项目文件夹（个人记忆）已关闭" in personal
     )
     assert "你仍可直接询问项目进展" in personal
     allowed = {"outside_projects": True, "project_modes": {}}
     status = describe(ME, allowed, bool_secret, session_project="p-two")
     assert "in “Harbor”" in status and "outside projects is on" in status
+    assert "yet to be verified" in status
+    active = describe(ME, allowed, bool_secret, session_project="p-two", observed=True)
+    assert "both run in this chat" in active
+    assert "yet to be verified" not in active
 
 
 def test_reuse_cannot_confirm_an_invitation_or_unavailable_settings() -> None:

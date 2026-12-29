@@ -87,7 +87,7 @@ function selections(config, env) {
 
 // Leave time to read the consent page. Only observe the original local worker.
 // Its lifetime and the administrator's decision are independent of this wait.
-const confirmationWindowMs = 8000;
+const confirmationWindowMs = 20000;
 export async function waitForPairing(config, env, origin, signal) {
   if (!origin || !config.clientConfig || !config.profile) return false;
   for (const cfg of selections(config, env)) {
@@ -141,8 +141,8 @@ export function presentPairing(request, code, config, env, expected, auth) {
   const check = match.slice(0, 4) + " " + match.slice(4);
   return { ok: true, pending: true, data: { status: "awaiting_confirmation", target_verified: false, submitted: false }, reviewUrl: url,
     message: useChinese(config, env)
-      ? "请在 EverOS 页面确认连接。仅当页面要求核对时，比较 " + check + "，无需输入或转发。"
-      : "Confirm the connection in EverOS. Only if prompted, compare " + check + ". Do not enter or share it." };
+      ? "请在 EverOS 页面确认连接。请核对账号、目标和核对码 " + check + "，无需输入或转发。"
+      : "Confirm the connection in EverOS. Check the account and destination, then compare " + check + ". Do not enter or share it." };
 }
 
 async function watch() {

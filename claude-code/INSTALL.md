@@ -56,13 +56,15 @@ Check the enabled installation and Node.js path. Use a supported host action
 when available. Leave permission reviews to the user.
 
 - **Desktop, Agent SDK or `-p`.** [Reload cannot add a plugin MCP server](https://code.claude.com/docs/en/plugins/cli-reference#sessions-without-an-interactive-terminal).
-  If needed, continue in a new chat in the same project. Skip the reload prompt.
-  After a first install, if the user must switch chats and the request is
-  definitely unsubmitted and cannot carry over, use this reply alone in
-  their language. “EverOS is installed but not connected yet. Open a new
-  chat in this project and paste your original connection message there.”
+  Skip that command for missing MCP tools. Refresh the tool list here if
+  supported. On Desktop, check again in this chat on the next turn if the
+  host may expose newly installed tools then. Ask for “Continue” only when
+  that turn needs user input. Never ask for the invitation on this retry.
+  If a new chat is required, keep the project and resume from status first.
+  Ask for the original connection message only if lost and definitely unsubmitted.
 - **Interactive terminal.** If supported, use [`/reload-plugins`](https://code.claude.com/docs/en/plugins/cli-reference#reloads-that-change-mcp-tools)
-  once. Ask the user only if the host requires it. Never force a reload.
+  once in this session, then repeat step 3. If only the user can invoke the
+  command, ask for that command alone. Never force a reload.
   If the host defers changes, use a new session.
 
 Recheck step 3. Never launch a separate MCP client, write an invitation

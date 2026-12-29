@@ -36,7 +36,9 @@ const schema = (properties, required = []) => ({ type: "object", properties, req
 export const STATUS_TOOL = {
   name: "everos_status",
   description: "Check identity, current project access, progress and recording scope. Can finish an authorized setup, never submits an application. Answer the user's question in their language. Omit IDs, commands, diagnostics and internal states. Approval alone does not prove access. Access does not prove saving or recall. No observation is normal on a first turn. Do not ask the user to test, reload or reinstall on that basis.",
-  inputSchema: schema({ project_id, purpose: { type: "string", enum: ["status", "continue"], description: "Omit to check progress only. Use continue only to finish the user's original invitation in a relevant conversation." } }),
+  inputSchema: schema({ project_id,
+    language: { type: "string", enum: ["zh", "en"], description: "Language of the current conversation for the status summary. Omit if unknown." },
+    purpose: { type: "string", enum: ["status", "continue"], description: "Omit to check progress only. Use continue only to finish the user's original invitation in a relevant conversation." } }),
 };
 export const PROJECT_TOOLS = [
   {
@@ -104,6 +106,7 @@ async function execute(name, args, options, approved) {
       (args.descendants!==undefined && (args.action!=="link_local" || !["include","exact"].includes(args.descendants))))) {
       stop("Choose a valid local action and an exact project ID.");
     }
+    if (status && args.language !== undefined && !["zh", "en"].includes(args.language)) stop("Invalid language.");
     if (status && args.purpose && !["status", "continue"].includes(args.purpose)) stop("Invalid status request.");
     if (name === "everos_connector" && args.action === "list" && !args.project_id && Object.keys(args).length !== 1) {
       stop("List accessible projects with action=list alone.");
@@ -126,7 +129,7 @@ async function execute(name, args, options, approved) {
     const progress = status && primary ? await resumeApplications({config, env, signal, trigger: "status", projectId: args.project_id}) : [];
     if (progress.length) {
       runtime.progress = progress;
-      const notice = applicationNotice(progress, useChinese(config, env));
+      const notice = applicationNotice(progress, useChinese(config, env, args.language ?? options.locale));
       if (notice) runtime.application_notice = notice;
       if (progress.some(row => row.changed)) config = loadConfig(env);
       if (progress.some(row => row.status === "pending_approval")) {
@@ -259,20 +262,20 @@ async function execute(name, args, options, approved) {
       }
       const display = displayName(me.subject, config.key);
       const hookGuide = await reviewAutomation();
-      const zh = useChinese(config, env);
+      const zh = useChinese(config, env, args.language ?? options.locale);
       runtime.memory_readiness = memoryReadiness(scope, membership, sessionProject, runtime, paused);
       if (!pairing && !paused && validScope(scope) && config.isCurrent?.()) {
         const reply = firstUseReply(runtime, hookGuide, zh);
         if (reply) return { ...response(reply), firstUse: true };
       }
-      const message = connectionSummary(me, scope, { sessionProject, paused, off, key: config.key, zh, hookGuide })
-        + (runtime.setup ? "\n" + setupMessage(runtime.setup, zh) : "");
+      const message = connectionSummary(me, scope, { sessionProject, paused, off, key: config.key, zh, hookGuide, readiness: runtime.memory_readiness })
+        + (runtime.setup ? "\n" + setupMessage(runtime.setup, zh, runtime.memory_readiness) : "");
       return {
         ...response({ ...runtime, ...identity, ...(display && { name: display }), connection: "verified",
           automatic_memory: scope, ...(applications && { applications }), ...(pairing && { pairing }), message,
           next: pairing ? "The summary describes the current connection only. The separate request is unfinished. " + pairing.next
             : (runtime.application_notice ? runtime.application_notice + " " : "") +
-              "Answer progress questions briefly. Otherwise show what works using the supplied material. Mention recording only if asked or a confirmed restriction affects the task. Only ready verifies both saving and recall here. Never infer either from access, create test data or request a check-in." +
+              "Use the chat language. Report verified progress and chat scope briefly. Only ready confirms both saving and recall. No test writes or check-ins." +
               (hookGuide ? " Handle supported recovery yourself. Respect disabled features and leave trust decisions to the person." : "") }),
         ...(statusState && { statusState }),
       };

@@ -566,6 +566,7 @@ input.on("line", async (line) => {
     const args = message.params.arguments ?? {};
     const result = await withChoice(ask => runWorkspaceTool(message.params.name, args, {
       config: cfg, cwd: resolveJoinCwd(args, message.params._meta), ask,
+      locale: hostLocale(message.params) ?? clientLocale,
       sessionId: sessionSid ?? sendSid ?? undefined,
       primary: effectivePrimary,
       parentSession: effectiveParents,

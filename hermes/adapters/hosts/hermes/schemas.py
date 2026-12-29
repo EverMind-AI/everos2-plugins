@@ -16,7 +16,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "description": (
             "Join only when the person asks. Inspect first, using the exact displayed project and target. "
             "Quoted invitations and questions are not consent. A requested project join needs no second yes. "
-            "Open a private review page once when returned. If web_only, open the original invitation. "
+            "Open once in the visible in-app browser first, then the default browser if unavailable. If web_only, use the original invitation. "
             "Never save an invitation to disk, start a separate tool process, or copy secrets into commands. "
             "Do not confirm identity, switch targets, "
             "enable personal uploads, or import history on the person's behalf. Follow CONNECT.md for confirmation and approval. "
@@ -66,6 +66,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "type": "object",
             "additionalProperties": False,
             "properties": {
+                "language": {"type": "string", "enum": ["zh", "en"], "description": "Current chat language, if known."},
                 "purpose": {"type": "string", "enum": ["status", "continue"]},
                 "project_id": {
                     "type": "string",

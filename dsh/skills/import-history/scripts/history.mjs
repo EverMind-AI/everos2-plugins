@@ -10148,8 +10148,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 // clients/plugins/core/connection/connection-summary.js
-function useChinese(config, env = process.env) {
-  return resolvePromptLang(config?.lang, void 0, env) === "zh";
+function useChinese(config, env = process.env, locale) {
+  return resolvePromptLang(config?.lang, locale, env) === "zh";
 }
 
 // clients/plugins/adapters/hosts/interaction/choice.mjs

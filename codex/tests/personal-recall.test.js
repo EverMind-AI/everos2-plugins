@@ -120,7 +120,7 @@ for (const serverProject of [null, "P"]) {
     assertNoRecall(s, await s.ask(prompt));
     const { stop } = await s.ask("everos status");
     assert.match(stop, /Could not match this folder to a project/);
-    assert.doesNotMatch(stop, /collaborative memory in|This folder is outside team projects|Stale|Local upload is on/);
+    assert.doesNotMatch(stop, /This chat is in|This chat stays personal|Stale|Local upload is on/);
     assert.equal(s.state().project.id, original, "preserve the original destination across conflicts");
     assert.equal(s.engine.only("GET", "/api/v3/sessions/s1").length, 1);
     assert.ok(s.engine.only("GET", "/api/v3/me").some((r) => (r.query.include ?? "").split(",").includes("session")));
@@ -206,11 +206,11 @@ test("unknown auto resolution via legacy GET /sessions suppresses stale team rul
   const paused = await s.ask("everos status");
   assert.equal(probes(), 4, "location, notice, recall and status all verify the prior binding");
   assert.match(paused.stop, /Could not match this folder to a project/);
-  assert.doesNotMatch(paused.stop, /collaborative memory in|Stale|Local upload is on/);
+  assert.doesNotMatch(paused.stop, /This chat is in|Stale|Local upload is on/);
   assert.equal(s.state().project.id, "P", "keep the original destination while the service is unavailable");
   s.config.fetchImpl = s.engine.fetchImpl;
   const restored = await s.ask("everos status");
-  assert.match(restored.stop, /collaborative memory in “Project”/);
+  assert.match(restored.stop, /This chat is in “Project”/);
   assert.doesNotMatch(restored.stop, /paused|Stale/);
   const resumed = await sessionNotice(s.input, s.ctx);
   assert.match(resumed.context, /everos_team_rules/);
@@ -243,7 +243,7 @@ test("unknown auto resolution via malformed GET /me session suppresses stale tea
   assertNoRecall(s, await s.ask(prompt));
   const paused = await s.ask("everos status");
   assert.match(paused.stop, /Could not match this folder to a project/);
-  assert.doesNotMatch(paused.stop, /collaborative memory in|Stale|Local upload is on/);
+  assert.doesNotMatch(paused.stop, /This chat is in|Stale|Local upload is on/);
   assert.equal(s.state().project.id, "P");
 });
 

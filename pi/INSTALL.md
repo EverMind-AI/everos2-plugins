@@ -57,7 +57,8 @@ before resending.
 ## 4. Recover only if needed
 
 If this instance is stale, use [Pi’s reload control](https://docs.earendil.com/pi/latest/extensions)
-where available. Ask for `/reload` only if the host needs the user to run it.
+after the current turn settles. Keep the same session. Ask for `/reload`
+only if the host needs the user to run it.
 Recheck step 3. Never improvise a bridge or save an invitation to disk.
 
 Check the Pi extension loader for errors, a disabled resource, or

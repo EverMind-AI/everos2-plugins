@@ -51,7 +51,7 @@ export async function invitationSetup(config, me, scope, projectId, sessionId, c
   };
 }
 
-export function setupMessage(setup, zh) {
+export function setupMessage(setup, zh, readiness) {
   const say = (en, cn) => zh ? cn : en;
   const chat = {
     paused: say("This chat remains paused.", "当前对话仍暂停记录。"),
@@ -66,15 +66,18 @@ export function setupMessage(setup, zh) {
     local_link: say("This folder is linked on this device for new chats.", "当前目录已在本机关联，新对话使用项目设置。"),
     conflict: say("The location conflicts with an existing assignment. Resolve it before linking.", "当前位置与已有归属冲突，请先核对关联。"),
     linked: say("This folder is linked. Start a new chat here to use the project settings.", "当前目录已关联，可在这里新开对话使用项目设置。"),
-    not_linked: say("This folder is not linked to the invited project. Open a linked folder for a new chat.", "当前目录未关联受邀项目。请在已关联的目录新开对话。"),
-    no_links: say("No locations are linked. You can ask about the project now. You can link a folder on this device. A space admin can set team links in Project details.", "项目尚未关联位置。现在可以直接询问项目内容，也可以在本机关联目录，或请空间管理员在项目详情关联位置。"),
-    unknown: say("Folder association is unverified.", "尚未核实当前目录的关联。"),
+    not_linked: say("This folder is not linked to the project. You can link it for future chats.", "当前目录未关联受邀项目。你可以关联此目录，供以后的新对话使用。"),
+    no_links: say("No folders are linked. You can ask about the project now or link a folder for future chats.", "项目尚未关联目录。现在可以直接询问项目内容，也可以关联目录供新对话使用。"),
+    unknown: say("This folder’s link has not been checked.", "尚未核实当前目录的关联。"),
   }[setup.folder];
   const mode = {
-    collab: say("Project setting: collaborative memory.", "项目设置为协作读写。"),
+    collab: setup.conversation !== "invited_project" ? "" :
+      readiness === "ready" ? say("Automatic saving and recall have both run in this chat.", "已确认自动保存和回忆都在本次对话中运行。") :
+      readiness && readiness !== "unverified" ? "" :
+      say("Automatic saving and recall are not yet verified together in this chat.", "尚未确认本次对话的自动保存和回忆都已运行。"),
     readonly: say("Project setting: read-only, no automatic saving.", "项目设置为只读，不自动保存。"),
     off: say("Automatic project memory is off.", "项目自动记忆已关闭。"),
     unknown: say("Project memory settings are unverified.", "项目记忆设置尚未核实。"),
   }[setup.project_mode];
-  return [chat, folder, mode].join(zh ? "" : " ");
+  return [chat, folder, mode].filter(Boolean).join(zh ? "" : " ");
 }

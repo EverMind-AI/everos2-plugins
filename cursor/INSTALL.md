@@ -63,7 +63,9 @@ message for the new chat. The original conversation leaves the task pending.
 
 ## 4. Recover only if needed
 
-Reload only the affected IDE window or CLI session if it still runs the old copy.
+Refresh the affected provider in this conversation when supported.
+Recheck the tools. Reload only the affected IDE window or CLI session
+if it still runs the old copy.
 Recheck step 3. Never improvise a bridge or save an invitation to disk.
 
 If tools are missing, inspect the EverOS MCP launch path and the Node.js

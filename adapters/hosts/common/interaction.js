@@ -19,24 +19,27 @@ export async function askRecording(ask, { label, target, enabled, zh }, key) {
   return ["busy", "timed_out"].includes(choice) ? choice : "unanswered";
 }
 
-export async function presentReview(result, env) {
-  const opened = await openReview(result, env);
+// The agent inspects this chat's visible browser tools before joining. The hint
+// selects presentation only. No URL or confirmation can come from a tool argument.
+export async function presentReview(result, env, browser, launch = openReview) {
+  const opened = browser === "system" && await launch(result, env, false, true);
   const webOnly = result.data?.status === "web_only";
   const state = webOnly ? "web_only" : "awaiting_confirmation";
   result.data = { ...result.data, status: state, submitted: false, browser_requested: opened, session_recording: "not_verified" };
   const summary = result.message.replaceAll(result.reviewUrl, "").trim();
   if (webOnly) {
     result.message = [summary, opened ? "Leave confirmation to the person in EverOS."
-      : "Ask the person to open their original invitation in EverOS.", "Web access only. No assistant connection."].join("\n");
+      : "Open the original invitation once in the visible in-app browser, then the default browser if unavailable.", "Web access only. No assistant connection."].join("\n");
     return;
   }
   // The URL stays in the private review surface, even when the host cannot launch a browser.
   result.message = [
     summary,
     opened ? "Browser launch requested. Do not open another page."
-      : "Open the private page once if a browser is available. Otherwise point to Confirm connection.",
+      : browser === "system" ? "The system browser could not open. Point to Confirm connection without copying the URL."
+      : "Open once in the visible in-app browser. If unavailable, use a private default browser action or point to Confirm connection. Never run a shell command.",
     'Before replying, check the original request once with everos_status(purpose="continue"). Follow its current result.',
-    "Only the person may confirm. Never echo this link in chat, commands or logs.",
+    "Only the person may confirm. Explain a different verified host using only its hostname. Never echo this link in chat, commands or logs.",
     "确认连接 / Confirm connection", result.reviewUrl,
   ].join("\n");
 }

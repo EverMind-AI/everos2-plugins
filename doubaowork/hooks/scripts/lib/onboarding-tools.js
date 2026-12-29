@@ -4,12 +4,13 @@ import { signInCommand } from "./onboarding-api.js";
 // through the host interaction port, never a boolean in these schemas.
 export const JOIN_TOOL = {
   name: "everos_join",
-  description: `Connect or join only on request. Quotes and questions are not consent. Pass the exact link once with action=join and any displayed project and target. Leave identity changes and consent to the person. An invitation never authorizes history import or personal uploads. Keep links private. Follow CONNECT.md for confirmation and approval. Use connect for no target, ${signInCommand} for a selected sign-in, connections for saved accounts.`,
+  description: `Connect or join only on request. Quotes and questions are not consent. Pass the exact link once with action=join and any displayed project and target. Leave identity changes and consent to the person. An invitation never authorizes history import or personal uploads. Keep links private. Prefer a visible in-app browser. Set browser=system only when this chat has no usable in-app browser. Follow CONNECT.md for confirmation and approval. Use connect for no target, ${signInCommand} for a selected sign-in, connections for saved accounts.`,
   inputSchema: {
     type: "object", additionalProperties: false,
     properties: {
       code: { type: "string", description: `The original invitation URL, a requested service address, connect, ${signInCommand} or connections. Never ask for a key or a personal code in chat.` },
       action: { type: "string", enum: ["inspect", "join", "join_only"], description: "Inspect without applying, join and connect, or only join without connecting this assistant." },
+      browser: { type: "string", enum: ["in_app", "system"], description: "Use in_app for a visible assistant browser. Choose system before joining only if unavailable. Never retry the invitation to change browsers." },
       expectedTarget: { type: "string", description: "Exact target name or service host with port and path shown in the invitation." },
       expectedProject: { type: "string", description: "Exact project name shown in the invitation. Omit for ordinary membership." },
       name: { type: "string", description: "Display name supplied by the person if requested. Never used to claim an identity." },
@@ -23,7 +24,8 @@ export const JOIN_TOOL = {
 export function joinParameters(args) {
   if (!args || Object.entries(args).some(([key, value]) =>
       !Object.hasOwn(JOIN_TOOL.inputSchema.properties, key) || typeof value !== "string") ||
-      !args.code || (args.action !== undefined && !JOIN_TOOL.inputSchema.properties.action.enum.includes(args.action))) {
+      !args.code || (args.browser !== undefined && !JOIN_TOOL.inputSchema.properties.browser.enum.includes(args.browser)) ||
+      (args.action !== undefined && !JOIN_TOOL.inputSchema.properties.action.enum.includes(args.action))) {
     throw new TypeError("Invalid invitation request");
   }
   return { rawCode: args.code, review: true, force: false,

@@ -96,9 +96,9 @@ def pause_message(reason: str, *, zh: bool = False) -> str:
         )
     if reason == "outside":
         return (
-            "EverOS 提示：当前文件夹未关联团队项目，你的「非项目文件夹（个人记忆）」开关已关闭，本次对话仅留本机、不保存。如需开启，请前往 EverOS「设置 → 自动记忆」。"
+            "EverOS 提示：你的「非项目文件夹（个人记忆）」开关已关闭，本次对话仅留本机、不保存。如需开启，请前往 EverOS「设置 → 自动记忆」。"
             if zh
-            else "EverOS: this folder is not linked to a team project and personal memory outside projects is off, so this chat stays local and is not saved. Enable it in EverOS Settings → Automatic memory."
+            else "EverOS: personal memory outside projects is off, so this chat stays local and is not saved. Enable it in EverOS Settings → Automatic memory."
         )
     if reason == "project_off":
         return (
@@ -120,6 +120,7 @@ def connection_summary(
     session_project: str | None = None,
     personal: bool = False,
     paused: bool = False,
+    observed: bool = False,
 ) -> str:
     def say(en: str, cn: str) -> str:
         return cn if zh else en
@@ -193,8 +194,8 @@ def connection_summary(
         elif personal:
             parts.append(
                 say(
-                    "This folder is outside team projects.",
-                    "当前文件夹未关联团队项目。",
+                    "This chat stays personal. It is not assigned to a team project.",
+                    "当前对话归个人，不会记入团队项目。",
                 )
             )
             if not scope["outside_projects"] and projects:
@@ -211,15 +212,26 @@ def connection_summary(
             if policy["mode"] == "collab":
                 parts.append(
                     say(
-                        f"This conversation uses collaborative memory in {label or 'its project'}.",
-                        f"当前在{label or '本项目'}开启了协作读写（参考历史并共享经验摘要）。",
+                        f"This chat is in {label or 'its project'}.",
+                        f"当前对话属于{label or '该项目'}。",
+                    )
+                )
+                parts.append(
+                    say(
+                        "Automatic saving and recall have both run in this chat.",
+                        "已确认自动保存和回忆都在本次对话中运行。",
+                    )
+                    if observed
+                    else say(
+                        "Automatic saving and recall have yet to be verified together in this chat.",
+                        "尚未确认本次对话的自动保存和回忆都已运行。",
                     )
                 )
             elif policy["mode"] == "readonly":
                 parts.append(
                     say(
-                        f"{label or 'This project'} is in read-only mode (references history, does not save).",
-                        f"{label or '本项目'}当前为只读（参考历史，不保存对话）。",
+                        f"{label or 'This project'} is in read-only mode. Automatic saving is off.",
+                        f"{label or '本项目'}当前为只读，不会自动保存对话。",
                     )
                 )
             else:

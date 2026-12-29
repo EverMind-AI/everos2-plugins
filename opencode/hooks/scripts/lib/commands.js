@@ -5,7 +5,7 @@ import { effectiveToolState } from "./tool-access.js";
 import { webLogin } from "./browser-login.js";
 import { isConnected, loadConfig } from "./config.js";
 import { confirmShared, onboarding } from "./connect.js";
-import { memoryPolicy, verifiedProjects } from "./connection-policy.js";
+import { memoryReadiness, memoryPolicy, verifiedProjects } from "./connection-policy.js";
 import { connectionDetails, connectionSummary, displayName, pauseMessage, useChinese } from "./connection-summary.js";
 import { applicationNotice } from "./pending-join.js";
 import { pairingStatus } from "./pairing-worker.js";
@@ -243,6 +243,10 @@ async function status(hostSessionId, { config, debug, env, primary = true, paren
   }
   const summary = connectionSummary(result.me, result.scope, {
     key: config.key, zh, sessionProject: pending || missingOrigin ? undefined : sessionProject,
+    readiness: memoryReadiness(result.scope, verifiedProjects(result.me), sessionProject, {
+      capture: updated.captured ? "observed_in_session" : "not_verified",
+      recall: updated.recalled ? "observed_in_session" : "not_verified",
+    }, updated.autoPaused),
   });
   if (missingOrigin) return [summary, pair?.next, pauseMessage("unresolved", zh)].filter(Boolean).join("\n");
   if (pending) {

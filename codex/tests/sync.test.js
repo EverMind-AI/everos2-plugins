@@ -130,7 +130,7 @@ test("explicit assignment leaves recording off, imports nothing and survives a n
   assert.doesNotMatch(notice.context, /project_id="(?:current|A)"/);
   assert.match(notice.context, /memory_search\(query=\.\.\., track="chat"\) without project_id/);
   assert.match(notice.context, /track="work", top_k=5/);
-  assert.match((await s.ask("everos status")).stop, /collaborative memory in “Project B”/);
+  assert.match((await s.ask("everos status")).stop, /This chat is in “Project B”/);
   assert.ok(s.engine.only("POST", "/api/v3/sessions").every((r) => r.body.project_id === "B" && !("anchors" in r.body)));
   const opens = s.engine.only("POST", "/api/v3/sessions").length;
   s.history.turn("missing");

@@ -35,7 +35,7 @@ test("status describes per-project modes and personal memory outside projects", 
   const readonly = connectionSummary(me, { outside_projects: false, project_modes: { "p-two": "readonly" } }, { sessionProject: "p-two" });
   assert.match(readonly, /“Harbor” is in read-only mode/);
   const personal = connectionSummary(me, onlyAtlas, { sessionProject: null, zh: true });
-  assert.match(personal, /当前文件夹未关联团队项目.*非项目文件夹（个人记忆）已关闭/);
+  assert.match(personal, /当前对话归个人.*非项目文件夹（个人记忆）已关闭/);
   const all = { outside_projects: true, project_modes: {} };
   assert.match(connectionSummary(me, all, { sessionProject: "p-two" }), /in “Harbor”.*outside projects is on/);
 });

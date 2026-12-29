@@ -127,7 +127,7 @@ test("explicit assignment leaves recording off, imports nothing and survives a n
   const notice = await sessionNotice({ ...s.base, cwd: checkout }, s.ctx);
   assert.equal(notice.on, true);
   assert.match(notice.context, /EverOS project "Project B"/);
-  assert.match((await s.ask("everos status")).stop, /collaborative memory in “Project B”/);
+  assert.match((await s.ask("everos status")).stop, /This chat is in “Project B”/);
   assert.ok(s.engine.only("POST", "/api/v3/sessions").every((r) => r.body.project_id === "B" && !("anchors" in r.body)));
   const opens = s.engine.only("POST", "/api/v3/sessions").length;
   s.history.turn("missing");

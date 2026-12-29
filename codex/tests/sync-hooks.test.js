@@ -92,7 +92,7 @@ test("hook chain: explicit bind in an unbound directory stays in B after changin
   const start = await s.run("session-start", { hook_event_name: "SessionStart", cwd: cwdA });
   assert.equal(start.systemMessage, undefined);
   assert.match(start.hookSpecificOutput.additionalContext, /EverOS project "Project B"/);
-  assert.match((await s.ask("everos status")).stopReason, /collaborative memory in “Project B”/);
+  assert.match((await s.ask("everos status")).stopReason, /This chat is in “Project B”/);
 });
 
 test("all hook entry points cache transcript paths even when disconnected or upload is off", async () => {

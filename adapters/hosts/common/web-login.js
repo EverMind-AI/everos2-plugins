@@ -15,9 +15,9 @@ export function openWebsite(url) {
 // Only a URL constructed by the local review/pairing code can reach this
 // path. Do not parse messages for links. A pasted invitation stays private
 // even when the host intercepts it before the model can request navigation.
-export function openReview(result, env = process.env, localPrompt = false) {
+export function openReview(result, env = process.env, localPrompt = false, systemFallback = false) {
   const url = result?.reviewUrl;
-  if (!result?.ok || !result.pending || !url || (BUILTIN_BROWSER && !localPrompt) ||
+  if (!result?.ok || !result.pending || !url || (BUILTIN_BROWSER && !localPrompt && !systemFallback) ||
       env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY || env.CI || env.NODE_TEST_CONTEXT ||
       env.EVEROS_NO_BROWSER === "1") return false;
   let dest;
