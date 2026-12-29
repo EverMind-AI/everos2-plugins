@@ -1045,3 +1045,52 @@ test("the project tool allows natural batch replies and discourages unsolicited 
   assert.match(tool.description, /never require.*retype/i);
   assert.match(tool.description, /do not poll/i);
 });
+
+test("Codex rechecks write access after an in-chat reply, before discovery and import", async t => {
+  const { createChatReview } = await import("../codex/hooks/scripts/lib/chat-review.js");
+  const { rememberPrompt } = await import("../codex/hooks/scripts/lib/state.js");
+  const { ctx, workspace, session, engine, posts } = fixture(t);
+  const home = path.dirname(workspace);
+  const roots = path.join(home, "sources.json");
+  fs.writeFileSync(roots, JSON.stringify(ctx.sourceRoots));
+  const original = process.env;
+  process.env = { PATH: original.PATH, HOME: home, EVEROS_KEY: ctx.config.key, EVEROS_URL: ctx.config.url,
+    EVEROS_HISTORY_SOURCES: roots, PLUGIN_DATA: ctx.config.dataDir };
+  t.after(() => { process.env = original; });
+  const cwd = path.join(workspace, "P");
+  session("earlier", cwd, [], "Review project design");
+  const review = createChatReview();
+  const { run } = projectTool({ host: "codex", launch: () => assert.fail("no upload after revocation") });
+  let index = 0;
+  async function call(request, input) {
+    const args = { project_id: "P", ...request };
+    const turn = "turn" + index++;
+    if (input) rememberPrompt(ctx.config.dataDir, "user", turn, input);
+    const result = await review({ session: "user", config: ctx.config, turn, name: "everos_project_history", args, cwd },
+      async askPerson => {
+        const answer = await run(args, { sessionId: "user", askPerson });
+        return { ok: answer.ok, text: JSON.stringify(answer) };
+      });
+    return JSON.parse(result.text);
+  }
+  const offer = { action:"offer" };
+  const first = await call(offer);
+  assert.equal(first.status, "awaiting_user_reply");
+  assert.equal(first.data, undefined);
+  engine.projects[0].access = "viewer";
+  assert.equal((await call(offer,first.reply.zh)).ok, false);
+  assert.deepEqual(posts, []);
+  engine.projects[0].access = "member";
+  const second = await call(offer);
+  assert.equal((await call(offer,second.reply.zh)).ok, true);
+  const reviewRoots = { action:"preview", locations:[1] };
+  const location = await call(reviewRoots);
+  const preview = await call(reviewRoots,location.reply.en);
+  assert.equal(preview.data.rows.length, 1);
+  const select = { action:"import", preview_id:preview.data.preview_id, numbers:[1] };
+  const upload = await call(select);
+  assert.match(upload.reply.en, /^Upload /);
+  engine.projects[0].access = "viewer";
+  assert.equal((await call(select,upload.reply.en)).ok, false);
+  assert.deepEqual(posts, []);
+});

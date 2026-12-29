@@ -3,7 +3,7 @@
 export const hosts = {
   codex: {
     name: "Codex", prefix: "$everos:", controls: true, filterSetup: true, builtinBrowser: true,
-    mcpClient: true, root: ["hook-status"], hooks: ["capture", "recall", "session-start"], stop: true, local: ["native-memory"],
+    mcpClient: true, root: ["hook-status"], hooks: ["capture", "recall", "session-start"], stop: true, local: ["native-memory", "chat-review"],
   },
   "claude-code": {
     name: "Claude Code", prefix: "/everos:", controls: true, filterSetup: true,

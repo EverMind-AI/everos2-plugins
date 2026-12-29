@@ -32,7 +32,9 @@ test("a fresh standalone MCP host can diagnose setup without a key or server", t
     });
     const replies = out.trim().split("\n").map(line => JSON.parse(line));
     const names = replies.find(r => r.id === 1).result.tools.map(t => t.name);
-    assert.deepEqual(names.sort(), ["everos_join", "everos_status"], host);
+    assert.deepEqual(names.sort(), host === "codex"
+      ? ["everos_join", "everos_project_history", "everos_project_init", "everos_status"]
+      : ["everos_join", "everos_status"], host);
     const status = JSON.parse(replies.find(r => r.id === 2).result.content[0].text);
     assert.equal(status.connection, "not_configured");
     assert.equal(status.plugin, "loaded");

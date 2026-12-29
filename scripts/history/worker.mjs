@@ -4857,7 +4857,7 @@ var hosts = {
     root: ["hook-status"],
     hooks: ["capture", "recall", "session-start"],
     stop: true,
-    local: ["native-memory"]
+    local: ["native-memory", "chat-review"]
   },
   "claude-code": {
     name: "Claude Code",
@@ -11267,7 +11267,7 @@ function createHistoryHandler({ host, ask, launch: launch2, submit: submit2 }) {
   const approvals = /* @__PURE__ */ new Map();
   let pending;
   let busy = false;
-  async function run3(args, { requestId, sessionId } = {}) {
+  async function run3(args, { requestId, sessionId, askPerson: hostChoice } = {}) {
     if (busy) return { ok: false, message: "Another history request is still active." };
     busy = true;
     try {
@@ -11279,7 +11279,7 @@ function createHistoryHandler({ host, ask, launch: launch2, submit: submit2 }) {
         return { ok: false, message: "The host did not identify this conversation. Use the import-history skill's private project dialog or skip." };
       }
       const project = args.project_id;
-      const choose = (prompt) => ask ? ask(requestId, prompt) : "browser";
+      const choose = hostChoice ?? ((prompt) => ask ? ask(requestId, prompt) : "browser");
       if (args.action === "context") {
         approvals.delete(session);
         pending = void 0;

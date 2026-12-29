@@ -41,6 +41,15 @@ A legacy response without this evidence cannot establish the loaded revision.
 If current, resume the original request in CONNECT.md. `not_configured`
 means the tool works. Continue even if automatic memory still needs review.
 
+For project onboarding, check for `everos_project_init` and
+`everos_project_history` even before sign-in. They run in the original
+conversation after authorization. Keep the same thread for folder review,
+screening and upload. Account approval still belongs to the person in EverOS.
+When a tool returns `awaiting_user_reply`, show the effect and one exact reply
+in the person's language. End the turn. Repeat the unchanged call after
+their reply. Each question expires after five minutes. The UserPromptSubmit
+hook verifies the new turn. A tool argument cannot answer it.
+
 ## 4. If this chat needs attention
 
 - If tools are missing or stale, check the enabled installation and Node.js

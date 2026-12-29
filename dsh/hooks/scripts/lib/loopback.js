@@ -54,6 +54,10 @@ export async function serveReview({ page, html, present, info, challenge, isActi
         reply(result);
       } finally {
         server.close();
+        // Chrome may preconnect without sending an HTTP request. After this
+        // single-use reply flushes, no other socket can serve a valid request.
+        if (res.closed) server.closeAllConnections();
+        else res.once("close", () => server.closeAllConnections());
       }
     } catch { refuse(); }
   });

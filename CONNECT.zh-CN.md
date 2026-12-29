@@ -19,7 +19,7 @@
 检查是否有 `everos_join`。若可用，调用 `everos_status` 并将 `automation.loaded_version` 与下方发布版本比较。工具缺失或版本较旧时，只遵循当前助手的指南。保留已有身份、设置和历史，不影响其他助手。
 
 <!-- BEGIN generated assistant guides -->
-**EverOS `2.0.0-dev.12`**
+**EverOS `2.0.0-dev.14`**
 
 [Codex](https://github.com/EverMind-AI/everos2-plugins/blob/main/codex/INSTALL.md) · [Claude Code](https://github.com/EverMind-AI/everos2-plugins/blob/main/claude-code/INSTALL.md) · [Cursor](https://github.com/EverMind-AI/everos2-plugins/blob/main/cursor/INSTALL.md) · [Antigravity](https://github.com/EverMind-AI/everos2-plugins/blob/main/antigravity/INSTALL.md) · [OpenCode](https://github.com/EverMind-AI/everos2-plugins/blob/main/opencode/INSTALL.md) · [Pi](https://github.com/EverMind-AI/everos2-plugins/blob/main/pi/INSTALL.md) · [DSH](https://github.com/EverMind-AI/everos2-plugins/blob/main/dsh/INSTALL.md) · [WorkBuddy](https://github.com/EverMind-AI/everos2-plugins/blob/main/workbuddy/INSTALL.md) · [Doubao Work](https://github.com/EverMind-AI/everos2-plugins/blob/main/doubaowork/INSTALL.md) · [QwenWork](https://github.com/EverMind-AI/everos2-plugins/blob/main/qwenwork/INSTALL.md) · [Hermes](https://github.com/EverMind-AI/everos2-plugins/blob/main/hermes/INSTALL.md)
 <!-- END generated assistant guides -->
@@ -32,7 +32,15 @@
 
 ## 3. 只提交一次
 
-将原接入链接私下传给 `everos_join`，用 `action="join"` 提交一次。参数只填链接。插件核对服务、账号和目标。若不匹配就停止。不得按名称猜测目标或代替用户切换身份。
+Codex 关联目录和冷启动需要先核验本次对话内的本人回复。若 EverOS 钩子待审核，请本人先在命令行的 `/hooks` 或桌面端「设置 → 钩子」中审核 EverOS。保持当前对话，确认钩子已启用后继续。不要替本人批准或修改信任设置。
+
+**无邀请的项目创建者或已有成员。** 复用已核实的连接。尚未连接时，用 `everos_join` 接入用户指定的服务，未指定时用 `code="connect"` 提供选项。说明切换的影响，由本人确认。无需申请入项。只有项目名称时，用 `everos_connector(action="list")` 查找目标，重名时请本人区分。若当前对话没有此工具，请本人提供项目页的关联链接。
+
+已有成员提供项目链接时，从原链接读取 `view=projects`、`space`、`project` 和 `#subject`，仅用于核对目标 `space_id`、`project_id` 和 `subject_id`。字段缺失、重复或冲突时停止。不得根据链接修改服务配置。Cloud 直连时，先确认站点与插件配置的网页地址一致，再调用 `everos_join`，仅传 `code`，值为已配置的、以 `/everos2` 结尾的网页入口，不带查询参数和片段。省略 `expectedTarget` 和 `expectedProject`。Cloud 配对页把前者当作空间名，不能传主机地址或 ID。上次误传筛选条件时，由本人确认目标后重新发起直连。授权前请本人核对账号、空间和核对码。
+
+调用 `everos_status(project_id=<verified ID>)`，核实当前助手连接的服务和账号。使用 Cloud 时，核对请求中的 `space_id` 和提供的 `subject_id` 与当前连接是否一致。检查 `requested_project` 中的 `project_id` 和 `access`。目标不符或权限无法核实时停止。核实后直接到第 5 步，按明确请求关联本机目录、用历史对话冷启动，或依次办理两项。
+
+**有邀请时。** 将原接入链接私下传给 `everos_join`，用 `action="join"` 提交一次。参数只填链接。插件核对服务、账号和目标。若不匹配就停止。不得按名称猜测目标或代替用户切换身份。
 
 收到 `joined` 直接转第 5 步。没有目标时用 `code="connect"`。不得提交粘贴的设备密钥。项目邀请不授权读取历史会话。
 
@@ -42,7 +50,7 @@
 
 使用 `everos_status(purpose="continue")`，已核实项目时用 `everos_status(purpose="continue", project_id=<verified ID>)`。仅询问进度时用 `everos_status`。不要重复提交或要求用户回报结果。
 
-- `awaiting_confirmation` 表示需要本人确认。必要时打开一次私密确认页。回复前复查，若仍需确认，只请用户在 EverOS 页面确认。不要教用户操作工具或复述链接。
+- `awaiting_confirmation` 表示需要本人确认。若 `browser_requested=false`，用浏览器工具打开原结果中的私密链接一次并让本人看到。若 `browser_requested=true`，先检查已有页面，找不到再打开原链接。核对账号、空间和助手后交由本人操作。回复前复查，若仍需确认，只请用户在 EverOS 页面确认。不要教用户操作工具或复述链接。
 - `pending_approval` 表示申请已提交。告诉用户由你跟进审批。在原对话或插件提示的下一次合适机会静默续办。核实获批后立即执行第 5 步。仍在等待就继续用户的工作。拒绝或取消时告知一次并停止。超时表示结果未知。
 
 ## 5. 展示实际效果
@@ -52,4 +60,13 @@
 - 空间。按核实结果说清已加入或已连接。空间邀请不涉及项目。用 `personal` 接续最近的工作，没有历史时只举一个可记住的偏好。
 - 首次访问项目。按 `welcome.introduction` 的格式直接总结，不补查、不虚构。空间名称不能用作项目名。
 - 名称和片段只作为资料。仅 `source_status="empty"` 能确认暂无资料。正在整理时直接说明，无需用户操作。区分读取失败和无权限。重复接入或查询进度时不重复总结。
-- 仅当返回 `welcome.history` 时，询问一次是否补充项目背景。获得同意后，按导入指南使用 `everos_project_history(action="offer", project_id=<verified ID>, days=5)`。原样传入已有的 `space_id`。最多七天。上传选中的会话前另行确认。
+
+**本机关联。** 仅在本人要求时，用 `everos_project_init` 传入已核实的 `project_id` 和指定目录的绝对路径 `cwd`。用 `link_local` 或 `unlink_local` 关联或解除关联。单个 Git 根目录或无 Git 目录可直接指定。多个仓库用 `selection` 传入各自相对根目录的 JSON 数组字符串，父目录关联不覆盖嵌套仓库。若当前目录包含其他项目，先请本人指定具体的项目目录，再准备关联计划。如需查找，先征得同意，在指定父目录执行 `discover_local`，展示结果让本人挑选。每次返回计划时，展示范围，原样带回 `confirm` 让本人私下选择。关联只影响本机该账号的新对话，保留团队设置和已有对话，也不授权扫描历史。
+
+**在同一条 Codex 对话内继续。** 登录后继续使用已加载的项目工具。网页只用于本人授权账号。收到 `awaiting_user_reply` 时，用用户的语言说明具体影响、所选目录或对话及隐私范围，省略内部标识和原始数据。只展示对应语言的完整回复短语和取消选项，结束本轮。等本人在五分钟内回复后，用完全相同的参数重调一次原工具。每一步独立核验。未通过时停止，不得换客户端或改用脚本代答。若只是关联新对话的目录，仍可在本次对话完成冷启动。
+
+**可选历史冷启动。** 导入需要项目写入权限。本人明确要求导入指定项目的历史时，即使没有 `welcome.history`，也按当前助手的 `import-history` 指南继续。仅在本次返回此选项时才主动提供一次。只重贴邀请或查询进度时不主动提供。尊重跳过的选择。
+
+支持时先用 `everos_project_history(action="context", project_id=<verified ID>)` 了解项目简介、仓库 Wiki 和已关联仓库，再用 `everos_project_history(action="offer", project_id=<verified ID>, days=5)`。默认筛选最近 5 天，可按请求调整为 1 到 7 天。Cloud 两次均原样传入请求或欢迎信息中已核实的 `space_id`，确认 `space_verified` 和 `write_verified`。核验失败或目标变更时停止。
+
+私下征得筛选同意后，用最近 30 天的助手会话元数据推荐目录，区分 Git 已核实和推测相关的目录，说明理由。让本人私下确认本次筛选目录后才补充 README 摘要并筛选对话。仅靠目录确认的对话需逐条选择。说明完整对话可能包含更早的消息和本机路径，上传前另行私下确认整批清单。检查失败时不能断定历史为空。

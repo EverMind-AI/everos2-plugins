@@ -129,3 +129,24 @@ test("a cancelled MCP request cannot be completed by a late browser answer", asy
   prompts.close();
   assert.equal(await next, "unanswered");
 });
+
+test("full-access Codex requests a private project choice before a form can be silently declined", async () => {
+  const { mcpClient } = await import("../codex/hooks/scripts/lib/mcp-client.js");
+  const turn = { sandbox: "none", sandbox_mode: "danger-full-access", auto_review_enabled: false };
+  const select = values => mcpClient.context({ "x-codex-turn-metadata": values }).projectReview;
+  const review = select(turn);
+  assert.equal(typeof review, "function");
+  for (const other of [{}, { ...turn, sandbox: "workspace" }, { ...turn, sandbox_mode: "read-only" },
+      { ...turn, auto_review_enabled: true }, { ...turn, auto_review_enabled: undefined }]) {
+    assert.equal(select(other), undefined);
+  }
+  const { prompts, sent } = begin({ elicitation: { form: {} } });
+  const form = { ...choice, choices: ["Apply", "Cancel"] };
+  const answer = prompts.ask(7, form, mcpClient.projectDecline, review);
+  assert.equal(sent.length, 0);
+  assert.equal(await answer, "browser"); // no GUI in tests, no implicit approval
+  const normal = prompts.ask(8, form, mcpClient.projectDecline, select({}));
+  assert.equal(sent.length, 1);
+  prompts.receive({ jsonrpc: "2.0", id: sent[0].id, result: { action: "decline" } });
+  assert.equal(await normal, "unanswered");
+});

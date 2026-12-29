@@ -269,7 +269,7 @@ function joinToolFor(reason = null) {
   };
 }
 
-function answerLocally(message, reason = null, baseline = configSignature()) {
+async function answerLocally(message, reason = null, baseline = configSignature()) {
   if (message?.method === "initialize" && "id" in message) {
     initialized = true;
     watchForConnect(baseline, reason);
@@ -288,7 +288,15 @@ function answerLocally(message, reason = null, baseline = configSignature()) {
   }
   if (message?.method === "tools/list" && "id" in message) {
     watchForConnect(baseline, reason);
-    return { jsonrpc: "2.0", id: message.id, result: { tools: [joinToolFor(reason), STATUS_TOOL] } };
+    const tools = [joinToolFor(reason), STATUS_TOOL];
+    // Codex caches the first listing for the lifetime of the conversation.
+    // Advertise the local onboarding handlers, never remote capabilities.
+    if (mcpClient.chatReview) {
+      const projectHistory = await historyTool();
+      tools.push(...PROJECT_TOOLS.filter(t => t.name === "everos_project_init"));
+      if (projectHistory) tools.push(projectHistory.tool);
+    }
+    return { jsonrpc: "2.0", id: message.id, result: { tools } };
   }
   return null;
 }
@@ -302,12 +310,19 @@ async function hookReview(config, meta, observed) {
 
 const prompts = switchPrompts(request => process.stdout.write(JSON.stringify(request) + "\n"));
 
+function projectChoice(message) {
+  return { id: message.id, review: mcpClient.context?.(message.params._meta)?.projectReview };
+}
+
+function askProject({ id, review }, prompt) {
+  return prompts.ask(id, prompt, mcpClient.projectDecline, review);
+}
+
 let history;
 async function historyTool() {
   // A missing optional history bundle must never disable ordinary connection.
   history ??= import("./skills/import-history/scripts/history.mjs")
-    .then(({createProjectHistory}) => createProjectHistory({host: AGENT_NAME,
-      ask: (id, prompt) => prompts.ask(id, prompt, mcpClient.projectDecline)})).catch(() => null);
+    .then(({createProjectHistory}) => createProjectHistory({host: AGENT_NAME})).catch(() => null);
   return history;
 }
 
@@ -460,6 +475,22 @@ input.on("line", async (line) => {
     }
     return;
   }
+  function withChoice(run) {
+    const { name, arguments: args = {}, _meta } = message.params;
+    const historyChoice = name === "everos_project_history";
+    const localChoice = name === "everos_project_init" &&
+      ["discover_local", "link_local", "unlink_local"].includes(args?.action);
+    // Prefer verified in-chat replies. For hosts without turn metadata keep
+    // the existing private control. Never retry an explicit cancellation.
+    if (mcpClient.chatReview && sessionSid && sendTurn &&
+        (historyChoice && ["offer", "preview", "import"].includes(args?.action) ||
+         localChoice && args.action !== "unlink_local" && args.confirm)) {
+      return mcpClient.chatReview({ name, args, config: cfg, cwd: resolveJoinCwd(args, _meta),
+        session: sessionSid, turn: sendTurn }, run);
+    }
+    return run(prompt => historyChoice || localChoice
+      ? askProject(projectChoice(message), prompt) : prompts.ask(message.id, prompt));
+  }
   if (message?.method === "tools/call") {
     const { name, arguments: args = {}, _meta } = message.params ?? {};
     if (name === SCOPE_TOOL.name || name === SESSION_PROJECT_TOOL.name || name === "everos_project_history") {
@@ -476,8 +507,10 @@ input.on("line", async (line) => {
         } else {
           const tool = await historyTool();
           if (tool) {
-            const data = await tool.run(args, { requestId: message.id, sessionId: sessionSid });
-            if (!includesCredential(data)) output = { ok: data.ok, text: JSON.stringify(data) };
+            output = await withChoice(async askPerson => {
+              const data = await tool.run(args, { requestId: message.id, sessionId: sessionSid, askPerson });
+              if (!includesCredential(data)) return { ok: data.ok, text: JSON.stringify(data) };
+            });
           }
         }
       } catch { /* History and consent errors must never contain the original input. */ }
@@ -531,17 +564,13 @@ input.on("line", async (line) => {
   if (message?.method === "tools/call" && isWorkspaceTool(message.params?.name)) {
     if (!("id" in message)) return;
     const args = message.params.arguments ?? {};
-    const result = await runWorkspaceTool(message.params.name, args, {
-      config: cfg, cwd: resolveJoinCwd(args, message.params._meta),
-      ask: prompt => prompts.ask(message.id, prompt,
-        message.params.name === "everos_project_init" &&
-        ["discover_local", "link_local", "unlink_local"].includes(args.action)
-          ? mcpClient.projectDecline : undefined),
+    const result = await withChoice(ask => runWorkspaceTool(message.params.name, args, {
+      config: cfg, cwd: resolveJoinCwd(args, message.params._meta), ask,
       sessionId: sessionSid ?? sendSid ?? undefined,
       primary: effectivePrimary,
       parentSession: effectiveParents,
       readHooks: (observed, current) => hookReview(current, message.params._meta, observed),
-    });
+    }));
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id,
       result: { content: [{ type: "text", text: result.text }], isError: !result.ok } }) + "\n");
     return;
@@ -550,7 +579,7 @@ input.on("line", async (line) => {
   if (!cfg.url || !cfg.key) {
     // Keep the MCP server alive before the user has joined, exposing local connection tools.
     if (message?.method === "notifications/initialized" || (message && !("id" in message))) return;
-    const local = answerLocally(message, null, baseline);
+    const local = await answerLocally(message, null, baseline);
     if (local) {
       process.stdout.write(`${JSON.stringify(local)}\n`);
       return;
@@ -714,7 +743,7 @@ input.on("line", async (line) => {
       }
       process.stdout.write(`${JSON.stringify(answer)}\n`);
     })
-    .catch((error) => {
+    .catch(async (error) => {
       process.stderr.write(`[everos mcp] ${error.message}\n`);
       if (
         message?.method === "tools/call"
@@ -732,7 +761,7 @@ input.on("line", async (line) => {
       if (cfg.url && cfg.key && message && "id" in message && HANDSHAKE_METHODS.has(message.method)) {
         degradedByFailure = true;
       }
-      const fallback = answerLocally(message, error.message, baseline);
+      const fallback = await answerLocally(message, error.message, baseline);
       if (fallback) {
         process.stdout.write(`${JSON.stringify(fallback)}\n`);
         return;
