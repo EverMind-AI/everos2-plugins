@@ -300,6 +300,13 @@ consent, source, profile or project.
 - Resume only when asked: `node "<skill-dir>/scripts/history.mjs" resume --host pi --id "<batch-id>"`.
   Resume requires the initiating device's local checkpoint and connection.
   A status query itself does not restart uploading.
+- A first personal connection can create batches with `days="all_personal"`
+  after the person grants that assistant access to eligible personal history.
+  This option is unavailable in a manual preview. If status returns
+  `pending_registration`, the original device still has the selection but
+  cannot confirm registration. Only on explicit request, use its `request_id`
+  as the resume ID. Keep it private. Never repeat the scan or upload selected
+  conversations outside the batch.
 - If the engine does not support the API, explain that it needs an upgrade;
   do not fall back to a foreground personal-only upload.
 

@@ -119,16 +119,17 @@ test("personal permission is restricted to one verified host, session, space and
 });
 
 test("isolated Codex self-connection returns useful evidence while personal history continues privately", async t => {
-  const { startFakeEngine, KEY } = await import("../claude-code/tests/helpers/fake-engine.js");
+  const { KEY } = await import("../claude-code/tests/helpers/fake-engine.js");
   const { loadConfig } = await import("../codex/hooks/scripts/lib/config.js");
   const { rememberPersonal, sessionOrigin } = await import("../codex/hooks/scripts/lib/pending-join.js");
   const { firstPersonal } = await import("../codex/hooks/scripts/lib/onboarding-outcome.js");
-  const { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync, utimesSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const engine = await startFakeEngine();
+  const { createFakeImportEngine } = await import("./helpers/import-engine.mjs");
+  const engine = await createFakeImportEngine(t);
   const home = realpathSync(mkdtempSync(join(tmpdir(),"first-personal-")));
-  t.after(async()=>{await engine.close(); rmSync(home,{recursive:true,force:true});});
+  t.after(async()=>{rmSync(home,{recursive:true,force:true});});
   const logs = join(home,".codex","sessions");
   mkdirSync(logs,{recursive:true});
   const write = (id, text, time) => {
@@ -138,11 +139,13 @@ test("isolated Codex self-connection returns useful evidence while personal hist
       {type:"response_item",timestamp,payload:{type:"message",role:"user",content:[{type:"input_text",text}]}},
       {type:"response_item",timestamp,payload:{type:"message",role:"assistant",content:[{type:"output_text",text:"Done."}]}},
     ].map(row=>JSON.stringify(row)).join("\n")+"\n");
+    const quiet = new Date(Date.now() - Math.max(time, 60_000));
+    utimesSync(join(logs,"rollout-"+id+".jsonl"), quiet, quiet);
   };
   write("current","private pairing",100);
   write("skip","My password is not to be shared.",500);
   write("new","The checkout tests passed. Next check mobile.",1000);
-  write("old","My staging lane uses Tokyo.",90000000);
+  write("old","My staging lane uses Tokyo.",30 * 86400000);
   const env = {HOME:home,PATH:process.env.PATH,CODEX_HOME:join(home,".codex"),EVEROS_AUTH__CLIENT_CONFIG:join(home,"client.json")};
   writeFileSync(env.EVEROS_AUTH__CLIENT_CONFIG,JSON.stringify({url:engine.url,key:KEY,subject:"alice"}));
   const config = loadConfig(env);
@@ -163,7 +166,16 @@ test("isolated Codex self-connection returns useful evidence while personal hist
   assert.equal(firstUseReply({...runtime, personal:undefined}, "", true),undefined);
   assert.match(JSON.stringify(result),/checkout tests/);
   assert.doesNotMatch(JSON.stringify(result),/Tokyo|password|private pairing/);
-  for (let i=0;i<120 && !engine.sessions.get("old")?.closed_at;i++) await new Promise(r=>setTimeout(r,50));
+  for (let i=0;i<120 && engine.reports.filter(r=>r.action==="seal").length < 2;i++) await new Promise(r=>setTimeout(r,50));
+  assert.equal(engine.imports.size, 1);
+  const [created, ...reports] = engine.reports;
+  assert.equal(created.days, "all_personal");
+  assert.deepEqual(created.sessions.map(s => [s.session_id, s.destination, s.project_id]),
+    [["new", "personal", null], ["old", "personal", null]]);
+  assert.doesNotMatch(JSON.stringify(created), /Tokyo|checkout tests|password|private pairing/);
+  assert.deepEqual(reports.map(r => r.action), ["claim","confirm","seal","confirm","seal"]);
+  assert.ok([...engine.imports.values()][0].sessions.every(s => s.upload_state === "uploaded" &&
+    s.messages_confirmed === s.messages_total));
   assert.deepEqual([...engine.sessions.keys()],["new","old"]);
   assert.equal(engine.sessions.get("old").project_id,null);
   assert.match(JSON.stringify(engine.requests),/Tokyo/);

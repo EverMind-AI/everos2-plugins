@@ -11,8 +11,9 @@ import { createClient, deadline, describeError } from "#everos/memory-client";
 import { applyConnectionScope, connectionKey, mutateState, readStateDetail, sessionIdFor } from "#everos/session-store";
 import { atomicJson } from "#everos/history-store";
 import { belongsToProject, checkSelection, inReview, projectWorkspace } from "./project-scope.mjs";
-import { hash, taskContext } from "./tasks.mjs";
+import { PERSONAL_HISTORY, hash, taskContext, registerTask } from "./tasks.mjs";
 import { localState, readSnapshot, verifyDestination } from "./transfer.mjs";
+import { personalDirectory, validPersonalEntry } from "./personal.mjs";
 import { historyOwner } from "../history-owner.js";
 
 // Only after explicit resume of the same server batch, with the same owner.
@@ -40,6 +41,14 @@ export async function uploadTask(context, file, task, lifetime) {
   const owner = historyOwner(context.config.url, me);
   if (task.host !== context.host || task.fingerprint !== context.fingerprint ||
       (task.owner && task.owner !== owner)) throw new Error("The verified import destination changed.");
+  const personal = task.days === PERSONAL_HISTORY;
+  if (personal) {
+    if (!context.config.subject || context.config.envKey || !context.config.isCurrent() || task.owner !== owner ||
+        task.invitation || !task.entries.every(item => validPersonalEntry(item, task.host))) {
+      throw new Error("Invalid personal history scope.");
+    }
+    if (!task.batch_id) await registerTask(context, file, task);
+  }
   const client = createClient(context.config);
   const workspace=task.invitation?.roots?.map(r=>r.dir) ?? task.workspace;
   const recheck=identity=>projectWorkspace(context,identity,client,
@@ -51,6 +60,7 @@ export async function uploadTask(context, file, task, lifetime) {
   const send = (action, fields = {}) => {
     const next = chain.then(async () => {
       if (stopped) throw stopped;
+      if (personal && !context.config.isCurrent()) throw new Error("Personal account changed.");
       const input = task.pending_report ?? {
         action, generation: task.generation, revision: task.revision + 1,
         worker_id: task.worker_id, report_id: randomUUID(), ...fields,
@@ -78,6 +88,9 @@ export async function uploadTask(context, file, task, lifetime) {
     delete task.pending_report; save();
   }
   const current = await client.getImport(task.batch_id, deadline(10000));
+  if (personal && (current.days !== PERSONAL_HISTORY || current.sessions.length !== task.entries.length)) {
+    throw new Error("Cannot verify the personal history batch.");
+  }
   task.worker_id = randomUUID(); task.generation = current.generation; task.revision = 0;
   await send("claim", { revision: 0 });
   if (task.retry) {
@@ -91,22 +104,35 @@ export async function uploadTask(context, file, task, lifetime) {
       if (lifetime.aborted) throw new Error("Worker lifetime ended; resume this import.");
       if (stopped) throw stopped;
       const remote = await client.getImport(task.batch_id, deadline(10000));
-      if (remote.sessions.find(s => s.source_key === item.source_key)?.upload_state === "uploaded") continue;
+      const registered = remote.sessions.find(s => s.source_key === item.source_key);
+      if (registered?.upload_state === "uploaded") {
+        delete item.error;
+        continue;
+      }
       try {
+        let eligible;
+        if (personal) {
+          const identity = await verifyDestination(context.config, { anchors: true });
+          eligible = personalDirectory(identity.projects);
+          if (!context.config.isCurrent() || historyOwner(context.config.url, identity) !== owner ||
+              !eligible(item.cwd) || item.id === context.currentSession || stamp(item) !== item.stamp ||
+              registered?.session_id !== item.session_id || !validPersonalEntry(registered, task.host)) {
+            throw new Error("Personal history source or destination changed.");
+          }
+        }
         if (checked) {
           checkSelection(task, item, item.project_id);
           if (checked.roots) {
             checked=await recheck(await verifyDestination(context.config));
             await checked.checkDirectories(item.review_dirs);
           }
-          const saved = remote.sessions.find(s => s.source_key === item.source_key);
-          if (saved?.session_id !== item.session_id || saved.project_id !== item.project_id) {
+          if (registered?.session_id !== item.session_id || registered.project_id !== item.project_id) {
             throw new Error("Registered session no longer matches the confirmed project.");
           }
         }
         const check = () => {
-          if (taskContext(context.host).fingerprint !== context.fingerprint) throw new Error("Plugin connection changed.");
-          const local = localState(item, context.config, { allowProject: true, sourceRoots: context.sourceRoots });
+          if ((personal && !context.config.isCurrent()) || taskContext(context.host).fingerprint !== context.fingerprint) throw new Error("Plugin connection changed.");
+          const local = localState(item, context.config, { allowProject: !personal, sourceRoots: context.sourceRoots });
           if (local.blocked || local.dataDir !== item.dataDir) throw new Error("Session privacy state changed.");
           if ((readControl(local).controlStamp ?? null) !== (readControl(item).controlStamp ?? null)) {
             throw new Error("Session upload switch changed; preview again.");
@@ -129,8 +155,8 @@ export async function uploadTask(context, file, task, lifetime) {
         if (checked && (!belongsToProject(item, state, task.invitation.project, checked.lookup) ||
             stamp(item) !== item.stamp)) throw new Error("Project session changed; preview again.");
         const snapshotItem = { ...item, stamp: stamp(item) };
-        const scan = await readSnapshot(snapshotItem, workspace, adapters[item.host].transcript,
-          checked ? cwd => inReview(checked.lookup(cwd), task.invitation.project) : undefined);
+        const scan = await readSnapshot(snapshotItem, personal ? item.cwd : workspace, adapters[item.host].transcript,
+          checked ? cwd => inReview(checked.lookup(cwd), task.invitation.project) : eligible);
         if (!scan) throw new Error("Session contains an off command.");
         const opened = await client.openSession({ id: item.session_id,
           project_id: item.project_id, agent: { name: item.host },
@@ -200,12 +226,14 @@ export async function uploadTask(context, file, task, lifetime) {
         });
         if (!closed) throw new Error("Session changed before closing. Check the import and resume.");
         await send("seal", { source_key: item.source_key, task_id: closed.task_id ?? null });
+        delete item.error;
       } catch (error) {
         if (stopped || lifetime.aborted) throw error;
         await send("fail", { source_key: item.source_key, error: { code: "upload_failed", message: "Resume from the initiating device after resolving the source or connection issue." } });
         item.error = describeError(error).slice(0, 240); save();
       }
     }
+    delete task.error;
     task.state = "uploaded"; save();
   } finally { clearInterval(heartbeat); await chain; }
 }
