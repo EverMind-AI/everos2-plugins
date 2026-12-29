@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { connect } from "node:net";
+import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -230,6 +232,7 @@ for (const accept of [true, false])
       opened(new URL(reviewUrl));
       return true;
     });
+    let idle, timer;
     try {
       const url = await Promise.race([page, answer]);
       assert.ok(url instanceof URL, "the local review did not open");
@@ -244,8 +247,16 @@ for (const accept of [true, false])
       assert.equal((await post("confirm", { challenge: "wrong", accept: true })).status, 403);
       assert.deepEqual((await (await post("review", { challenge })).json()).data, prompt);
       assert.equal((await post("confirm", { challenge, accept, numbers: [1] })).status, 403);
+      // Chrome can leave a second connection open without sending a request.
+      idle = connect(Number(url.port), url.hostname);
+      await once(idle, "connect");
       const { data } = await (await post("confirm", { challenge, accept })).json();
       assert.equal(data.status, accept ? "applied" : "cancelled");
-      assert.equal(await answer, accept ? 0 : 1);
-    } finally { controller.abort(); }
+      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve("blocked"), 1500); });
+      assert.equal(await Promise.race([answer, timeout]), accept ? 0 : 1);
+    } finally {
+      clearTimeout(timer);
+      idle?.destroy();
+      controller.abort();
+    }
   });

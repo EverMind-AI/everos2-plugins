@@ -147,7 +147,7 @@ export function createHistoryHandler({ host, ask, launch, submit }) {
   // conversation can always refresh it but cannot reuse another chat's brief.
   let pending;
   let busy = false;
-  async function run(args, { requestId, sessionId } = {}) {
+  async function run(args, { requestId, sessionId, askPerson: hostChoice } = {}) {
     if (busy) return { ok: false, message: "Another history request is still active." };
     busy = true;
     try {
@@ -161,7 +161,7 @@ export function createHistoryHandler({ host, ask, launch, submit }) {
         return { ok: false, message: "The host did not identify this conversation. Use the import-history skill's private project dialog or skip." };
       }
       const project = args.project_id;
-      const choose = prompt => ask ? ask(requestId, prompt) : "browser";
+      const choose = hostChoice ?? (prompt => ask ? ask(requestId, prompt) : "browser");
       if (args.action === "context") {
         approvals.delete(session);
         pending = undefined;

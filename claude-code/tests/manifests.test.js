@@ -95,7 +95,7 @@ test("the marketplace lists this plugin as everos in marketplace everos2, at the
 
 test("the MCP adapter exposes exactly the capabilities of its own host", async () => {
   const { mcpClient } = await import("../hooks/scripts/lib/mcp-client.js");
-  assert.deepEqual(Object.keys(mcpClient).sort(), isCodex ? ["context", "formatUpdatedInput", "guardHandoff", "inspectHooks", "projectDecline", "requiresExplicitWrite"] : ["context", "guardHandoff", "presentStatus"]);
+  assert.deepEqual(Object.keys(mcpClient).sort(), isCodex ? ["chatReview", "context", "formatUpdatedInput", "guardHandoff", "inspectHooks", "projectDecline", "requiresExplicitWrite"] : ["context", "guardHandoff", "presentStatus"]);
   if (isCodex) {
     assert.equal(typeof mcpClient.projectDecline, "function");
     assert.equal(typeof mcpClient.inspectHooks, "function");
@@ -134,7 +134,7 @@ test("common files are byte-identical outside host adapters and settings", (t) =
     "skills/handoff/SKILL.md",
     "skills/project-memory/SKILL.md",
     ...fs.readdirSync(path.join(root, "hooks/scripts/lib"))
-      .filter((f) => !["constants.js", "transcript.js", "native-memory.js", "handoff-window.js", "new-chat.js", "mcp-client.js"].includes(f))
+      .filter((f) => !["constants.js", "transcript.js", "native-memory.js", "chat-review.js", "handoff-window.js", "new-chat.js", "mcp-client.js"].includes(f))
       .map((f) => `hooks/scripts/lib/${f}`),
   ];
   for (const file of shared) {

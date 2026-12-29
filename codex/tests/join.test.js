@@ -272,7 +272,7 @@ test("disconnected mcp.js emits notifications/tools/list_changed when client.jso
     await sawListChanged;
     child.stdin.end();
     await new Promise((res) => child.on("close", res));
-    assert.ok(answers.some((a) => a.id === 2 && a.result.tools.map((t) => t.name).join() === "everos_join,everos_status"));
+    assert.ok(answers.some((a) => a.id === 2 && a.result.tools.map((t) => t.name).join() === "everos_join,everos_status,everos_project_init,everos_project_history"));
     assert.ok(answers.some((a) => a.method === "notifications/tools/list_changed"));
   } finally {
     await engine.close();

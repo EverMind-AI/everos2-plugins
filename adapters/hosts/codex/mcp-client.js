@@ -1,8 +1,10 @@
 import { useChinese } from "../../../core/connection/connection-summary.js";
 
+import { createChatReview } from "./chat-review.js";
 import { reviewProjectChoice } from "../interaction/workspace-review.js";
 
 export const mcpClient = {
+  chatReview: createChatReview(),
   async projectDecline(result, prompt, signal) {
     // Codex may decline non-empty forms before displaying them. Never retry
     // a reasoned refusal or treat a bare decline as evidence of consent.
@@ -24,6 +26,10 @@ export const mcpClient = {
       session: turn?.thread_id ?? turn?.threadId ?? turn?.conversation_id ?? process.env.CODEX_THREAD_ID,
       turn: turn?.turn_id ?? turn?.turnId,
       workspaces: turn?.workspaces,
+      // Full-access Codex can return a bare decline without showing the form.
+      // Select a private control up front. These flags never grant consent.
+      projectReview: turn?.sandbox === "none" && turn.sandbox_mode === "danger-full-access" &&
+        turn.auto_review_enabled === false ? reviewProjectChoice : undefined,
     };
   },
   requiresExplicitWrite: true,
