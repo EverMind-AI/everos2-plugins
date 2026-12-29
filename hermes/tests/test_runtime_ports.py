@@ -157,6 +157,7 @@ def test_installed_host_service_and_local_bindings_are_operations_or_declared_da
                 "get_task",
                 "add_messages",
                 "import_status",
+                "collab_task",
                 "navigation",
                 "end_activity",
                 "call_mcp_tool",

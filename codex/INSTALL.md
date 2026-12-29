@@ -50,6 +50,17 @@ in the person's language. End the turn. Repeat the unchanged call after
 their reply. Each question expires after five minutes. The UserPromptSubmit
 hook verifies the new turn. A tool argument cannot answer it.
 
+### Accept a handoff in a new chat
+
+After a notice, send `新对话接手`, `新会话接手` or `新对话接受`. For several
+pending tasks, specify one with `新对话接手 task:<id>`. The desktop assistant
+can create and show a new chat when the native tools and a matching local
+project are available. The CLI uses a local App Server and `codex queue
+--resume` (tested on 0.177.4). Run the displayed `codex resume <id>` command
+in another terminal to view the chat if needed. The new chat needs access
+to the same EverOS account and project. Temporary CLI options may not
+carry over. Only the destination can accept this transfer.
+
 ## 4. If this chat needs attention
 
 - If tools are missing or stale, check the enabled installation and Node.js

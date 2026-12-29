@@ -15,6 +15,11 @@ export const mcpClient = {
     return reviewProjectChoice(prompt, signal);
   },
   inspectHooks,
+  async guardHandoff(input, config, tool, args) {
+    if (!/^task(?:_|$)/.test(tool) || !input.turn_id) return null;
+    const { guardHandoff } = await import("./handoff-window.js");
+    return guardHandoff(input, config, args);
+  },
   context(meta) {
     const turn = meta?.["x-codex-turn-metadata"];
     return {

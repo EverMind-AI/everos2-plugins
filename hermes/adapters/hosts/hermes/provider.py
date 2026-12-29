@@ -21,11 +21,13 @@ from ....assembly import local, service
 from ....core.connection.sessions import session_id_for
 from ....core.memory.evidence import _work_recall_capable
 from ....core.memory.ledger import AgentLedger
+from ....core.tools.handoff import Pending
 from ....core.tools.workspace import PROJECT_TOOLS
 from ....ports.client import DEFAULT_TIMEOUT_S, ClientConfig
 from ....ports.memory import ControlBlockedError, SessionStore
 from .capture import sync_turn
 from .commands import run_command
+from .handoff import Claim
 from .history import read_host_history
 from .history_sync import _sync_history
 from .interaction import _confirm_recording
@@ -84,6 +86,9 @@ class NativeProvider(MemoryProvider):
         self._cfg_sig = self._cfg.binding
         self._cfg_gen: int = 0
         self._opened_sessions: set[str] = set()
+        self._handoff_turn: dict[str, Claim | None] = {}
+        self._pending_handoffs: dict[str, Pending] = {}
+        self._started_turns: set[str] = set()
         self._noticed_sessions: set[tuple[str, str]] = set()
         self._initial_project: dict[str, str | None] = {}
         self._wrote_sessions: set[str] = set()
@@ -133,6 +138,7 @@ class NativeProvider(MemoryProvider):
         self._cfg_gen += 1
         self._opened_sessions.clear()
         self._noticed_sessions.clear()
+        self._pending_handoffs.clear()
         self._initial_project.clear()
         self._wrote_sessions.clear()
         self._captures.clear()

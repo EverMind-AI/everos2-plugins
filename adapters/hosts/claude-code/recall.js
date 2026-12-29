@@ -6,6 +6,7 @@ import * as transcript from "../../../ports/transcript.js";
 import { parseCommand } from "../../../core/tools/commands.js";
 import { invitationForAssistant, privateInput } from "../../../core/onboarding/private-input.js";
 import { recall } from "../../../core/memory/recall.js";
+import { openHandoff } from "./new-chat.js";
 
 runHook("UserPromptSubmit", async (input, ctx) => {
   const prompt = String(input.prompt ?? "").trim();
@@ -20,6 +21,8 @@ runHook("UserPromptSubmit", async (input, ctx) => {
     return undefined;
   }
   const unidentified = !input.session_id || input.session_id === "unknown" || input.session_id === "default";
+  const handoff = await openHandoff(input, ctx.config);
+  if (handoff) return handoff;
   if (unidentified && !isPrivate && !cmd) {
     ctx.debug("UserPromptSubmit: skipping unidentified session");
     return undefined;

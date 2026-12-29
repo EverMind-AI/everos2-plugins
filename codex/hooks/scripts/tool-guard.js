@@ -129,6 +129,8 @@ runHook("PreToolUse", async (input, { config }) => {
         : "EverOS: could not verify parent session privacy; memory tools are paused.",
     };
   }
+  const guard = await mcpClient.guardHandoff?.(input, config, tool, toolInput);
+  if (guard) return guard;
   let updatedInput = null;
   if (access.project) {
     const scope = projectToolInput(tool, toolInput, input.session_id, config, {

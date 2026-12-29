@@ -135,6 +135,7 @@ const files = [
   "hooks/automation.json",
   "mcp.js",
   "hooks/scripts/lib/mcp-context.js",
+  "hooks/scripts/lib/relay.js",
   "hooks/scripts/lib/mcp-client.js",
   "workspace.html",
   "join.html",

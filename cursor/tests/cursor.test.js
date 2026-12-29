@@ -62,6 +62,20 @@ test("Cursor manifest and hooks.json follow Cursor v1 schema", () => {
   assert.equal(mcp.mcpServers.everos.command, "sh");
 });
 
+test("Cursor beforeSubmitPrompt stops unverified handoffs before model submission", async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "everos-cursor-handoff-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  for (const input of [{ conversation_id: "no-receipt" }, { generation_id: "not-a-session" }]) {
+    const reply = await runScript("recall.js", {
+      ...input, hook_event_name: "beforeSubmitPrompt", prompt: "新会话接手", workspace_roots: [home],
+    }, { HOME: home, EVEROS_KEY: "", EVEROS_URL: "", EVEROS_AUTH__CLIENT_CONFIG: path.join(home, "client.json") });
+    assert.equal(reply.continue, false);
+    assert.match(reply.user_message, /未领取/);
+    assert.doesNotMatch(reply.user_message, /cursor:\/\//);
+    assert.equal(reply.additional_context, undefined);
+  }
+});
+
 test("Cursor hook contract against strict fake engine: join -> recall -> capture -> guard -> flush", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "everos-cursor-"));
   const engine = await startFakeEngine({

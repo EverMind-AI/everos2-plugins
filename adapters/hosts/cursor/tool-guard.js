@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sessionEvent } from "#everos/host-input";
 import { runHook } from "./hook-io.js";
+import { guardHandoff } from "./new-chat.js";
 import { projectToolInput } from "../../../core/project/project-tools.js";
 import { joinUpdatedInput } from "../common/join-input.js";
 import { checkToolAllowed, isEverosToolName, normalizeToolName } from "../generic/tool-guard-core.js";
@@ -27,6 +28,8 @@ runHook("preToolUse", async (input, { config }) => {
     primary: ev.primary, parentSession: ev.parentSessionId,
   });
   if (deny) return { deny };
+  const handoff = await guardHandoff(input, config, normalized);
+  if (handoff) return handoff;
   const scope = projectToolInput(normalized, input.tool_input, input.session_id, config, {
     requireExplicitWrite: true, primary: ev.primary, parentSession: ev.parentSessionId,
   });

@@ -15,9 +15,11 @@ from ....assembly import local, service
 from ....core.memory.evidence import _search_timed_out
 from ....core.memory.ledger import AGENT_MEMORY_TYPES, AgentLedger, is_agent_memory_item
 from ....core.memory.render import resolve_lang
+from ....core.tools.handoff import DESTINATION, REQUEST, pending
 from ....ports.client import AGENT_NAME, EverosError
 from ....ports.memory import ControlBlockedError, PolicyPausedError
 from .connection_summary import _SWITCH_HINT, prompt_language
+from .handoff import STOP, prepare
 from .recall_block import MEMORY_CLOSE, MEMORY_OPEN, _neutralize_tags, _render_recall
 from .runtime import RecallStatus, is_trivial_prompt
 from .transcript import _CONTROL_RE, _strip_injected_memory
@@ -101,6 +103,7 @@ def _project_notices(
     # prefetch with time left. Navigation acknowledges every returned notice.
     key = (project, esid)
     with provider._lock:
+        sid = provider._session_id
         if (
             not provider._primary
             or provider._cfg_gen != gen
@@ -112,6 +115,10 @@ def _project_notices(
     try:
         deadline = time.monotonic() + remaining
         nav = client.navigation(project, esid, timeout=min(remaining, 2.5))
+        snapshot = pending(client.verified_owner, project, nav)
+        with provider._lock:
+            if snapshot and provider._cfg_gen == gen and provider._session_id == sid:
+                provider._pending_handoffs[sid] = snapshot
         lines = [
             _neutralize_tags(line)
             for section in nav.get("sections", [])
@@ -154,7 +161,15 @@ def prefetch(provider: NativeProvider, query: str, *, session_id: str = "") -> s
         if session_id:
             provider._session_id = session_id
         sid = session_id or provider._session_id
-    raw = (query or "").strip()
+        raw = (query or "").strip()
+        request = REQUEST.fullmatch(raw)
+        destination = DESTINATION.fullmatch(raw)
+        fresh = sid not in provider._started_turns and sid != provider._resumed_session
+        provider._started_turns.add(sid)
+        if request or destination:
+            provider._handoff_turn[sid] = None
+        else:
+            provider._handoff_turn.pop(sid, None)
     if (
         not sid
         or sid == "hermes-session"
@@ -167,7 +182,7 @@ def prefetch(provider: NativeProvider, query: str, *, session_id: str = "") -> s
         not text
         or _CONTROL_RE.match(text)
         or _CONTINUATION.fullmatch(text)
-        or is_trivial_prompt(text)
+        or (not request and not destination and is_trivial_prompt(text))
     ):
         return ""
     cfg, client, gen = provider._client_with_gen(session_id=sid)
@@ -204,6 +219,24 @@ def prefetch(provider: NativeProvider, query: str, *, session_id: str = "") -> s
         )
         if time.monotonic() >= deadline:
             return ""
+        if request or destination:
+            message = STOP
+            if not agent_only and control_state["destination"] != "personal":
+                message = prepare(
+                    provider,
+                    client,
+                    sid,
+                    esid,
+                    project_id,
+                    gen,
+                    request,
+                    destination,
+                    fresh,
+                    _rem,
+                )
+            if not controls.permits(control_gen):
+                return ""
+            return f"{MEMORY_OPEN}\nEverOS handoff\n{message}\n{MEMORY_CLOSE}"
         status_snap = (
             provider._probe_status(cfg, client, timeout=_rem(1.5))
             if not agent_only
@@ -325,4 +358,6 @@ def prefetch(provider: NativeProvider, query: str, *, session_id: str = "") -> s
         return ""
     except Exception as err:
         logger.debug("[everos] prefetch skipped (%s)", type(err).__name__)
+        if request or destination:
+            return f"{MEMORY_OPEN}\n{STOP}\n{MEMORY_CLOSE}"
         return ""

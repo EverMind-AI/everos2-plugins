@@ -40,6 +40,28 @@ If current, resume the original request. `not_configured` confirms that
 the tool responds. Check automatic memory separately using results from
 `agent/pre-step`, `session/event` and `session/flush`. Avoid test writes.
 
+### Accept a handoff in a new conversation
+
+EverOS checks for incoming handoffs when DSH processes the first prompt.
+An unrelated topic or a greeting alone never starts another conversation.
+After a handoff notice, send `新对话接手`, `新会话接手`, `新对话接受` or
+`/everos-handoff-new`. For several tasks, specify the one you want, for
+example `/everos-handoff-new task:T1`.
+
+On profiles with the [DSH Session Controller](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/api/session-controller)
+and [Workspace Registry](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/workspace/workspace),
+EverOS creates a conversation in the current workspace, verifies its
+listing and queues a fixed request containing only the project and task
+IDs. Open the new conversation in the workspace sidebar to see the result.
+The original chat keeps focus and never claims the task for this request.
+The new conversation checks the recipient, project, pending status and
+absence of a holder again before claiming with its own session ID.
+
+If the profile lacks these services or submission is uncertain, check the
+workspace for a new conversation first. If the request is missing, paste
+the command's copyable first message into a blank conversation in the same
+project. If verification failed, check your account and pending tasks first.
+
 ## 4. Recover only if needed
 
 Refresh only the stale profile with a supported control. Keep other profiles running.

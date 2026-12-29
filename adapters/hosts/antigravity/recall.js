@@ -4,6 +4,8 @@ import { recordingEnabled, captureEnabled } from "../../../core/memory/session-p
 import { sessionEvent } from "#everos/host-input";
 import crypto from "node:crypto";
 import { runHook } from "./hook-io.js";
+import { parseHandoffPrompt } from "../../../core/tools/notice.js";
+import { openHandoff } from "./new-chat.js";
 import { parseCommand } from "../../../core/tools/commands.js";
 import { invitationForAssistant, privateInput } from "../../../core/onboarding/private-input.js";
 import { recall } from "../../../core/memory/recall.js";
@@ -58,6 +60,10 @@ runHook("PreInvocation", async (input, ctx) => {
     ? ctx.config
     : loadConfig();
   const nextCtx = { ...ctx, config };
+  const handoff = await openHandoff(input, config);
+  // The destination still needs the ordinary recall path to open its
+  // engine session before any session-scoped MCP calls.
+  if (handoff && (handoff.stop || !parseHandoffPrompt(prompt))) return handoff;
   const isCommand = Boolean(cmd);
   if (isCommand || privateInput(prompt)) return recall(input, nextCtx);
 
@@ -86,5 +92,7 @@ runHook("PreInvocation", async (input, ctx) => {
   if (!saved.ok) {
     ctx.debug("PreInvocation: state lock/write unavailable; continuing without caching turn signature");
   }
-  return recall({ ...input, turn_id: input.turn_id ?? turnSig }, nextCtx);
+  const result = await recall({ ...input, turn_id: input.turn_id ?? turnSig }, nextCtx);
+  if (!handoff) return result;
+  return { ...result, additionalContext:[result?.additionalContext, handoff.additionalContext].filter(Boolean).join("\n") };
 });

@@ -1,5 +1,6 @@
 import { captureEnabled } from "./hooks/scripts/lib/session-policy.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,10 +13,10 @@ import {
   firstCleanupStartIndex,
 } from "./hooks/scripts/lib/generic-transcript.js";
 import { extractText, parseTimestampMs, stripInjectedEverosContext } from "./hooks/scripts/lib/generic-turn.js";
-import { sessionNotice } from "./hooks/scripts/lib/notice.js";
+import { handoffSessionActive, handoffPrompt, handoffSelection, parseHandoffPrompt, parseHandoffRequest, sessionNotice, verifiedHandoff } from "./hooks/scripts/lib/notice.js";
 import { recall } from "./hooks/scripts/lib/recall.js";
 import { finishRecording, recordLive } from "./hooks/scripts/lib/recording.js";
-import { connectionKey, pruneState, readStateDetail, recordTurnAuth } from "./hooks/scripts/lib/state.js";
+import { connectionKey, engineSessionIdFor, mutateState, pruneState, readStateDetail, recordTurnAuth } from "./hooks/scripts/lib/state.js";
 import { checkToolAllowed, isEverosToolName, isSubagentAllowedTool } from "./hooks/scripts/lib/tool-guard-core.js";
 import { hostLocale } from "./hooks/scripts/lib/host-input.js";
 import { executeNativeTool, nativeTools } from "./hooks/scripts/lib/native-tools.js";
@@ -200,7 +201,7 @@ function injectContextIntoMessages(messages, contextText) {
  *
  * Uses verified DSH 0.2.2+ Cordis contracts:
  * - `agent/created`: tracks session cwd & triggers one-time notice flag
- * - `ctx.commands.register`: exposes five human controls without a model turn
+ * - `ctx.commands.register`: exposes human controls without a model turn
  * - `ctx.sessionQuery.readSession`: reads complete durable history for sync and privacy floors
  * - `agent/pre-step` (waterfall): intercepts legacy control text & injects recalled context
  * - `tools/pre-execute` (waterfall): enforces `/everos:personal`, scope isolation, and fail-closed guard
@@ -465,6 +466,72 @@ export function apply(ctx) {
     return sessionId;
   };
 
+  // The Web profile has both services. A minimal profile can still render
+  // the verified first message through the ordinary human command ledger.
+  let web = typeof ctx.inject === "function" ? null : ctx;
+  const handoffTurns = new Map();
+  const launchHandoff = async ({ agent, rawInput = "", signal = new AbortController().signal }) => {
+    const session = agentSessionId(agent);
+    const cwd = agent?.cwd ?? agent?.session?.header?.cwd ?? agent?.session?.meta?.cwd;
+    const input = { session_id: session, cwd };
+    const invalid = { kind: "error", text: "EverOS · 未确认项目或待接手任务。请核对账号、项目和交接提醒后使用 /everos-handoff-new task:任务ID。原会话未领取。" };
+    const request = parseHandoffRequest("新会话接手" + rawInput);
+    if (!request || !nonEmptySessionId(session) || session === "dsh-session" || !path.isAbsolute(cwd ?? "")) return invalid;
+    handoffTurns.set(session, { source: true });
+    let manual;
+    try {
+      signal.throwIfAborted();
+      const config = loadConfig(process.env, { readOnly: true });
+      const before = readStateDetail(config.dataDir, session).state.handoffReceipt;
+      if (!before || !(await isConfirmedPrimarySession(session, agent))) return invalid;
+      const target = await verifiedHandoff(input, config, before, request.id);
+      if (!target) return invalid;
+      const text = handoffPrompt(target);
+      manual = { kind: "error", text: "EverOS · 请先检查工作区侧栏。若没有收到首句，请在同一工作区的空白新对话发送以下内容。原会话未领取。\n" + text };
+      const host = web;
+      const controller = host?.sessionController;
+      const registry = host?.workspaceRegistry;
+      if (!controller?.create || !controller.prompt || !registry?.list) return manual;
+      const owners = registry.list().filter(w => w.sessionIds.includes(session));
+      if (owners.length !== 1 || !owners[0].id || owners[0].path !== cwd || registry.archivedSessionIds.includes(session)) return manual;
+      const workspaceId = owners[0].id;
+      const existing = new Set(owners[0].sessionIds);
+      signal.throwIfAborted();
+      const at = Date.now();
+      const reserved = mutateState(config.dataDir, session, state => {
+        const receipt = state.handoffReceipt;
+        if (!handoffSessionActive(state, config, target.project) ||
+            handoffSelection(before, receipt, request.id) !== target.task ||
+            (receipt.launch?.task === target.task && at - receipt.launch.at < 90000)) return null;
+        return { ...state, handoffReceipt: { ...receipt, launch: { task: target.task, at } } };
+      });
+      if (!reserved.written) return { kind: "error", text: "EverOS · 接手请求正在处理或项目已变化。请先检查工作区侧栏，未重复新建。" };
+      if (config.isCurrent?.() === false) return invalid;
+      // Never supply an existing sessionId. DSH would resume that session.
+      const { sessionId } = await controller.create({ workspaceId });
+      signal.throwIfAborted();
+      if (!nonEmptySessionId(sessionId) || existing.has(sessionId)) return manual;
+      if (!(await verifiedHandoff(input, config, before, request.id))) return invalid;
+      const snapshot = await readSessionWithTimeout(sessionId);
+      if (snapshot.session?.id !== sessionId || snapshot.session.cwd !== cwd || isSubagentMeta(snapshot.session) ||
+          snapshot.session.isSeeded || snapshot.events.some(e => /^(user|assistant)\/message$|^turn\/start$/.test(e.type))) return manual;
+      signal.throwIfAborted();
+      const current = readStateDetail(config.dataDir, session).state;
+      if (config.isCurrent?.() === false || !handoffSessionActive(current, config, target.project) ||
+          current.handoffReceipt?.launch?.at !== at || current.handoffReceipt.launch.task !== target.task) return invalid;
+      if (web !== host || !registry.list().some(w => w.id === workspaceId && w.path === cwd &&
+          w.sessionIds.includes(session) && w.sessionIds.includes(sessionId)) ||
+          registry.archivedSessionIds.some(id => id === session || id === sessionId)) return manual;
+      const receipt = await controller.prompt({
+        sessionId, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text }],
+      }, signal);
+      if (receipt?.accepted !== true) return manual;
+      return { kind: "success", text: `EverOS · 已向同工作区的新对话 ${sessionId} 提交核对请求。请在侧栏查看接手结果，原会话未领取。` };
+    } catch {
+      return signal.aborted ? invalid : (manual ?? invalid);
+    }
+  };
+
   const controls = {
     off: "Stop EverOS automatic recall and saving for this session",
     on: "Resume EverOS for new messages in this session",
@@ -476,6 +543,16 @@ export function apply(ctx) {
     sync: "Explicitly upload this session's complete local history",
   };
   if (ctx.commands?.register) {
+    ctx.inject?.(["sessionController", "workspaceRegistry"], scope => {
+      web = scope;
+      scope.effect(() => () => { if (web === scope) web = null; });
+    });
+    ctx.commands.register({
+      name: "everos-handoff-new",
+      description: "Open a new conversation in this workspace for a pending handoff",
+      input: { hint: "[task:ID]" },
+      handler: launchHandoff,
+    });
     for (const [name, description] of Object.entries(controls)) {
       ctx.commands.register({
         name: `everos-${name}`,
@@ -583,7 +660,23 @@ export function apply(ctx) {
           if (role.role === "subagent" && allowedInSubagent && role.unresolved) {
             return { ok: false, text: "EverOS: could not verify parent session privacy; memory tools are paused." };
           }
+          const handoff = handoffTurns.get(sid);
+          let claimConfig;
+          if (handoff && /^everos_task(?:_|$)/.test(def.name)) {
+            if (handoff.source) return { ok: false, text: "EverOS · 原会话不能领取或修改任务。" };
+            const deny = { ok: false, text: "EverOS · 只有新会话核对本人待接手且无人持有的指定任务后才能领取。" };
+            const config = loadConfig(process.env, { readOnly: true });
+            const before = readStateDetail(config.dataDir, sid).state.handoffReceipt;
+            if (role.role !== "primary" || def.name !== "everos_task" || args?.action !== "update" ||
+                args.id !== handoff.task || args.status !== "in_progress" || args.force || args.owner != null ||
+                args.project_id !== handoff.project || before?.project !== handoff.project ||
+                before.launch?.task === handoff.task || args.session !== engineSessionIdFor(config.dataDir, sid)) return deny;
+            const verified = await verifiedHandoff({ session_id: sid, cwd: agentCwd(agent) }, config, before, handoff.task).catch(() => null);
+            if (!verified || handoffTurns.get(sid) !== handoff) return deny;
+            claimConfig = config;
+          }
           const res = await executeNativeTool(def.name, args ?? {}, {
+            config: claimConfig,
             cwd: agentCwd(agent),
             hostSessionId: sid,
             signal: exec?.signal,
@@ -619,6 +712,29 @@ export function apply(ctx) {
       const msgs = Array.isArray(decision.messages) ? decision.messages : [];
       const userMsgs = msgs.filter(isUserMessage);
       const prompt = userMsgs.map((m) => extractText(m?.content)).filter(Boolean).join("\n").trim();
+
+      // Only original user input can launch a new conversation. The waterfall
+      // may include reminders from other plugins as additional user messages.
+      const originals = (payload.messages ?? msgs).filter(m => isUserMessage(m) &&
+        ["human", "user"].includes(m.source?.kind) && !m.source.principal);
+      const original = originals.length === 1 ? originals[0].content : null;
+      const direct = typeof original === "string" ? original
+        : original?.length === 1 && original[0].type === "text" ? original[0].text : "";
+      const request = parseHandoffRequest(direct);
+      if (request || parseHandoffRequest(prompt)) {
+        if (request && ctx.commands?.execute) {
+          const line = "/everos-handoff-new" + (request.id ? " task:" + request.id : "");
+          try {
+            await ctx.commands.execute(payload.agent, line, [], payload.signal ?? new AbortController().signal);
+          } catch { /* A failed command must never become a model turn in the source. */ }
+        }
+        return { kind: "reject" };
+      }
+      if (originals.length) {
+        const target = parseHandoffPrompt(direct);
+        if (target) handoffTurns.set(sessionId, target);
+        else handoffTurns.delete(sessionId);
+      }
 
       // Parse control/private input and snapshot privacy generation BEFORE any
       // async sessionQuery lookup so an older text /on can never overwrite a
@@ -962,6 +1078,7 @@ export function apply(ctx) {
 
   ctx.on("agent/disposed", ({ agent } = {}) => {
     if (!agent) return;
+    handoffTurns.delete(agentSessionId(agent));
     void finalizeSession(agentSessionId(agent), true, agent);
   });
 }

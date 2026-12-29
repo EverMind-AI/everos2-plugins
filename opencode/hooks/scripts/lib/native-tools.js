@@ -395,12 +395,18 @@ export const NATIVE_TOOLS = [
     name: "everos_task_handoff",
     label: "EverOS Task Handoff",
     description:
-      "Record a task checkpoint, release this session's hold (release_session=true), or transfer the task to a named teammate (to) with summary, dropped approaches, checks run, files, branch, and next action.",
+      "Record a task checkpoint, release this session's hold (release_session=true), transfer the task to a named teammate (to, moving it to pending_handoff), or decline an incoming pending handoff (action='reject', reason=...).",
     parameters: {
       type: "object",
       properties: {
         id: { type: "string", description: "Task ID or name." },
-        summary: { type: "string", description: "One or two sentences on where things stand." },
+        action: {
+          type: "string",
+          enum: ["handoff", "reject"],
+          description: "'handoff' (default) to leave/transfer work; 'reject' to decline a pending handoff and return it to the sender.",
+        },
+        summary: { type: "string", description: "Required for action='handoff': clear summary of progress, choices, verification, and remaining risks." },
+        reason: { type: "string", description: "Required for action='reject': why the pending handoff is declined." },
         release_session: { type: "boolean", description: "Release this session's hold for a same-owner tool switch." },
         dropped: { type: "array", items: { type: "string" }, description: "Approaches tried and dropped with reasons." },
         next: { type: "string", description: "Concrete next step." },
@@ -410,11 +416,12 @@ export const NATIVE_TOOLS = [
         },
         files: { type: "array", items: { type: "string" }, description: "Relevant file paths." },
         branch: { type: "string", description: "Git branch." },
+        commit: { type: "string", description: "Latest pushed git commit SHA." },
         to: { type: "string", description: "Target teammate name or ID for transfer." },
         project_id: { type: "string", description: "Actual project ID." },
         session: { type: "string", description: "Agent session ID." },
       },
-      required: ["id", "summary"],
+      required: ["id"],
     },
   },
   {
@@ -493,7 +500,7 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
   }
 
   if (toolName === "everos_status") {
-    const live = await runWorkspaceTool(toolName, args ?? {}, { config, signal, env, sessionId: hostSessionId, primary, parentSession,
+    const live = await runWorkspaceTool(toolName, args ?? {}, { config, cwd, signal, env, sessionId: hostSessionId, primary, parentSession,
       readHooks: (observed, current) => inspectAutomation(current, null, observed) });
     if (!live.ok || live.local || live.firstUse) return live;
     const statusState = live.statusState ?? (() => {
