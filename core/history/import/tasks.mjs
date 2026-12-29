@@ -29,6 +29,8 @@ import { historyOwner } from "../history-owner.js";
 
 export const hash = value => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
 export { inspectDirectory, safeLabel };
+export const PERSONAL_HISTORY = "all_personal";
+export const MAX_SESSIONS = 1000;
 
 
 export function taskContext(host, env = process.env) {
@@ -96,6 +98,18 @@ export function checkSnapshot(context, item) {
     throw new Error("Session changed; preview again.");
   }
   return local;
+}
+
+// Both approval paths pin the exact message set without writing a transcript
+// to the task file. Only registration metadata leaves the device at create time.
+export function frozenMessages(local, messages) {
+  return {
+    dataDir: local.dataDir, privacyGen: local.state.privacyGen ?? 0,
+    ...writeControl(readControl(local)),
+    message_ids: messages.map(m => m.message_id),
+    message_hashes: Object.fromEntries(messages.map(m => [m.message_id, hash(m)])),
+    messages_total: messages.length,
+  };
 }
 
 export async function preview(context, workspacePath, days, { agentReview = false, approved, project, scope, claimReview, source, askRoots, selected=[], description, background } = {}) {
@@ -189,11 +203,7 @@ export async function preview(context, workspacePath, days, { agentReview = fals
       if (invited && messages.some(isSetupMessage)) { skipped.other++; continue; }
       Object.assign(entry, target, {
         prescreen: prescreen(item, target, messages, workspace, inspect, agentReview),
-        dataDir: local.dataDir, privacyGen: local.state.privacyGen ?? 0,
-        ...writeControl(readControl(local)),
-        message_ids: messages.map(m => m.message_id),
-        message_hashes: Object.fromEntries(messages.map(m => [m.message_id, hash(m)])),
-        messages_total: messages.length,
+        ...frozenMessages(local, messages),
       });
       if (multi && entry.prescreen.model_eligible) {
         await checked.checkDirectories(visited);
@@ -280,7 +290,7 @@ export async function preview(context, workspacePath, days, { agentReview = fals
 
 export async function start(context, previewId, choices, { ask, project } = {}) {
   const prepared = readJson(manifestPath(context, "previews", previewId));
-  if (prepared.stage === "locate" || !Array.isArray(prepared.entries)) throw new Error("Preview the project conversations first.");
+  if (prepared.stage === "locate" || prepared.days === PERSONAL_HISTORY || !Array.isArray(prepared.entries)) throw new Error("Preview the project conversations first.");
   if (prepared.fingerprint !== context.fingerprint || prepared.host !== context.host) throw new Error("Preview belongs to another connection.");
   if (project !== undefined && prepared.invitation?.project !== project) throw new Error("Select the original project preview.");
   if (prepared.invitation && (prepared.id !== previewId ||
@@ -310,7 +320,7 @@ export async function start(context, previewId, choices, { ask, project } = {}) 
     if (item.fixed && projectId !== item.project_id) throw new Error("An existing binding cannot move to another destination.");
     selected.push({ ...item, destination: choice.destination, project_id: projectId });
   }
-  if (selected.length>1000) throw new Error("Select up to 1,000 conversations per batch. Review the remainder separately.");
+  if (selected.length > MAX_SESSIONS) throw new Error("Select up to 1,000 conversations per batch. Review the remainder separately.");
   if (!selected.length) return { state: "empty", message: "No sessions selected; no import task created." };
   const me = await verifyDestination(context.config);
   const owner = historyOwner(context.config.url, me);
@@ -368,12 +378,18 @@ export async function start(context, previewId, choices, { ask, project } = {}) 
     }
     assertCurrent(context);
   }
-  if (!task) {
-    task = { ...prepared, owner, entries: selected, choices_digest: hash(choices),
-      request_id: previewId, device_id: importDeviceId(context),
-      state: "registering", generation: 0, revision: 0, worker_id: null, batch_id: null };
-    atomicJson(file, task);
-  }
+  task ??= saveTask(context, { ...prepared, id: previewId, owner, entries: selected, choices_digest: hash(choices) });
+  return registerTask(context, file, task);
+}
+
+export function saveTask(context, prepared) {
+  const task = { ...prepared, request_id: prepared.id, device_id: importDeviceId(context),
+    state: "registering", generation: 0, revision: 0, worker_id: null, batch_id: null };
+  atomicJson(manifestPath(context, "tasks", prepared.id), task);
+  return task;
+}
+
+export async function registerTask(context, file, task) {
   if (!task.batch_id) {
     const body = { request_id: task.request_id, device_id: task.device_id,
       workspace_name: task.workspace_name, days: task.days, scanned_at: task.scanned_at,
@@ -388,10 +404,15 @@ export async function start(context, previewId, choices, { ask, project } = {}) 
       }
       throw error;
     }
+    if (!made?.id || (task.days === PERSONAL_HISTORY &&
+        (made.request_id !== task.request_id || made.days !== PERSONAL_HISTORY))) {
+      throw new Error("Server did not confirm the requested history range.");
+    }
     task.batch_id = made.id; task.state = "queued";
+    delete task.error;
     atomicJson(file, task);
     if (task.invitation) {
-      const scope = hash([owner, context.host, task.invitation.project]);
+      const scope = hash([task.owner, context.host, task.invitation.project]);
       try {
         atomicJson(manifestPath(context, path.join("reminders", scope), task.request_id), { id: task.batch_id });
       } catch { /* Optional notice. Never fail or replay an accepted registration. */ }
@@ -402,10 +423,24 @@ export async function start(context, previewId, choices, { ask, project } = {}) 
   return { id: task.batch_id, request_id: task.request_id, state: task.state, selected_count: task.entries.length };
 }
 
+// A registration may have reached the engine even if its reply was lost.
+// Offer only the original request on this device, never a new history scan.
+function unregisteredPersonal(context, owner) {
+  return localTasks(context).filter(({task}) => task.days === PERSONAL_HISTORY &&
+    !task.batch_id && task.owner === owner && task.host === context.host &&
+    task.fingerprint === context.fingerprint && ["interrupted", "registering"].includes(task.state));
+}
+
 export async function status(context, id) {
-  await verifyDestination(context.config);
+  const me = await verifyDestination(context.config);
   const client = createClient(context.config);
-  return id ? client.getImport(id, deadline(10000)) : client.listImports(deadline(10000));
+  if (id) return client.getImport(id, deadline(10000));
+  const result = await client.listImports(deadline(10000));
+  const local = unregisteredPersonal(context, historyOwner(context.config.url, me));
+  if (!local.length) return result;
+  return { ...result, pending_registration: local.map(({task}) => ({
+    request_id: task.request_id, state: task.state, sessions: task.entries.length,
+  })) };
 }
 
 export async function resume(context, id) {
@@ -413,6 +448,13 @@ export async function resume(context, id) {
   const me = await verifyDestination(context.config);
   const owner = historyOwner(context.config.url, me);
   const client = createClient(context.config);
+  const pending = unregisteredPersonal(context, owner).find(({task}) => task.request_id === id);
+  if (pending) {
+    if (!context.config.isCurrent() || context.config.envKey || !context.config.subject) {
+      throw new Error("Reconnect the original personal account before resuming.");
+    }
+    return registerTask(context, pending.file, pending.task);
+  }
   const remote = await client.getImport(id, deadline(10000));
   if (remote.id !== id || !remote.request_id) throw new Error("Cannot verify the original import.");
   if (remote.resume_available === false) {

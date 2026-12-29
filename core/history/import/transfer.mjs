@@ -12,15 +12,18 @@ import { applyConnectionScope, connectionKey, readStateDetail } from "#everos/se
 export { readSnapshot };
 
 /** Check the connection once before starting a potentially long batch. */
-export async function verifyDestination(config) {
+export async function verifyDestination(config, { anchors = false } = {}) {
   const client = historyClient(config);
-  const me = await client.identity(deadline(10000)).catch(error => {
+  const me = await client.me(deadline(10000), { anchors }).catch(error => {
     throw new Error("Could not verify your EverOS identity. " + describeError(error));
   });
   if (!sameIdentity(config, me)) {
     throw new Error("The engine did not confirm this profile's personal identity. Check your connection.");
   }
   if (!verifiedProjects(me)) throw new Error("Could not verify project access. Check the connection before importing.");
+  if (anchors && me.projects.some(project => !Array.isArray(project.anchors))) {
+    throw new Error("Cannot distinguish personal and project work without project anchors.");
+  }
   return me;
 }
 

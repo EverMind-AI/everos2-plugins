@@ -99,6 +99,17 @@ Reading a project's documents never assigns the session to that project or
 authorizes an upload. The core checks scope before asking the host to read
 conversation content and again before delivery.
 
+An explicit [first personal connection](core/history/import/personal.mjs)
+grant covers eligible personal history from the connecting assistant only.
+The first short excerpts may appear while import is still running. The plugin
+excludes the current conversation, project work, previously recorded sessions
+and private intervals. It checkpoints the selected message IDs and content
+hashes locally before registering up to 1,000 sessions per batch with
+`days: "all_personal"`. The [uploader](core/history/import/deliver.mjs)
+rechecks the account and directory bindings, confirms message IDs and seals
+each session. An older service may reject registration. Retain the selection
+for explicit retry on the original device. Never replay it as ordinary writes.
+
 [Project history](core/history/import/consent.mjs) accepts a requested
 `project_id` and, when the connection uses a Memory Space, a `space_id`.
 The [scope check](core/history/import/project-scope.mjs) verifies the target,
@@ -134,7 +145,7 @@ send it, and the service enforces access.
 | Operation | Before reading | Before sending |
 |---|---|---|
 | [Live recording](core/memory/recording.js) | Check the session's original destination, identity, recording settings and write access. | Recheck those facts. On revoked or uncertain access, stop without redirecting the turn to personal memory. |
-| [History import](core/history/import/) | Limit discovery and preview to the scope the user approved. Joining a project or enabling live recording never starts a backfill. | Require separate confirmation of the reviewed selection. Check that the content, target, identity and access are still valid. |
+| [History import](core/history/import/) | Limit discovery to the approved scope. Joining a project or enabling live recording never starts a backfill. | Manual and project reviews require separate confirmation of the selection. For every entry point, check that content, target, identity and access are still valid. |
 
 [History sources](adapters/hosts/history/transcripts.mjs) supply transcript
 converters, original message identity and host settings. The [core](core/history/import/replay.mjs)
