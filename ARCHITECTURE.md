@@ -178,6 +178,16 @@ on its reader objects. New readers never receive a client.
    Both can close an extraction window. Only session end retires activity.
    A late receipt cannot clear a more recent write or another identity's state.
 
+For automatic consolidation, follow each `next_task` until the final task
+succeeds. Its optional `result.consolidated_through` gives the last memory
+ID covered by the run. Count new daytime leaves strictly after that ID.
+For example, if 200 leaves trigger a run and the engine covers 57 more while
+waiting for ongoing writes, the next count starts at leaf 258. Writes after
+that boundary still count even if the plugin polls late. Older engines omit
+the field, so the plugin retains its count-time boundary as a fallback.
+The [shared regression](tests/contracts/test_consolidation.py) checks this
+behavior in all shipped packages.
+
 The [build checks](build/capture-boundary.mjs) trace registered entries and
 restrict calls to internal operations. Test both [entry routing](tests/architecture.test.mjs)
 and [runtime behavior](tests/recording-lifecycle.test.mjs). Exercise the

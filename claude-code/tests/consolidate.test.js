@@ -359,6 +359,32 @@ test("task lookup, counting and submission use independent budgets and follow co
   assert.equal(calls.at(-1).body.since, "2000-01-01T00:00:00Z");
 });
 
+test("a terminal receipt preserves same-millisecond writes and ignores intermediate results", async () => {
+  const { cfg, tick, calls, client, now } = triggerFixture();
+  const ms = now - 1000;
+  const through = makeUuidv7(ms, 0);
+  mutateConsolidationEntry(cfg, () => ({ pendingTaskId: "page", pendingWatermarkId: makeUuidv7(ms - 1) }));
+  client.getTask = async id => id === "page"
+    ? { state: "done", next_task: "tail", result: { consolidated_through: makeUuidv7(now) } }
+    : { state: "done", result: { consolidated_through: through } };
+  assert.equal((await tick()).reason, "in_flight");
+  assert.equal(readConsolidationEntry(cfg).lastWatermarkId, undefined);
+  assert.equal((await tick(now + 1)).count, 200);
+  assert.equal(readConsolidationEntry(cfg).lastWatermarkId, through);
+  assert.equal(calls.at(-1).body.since, new Date(ms).toISOString());
+});
+
+test("invalid coverage keeps the pending task and leaves the watermark alone", async () => {
+  const { cfg, tick, calls, client } = triggerFixture();
+  mutateConsolidationEntry(cfg, () => ({ pendingTaskId: "last" }));
+  client.getTask = async () => ({ state: "done", result: { consolidated_through: "invalid" } });
+  assert.equal((await tick()).reason, "error");
+  const entry = readConsolidationEntry(cfg);
+  assert.equal(entry.pendingTaskId, "last");
+  assert.equal(entry.lastWatermarkId, undefined);
+  assert.equal(calls.length, 0);
+});
+
 test("malformed receipts and timeouts back off without inventing a completed watermark", async () => {
   for (const receipt of [null, {}, { task_ids: [] }, { task_ids: [""] }, { task_ids: [1] }, "timeout"]) {
     const { cfg, tick, client, now } = triggerFixture();
