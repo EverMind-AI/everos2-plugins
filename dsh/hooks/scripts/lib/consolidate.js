@@ -34,7 +34,6 @@ import { connectionKey } from "./state.js";
 
 const LEAF_TYPE_SET = new Set(AGENT_LEAF_TYPES);
 const LIST_PAGE_LIMIT = 200;
-const MAX_PAGES_PER_TYPE = 3;
 const CHECK_LEASE_MS = 45_000;
 const UUIDV7_HEX = /^[0-9a-f]{32}$/i;
 
@@ -100,14 +99,22 @@ async function countTypeLeaves(client, type, { subjectId, watermark, cap, signal
   let count = 0;
   let maxLeafId = null;
   let maxLeafMs = null;
-  let cursor = undefined;
+  let cursor;
+  const seen = new Set();
 
-  for (let page = 0; page < MAX_PAGES_PER_TYPE; page += 1) {
+  // The server can filter rows after pagination. Only its cursor tells us
+  // whether there is another page, even when the visible page is empty.
+  while (true) {
+    signal?.throwIfAborted();
     const params = { type, limit: LIST_PAGE_LIMIT };
     if (cursor) params.cursor = cursor;
     const res = await client.listMemories(params, signal);
     const items = Array.isArray(res?.items) ? res.items : [];
-    if (items.length === 0) break;
+    signal?.throwIfAborted();
+    const next = res?.next_cursor;
+    if (next && (typeof next !== "string" || seen.has(next))) {
+      throw new Error("invalid memory list cursor");
+    }
 
     let hitWatermark = false;
     for (const item of items) {
@@ -124,8 +131,9 @@ async function countTypeLeaves(client, type, { subjectId, watermark, cap, signal
       if (ms !== null && (maxLeafMs === null || ms > maxLeafMs)) maxLeafMs = ms;
       if (count >= cap) return { count, maxLeafId, maxLeafMs };
     }
-    if (hitWatermark || !res?.next_cursor || items.length < LIST_PAGE_LIMIT) break;
-    cursor = res.next_cursor;
+    if (hitWatermark || !next) break;
+    seen.add(next);
+    cursor = next;
   }
   return { count, maxLeafId, maxLeafMs };
 }
@@ -134,7 +142,7 @@ async function countTypeLeaves(client, type, { subjectId, watermark, cap, signal
  * Count the caller's newly extracted daytime leaf memories across
  * `state`, `experience`, and `constraint`, capped at `cap`.
  */
-export async function countNewLeaves(client, { subjectId, watermark, cap, signal }) {
+export async function countNewLeaves(client, { subjectId, watermark, cap, signal = deadline(CONSOLIDATE_TIMEOUT_MS) }) {
   const perType = await Promise.all(
     AGENT_LEAF_TYPES.map((type) => countTypeLeaves(client, type, { subjectId, watermark, cap, signal })),
   );

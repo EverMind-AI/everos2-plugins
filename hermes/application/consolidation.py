@@ -24,7 +24,6 @@ from ..ports.memory import ConsolidationClient, ConsolidationStore, ResourceMiss
 logger = logging.getLogger(__name__)
 
 _LIST_PAGE_LIMIT = 200
-_MAX_PAGES_PER_TYPE = 3
 
 _CHECK_LEASE_MS = 45_000
 
@@ -44,7 +43,9 @@ def count_new_leaves(
     deadline = time.monotonic() + timeout
     for mem_type in AGENT_LEAF_TYPES:
         cursor: str | None = None
-        for _page in range(_MAX_PAGES_PER_TYPE):
+        seen: set[str] = set()
+        # A short or filtered page can still have a continuation.
+        while True:
             params: dict[str, Any] = {"type": mem_type, "limit": _LIST_PAGE_LIMIT}
             if cursor:
                 params["cursor"] = cursor
@@ -57,8 +58,9 @@ def count_new_leaves(
                 if isinstance(res, dict) and isinstance(res.get("items"), list)
                 else []
             )
-            if not items:
-                break
+            next_cursor = res.get("next_cursor") if isinstance(res, dict) else None
+            if next_cursor and (not isinstance(next_cursor, str) or next_cursor in seen):
+                raise ValueError("invalid memory list continuation")
             hit_watermark = False
             for item in items:
                 if not is_newer_than_watermark(item, watermark):
@@ -75,10 +77,10 @@ def count_new_leaves(
                     max_leaf_ms = ms
                 if total >= cap:
                     return total, max_leaf_id, max_leaf_ms
-            next_cursor = res.get("next_cursor") if isinstance(res, dict) else None
-            if hit_watermark or not next_cursor or len(items) < _LIST_PAGE_LIMIT:
+            if hit_watermark or not next_cursor:
                 break
-            cursor = str(next_cursor)
+            seen.add(next_cursor)
+            cursor = next_cursor
 
     return total, max_leaf_id, max_leaf_ms
 

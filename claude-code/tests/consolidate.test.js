@@ -415,3 +415,20 @@ test("a stuck optional profile never consumes the enclosing search budget", asyn
     assert.deepEqual(await readProfile({ getProfile: async () => ["fast"] }, hook.signal), ["fast"]);
   } finally { clearTimeout(guard); }
 });
+
+test("cancellation during a paginated count stops before another page or trigger", async () => {
+  const abort = new AbortController();
+  let reads = 0;
+  const client = {
+    async listMemories({type}) {
+      if (type !== "state") return {items: []};
+      reads++;
+      abort.abort();
+      return {items: [], next_cursor: "more"};
+    },
+  };
+  await assert.rejects(countNewLeaves(client, {
+    subjectId: "alice", watermark: {}, cap: 200, signal: abort.signal,
+  }), {name: "AbortError"});
+  assert.equal(reads, 1);
+});

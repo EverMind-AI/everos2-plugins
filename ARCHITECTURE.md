@@ -178,7 +178,11 @@ on its reader objects. New readers never receive a client.
    Both can close an extraction window. Only session end retires activity.
    A late receipt cannot clear a more recent write or another identity's state.
 
-For automatic consolidation, follow each `next_task` until the final task
+For automatic consolidation, follow each leaf type’s list cursor within the
+check’s time budget, including across short or empty pages. Stop counting when
+the threshold is reached, the last covered memory is found or the list ends.
+A repeated cursor or a timeout fails the check and leaves the covered position
+unchanged. Follow each `next_task` until the final task
 succeeds. Its optional `result.consolidated_through` gives the last memory
 ID covered by the run. Count new daytime leaves strictly after that ID.
 For example, if 200 leaves trigger a run and the engine covers 57 more while

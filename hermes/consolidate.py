@@ -4,7 +4,6 @@ from .adapters.hosts.hermes.consolidation import maybe_consolidate as maybe_cons
 from .adapters.services.memory import Everos2Client as Everos2Client
 from .application.consolidation import _CHECK_LEASE_MS as _CHECK_LEASE_MS
 from .application.consolidation import _LIST_PAGE_LIMIT as _LIST_PAGE_LIMIT
-from .application.consolidation import _MAX_PAGES_PER_TYPE as _MAX_PAGES_PER_TYPE
 from .application.consolidation import (
     _reconcile_pending_task as _reconcile_pending_task,
 )
