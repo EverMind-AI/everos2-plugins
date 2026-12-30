@@ -9,7 +9,7 @@ export function renderSkill(host, name, text) {
     // Installed skill files are static. Locale selection belongs to the running host.
     text = text.replace("{{memory_use}}",
       "Follow the memory feedback guidance from this session or the memory read tool. " +
-      "Explain relevant past context once beside the affected step, in the user's requested language and format.");
+      "If past context helps, mention EverOS once beside the affected step and show what it helped you do. Respect the user's language and format.");
   }
   if (name === "everos-manage") {
     if (text.match(/^\{\{onboarding\}\}$/gm)?.length !== 1) throw Error("Missing or duplicate onboarding instructions");

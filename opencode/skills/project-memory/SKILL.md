@@ -57,4 +57,4 @@ from the repository.
 
 ## Say when it helped
 
-Follow the memory feedback guidance from this session or the memory read tool. Explain relevant past context once beside the affected step, in the user's requested language and format.
+Follow the memory feedback guidance from this session or the memory read tool. If past context helps, mention EverOS once beside the affected step and show what it helped you do. Respect the user's language and format.

@@ -97,7 +97,7 @@ test("MCP asks for inline attribution on memory reads, never on corrections", as
     const description = name => tools.find(tool => tool.name === name).description ?? "";
     for (const name of ["memory_search", "read"]) {
       assert.match(description(name), /When Markdown is allowed, bold only the remembered fact/);
-      assert.match(description(name), /Example: [^*\n]+\*\*[^*\n]+\*\*[^*\n]+/);
+      assert.match(description(name), /\*\*[^*\n]*EverOS [^*\n]+\*\*/);
     }
     assert.doesNotMatch(description("memory_correct"), /remembered fact/);
   } finally { await engine.close(); }
