@@ -74,6 +74,7 @@ const files = [
   "hooks/scripts/lib/generic-capture.js",
   "hooks/scripts/lib/progress.js",
   "hooks/scripts/lib/query.js",
+  "hooks/scripts/lib/project-summary.js",
   "hooks/scripts/lib/recall.js",
   "hooks/scripts/lib/recording.js",
   "hooks/scripts/lib/session.js",

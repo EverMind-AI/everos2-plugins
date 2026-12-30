@@ -54,6 +54,7 @@ import { connectionKey, consumeSubagentBridgeCall, readStateDetail, toolRefreshF
 import { existingAbsDir, isInsideDir } from "./hooks/scripts/lib/local-identity.js";
 import { handleInvitation } from "./hooks/scripts/lib/handle-invitation.js";
 
+const projectTools = mcpClient.projectTool ? PROJECT_TOOLS.map(mcpClient.projectTool) : PROJECT_TOOLS;
 const CALL_TIMEOUT_MS = 300_000;
 const HANDSHAKE_TIMEOUT_MS = 3_000;
 const HANDSHAKE_METHODS = new Set(["initialize", "ping", "tools/list"]);
@@ -293,7 +294,7 @@ async function answerLocally(message, reason = null, baseline = configSignature(
     // Advertise the local onboarding handlers, never remote capabilities.
     if (mcpClient.chatReview) {
       const projectHistory = await historyTool();
-      tools.push(...PROJECT_TOOLS.filter(t => t.name === "everos_project_init"));
+      tools.push(...projectTools.filter(t => t.name === "everos_project_init"));
       if (projectHistory) tools.push(projectHistory.tool);
     }
     return { jsonrpc: "2.0", id: message.id, result: { tools } };
@@ -479,12 +480,13 @@ input.on("line", async (line) => {
     const { name, arguments: args = {}, _meta } = message.params;
     const historyChoice = name === "everos_project_history";
     const localChoice = name === "everos_project_init" &&
-      ["discover_local", "link_local", "unlink_local"].includes(args?.action);
+      ["discover_local", "link_local", "request_link_local", "unlink_local"].includes(args?.action);
     // Prefer verified in-chat replies. For hosts without turn metadata keep
     // the existing private control. Never retry an explicit cancellation.
     if (mcpClient.chatReview && sessionSid && sendTurn &&
         (historyChoice && ["offer", "preview", "import"].includes(args?.action) ||
-         localChoice && args.action !== "unlink_local" && args.confirm)) {
+         localChoice && (args.action === "link_local" || args.action === "request_link_local" ||
+           args.action === "discover_local" && args.confirm))) {
       return mcpClient.chatReview({ name, args, config: cfg, cwd: resolveJoinCwd(args, _meta),
         session: sessionSid, turn: sendTurn }, run);
     }
@@ -564,7 +566,7 @@ input.on("line", async (line) => {
   if (message?.method === "tools/call" && isWorkspaceTool(message.params?.name)) {
     if (!("id" in message)) return;
     const args = message.params.arguments ?? {};
-    const result = await withChoice(ask => runWorkspaceTool(message.params.name, args, {
+    const result = await withChoice((ask, target = args) => runWorkspaceTool(message.params.name, target, {
       config: cfg, cwd: resolveJoinCwd(args, message.params._meta), ask,
       locale: hostLocale(message.params) ?? clientLocale,
       sessionId: sessionSid ?? sendSid ?? undefined,
@@ -728,7 +730,7 @@ input.on("line", async (line) => {
           }
         }
         const projectHistory = await historyTool();
-        answer.result.tools = [...filtered, JOIN_TOOL, STATUS_TOOL, SCOPE_TOOL, SESSION_PROJECT_TOOL, ...PROJECT_TOOLS, ...(projectHistory ? [projectHistory.tool] : [])];
+        answer.result.tools = [...filtered, JOIN_TOOL, STATUS_TOOL, SCOPE_TOOL, SESSION_PROJECT_TOOL, ...projectTools, ...(projectHistory ? [projectHistory.tool] : [])];
       }
       if (message?.method === "tools/call" && effectivePrimary && !answer.result?.isError && Array.isArray(answer.result?.content) &&
           message.params?.arguments?.project_id) {

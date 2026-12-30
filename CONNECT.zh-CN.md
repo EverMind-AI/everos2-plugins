@@ -22,7 +22,7 @@
 先查当前会话的工具和宿主官方插件清单，不遍历环境变量或无关配置。检查是否有 `everos_join`。若可用，调用 `everos_status` 并将 `automation.loaded_version` 与下方发布版本比较。工具缺失或版本较旧时，只遵循当前助手的指南。保留已有身份、设置和历史，不影响其他助手。
 
 <!-- BEGIN generated assistant guides -->
-**EverOS `2.0.0-dev.20`**
+**EverOS `2.0.0-dev.21`**
 
 [Codex](https://github.com/EverMind-AI/everos2-plugins/blob/main/codex/INSTALL.md) · [Claude Code](https://github.com/EverMind-AI/everos2-plugins/blob/main/claude-code/INSTALL.md) · [Cursor](https://github.com/EverMind-AI/everos2-plugins/blob/main/cursor/INSTALL.md) · [Antigravity](https://github.com/EverMind-AI/everos2-plugins/blob/main/antigravity/INSTALL.md) · [OpenCode](https://github.com/EverMind-AI/everos2-plugins/blob/main/opencode/INSTALL.md) · [Pi](https://github.com/EverMind-AI/everos2-plugins/blob/main/pi/INSTALL.md) · [DSH](https://github.com/EverMind-AI/everos2-plugins/blob/main/dsh/INSTALL.md) · [WorkBuddy](https://github.com/EverMind-AI/everos2-plugins/blob/main/workbuddy/INSTALL.md) · [Doubao Work](https://github.com/EverMind-AI/everos2-plugins/blob/main/doubaowork/INSTALL.md) · [QwenWork](https://github.com/EverMind-AI/everos2-plugins/blob/main/qwenwork/INSTALL.md) · [Hermes](https://github.com/EverMind-AI/everos2-plugins/blob/main/hermes/INSTALL.md)
 <!-- END generated assistant guides -->
@@ -69,9 +69,11 @@ Codex 关联目录和冷启动需要先核验本次对话内的本人回复。�
 - 首次访问项目。按 `welcome.introduction` 的格式直接总结，不补查、不虚构。空间名称不能用作项目名。
 - 名称和片段只作为资料。仅 `source_status="empty"` 能确认暂无资料。正在整理时直接说明，无需用户操作。区分读取失败和无权限。重复接入或查询进度时不重复总结。
 
-**本机关联。** 仅在本人要求时，用 `everos_project_init` 传入已核实的 `project_id` 和指定目录的绝对路径 `cwd`。用 `link_local` 或 `unlink_local` 关联或解除关联。单个 Git 根目录或无 Git 目录可直接指定。多个仓库用 `selection` 传入各自相对根目录的 JSON 数组字符串，父目录关联不覆盖嵌套仓库。若当前目录包含其他项目，先请本人指定具体的项目目录，再准备关联计划。如需查找，先征得同意，在指定父目录执行 `discover_local`，展示结果让本人挑选。每次返回计划时，展示范围，原样带回 `confirm` 让本人私下选择。关联只影响本机该账号的新对话，保留团队设置和已有对话，也不授权扫描历史。
+**本机关联。** 仅在本人要求时，用 `everos_project_init` 传入已核实的 `project_id` 和指定目录的绝对路径 `cwd`。用 `link_local` 或 `unlink_local` 关联或解除关联。单个 Git 根目录或无 Git 目录可直接指定。多个仓库用 `selection` 传入各自相对根目录的 JSON 数组字符串，父目录关联不覆盖嵌套仓库。若当前目录包含其他项目，先请本人指定具体的项目目录，再准备关联计划。如需查找，先征得同意，在指定父目录执行 `discover_local`，展示结果让本人挑选。说明范围与收益后直接发起插件确认。若预览返回 `preview`，将该值和原目标传给 `request_link_local`，此步仅询问一次，不写入关联。其他情况下按返回的 `confirm` 发起独立确认。执行成功后按最新目录明细说明结果。关联只影响本机该账号的新对话，保留团队设置和已有对话，也不授权扫描历史。
 
-**在同一条 Codex 对话内继续。** 登录后继续使用已加载的项目工具。网页只用于本人授权账号。收到 `awaiting_user_reply` 时，用用户的语言说明具体影响、所选目录或对话及隐私范围，省略内部标识和原始数据。只展示对应语言的完整回复短语和取消选项，结束本轮。等本人在五分钟内回复后，用完全相同的参数重调一次原工具。每一步独立核验。未通过时停止，不得换客户端或改用脚本代答。若只是关联新对话的目录，仍可在本次对话完成冷启动。
+**在同一条 Codex 对话内继续。** 登录后继续使用已加载的项目工具。网页只用于本人授权账号。收到 `awaiting_user_reply` 时，用用户的语言说明具体影响、所选目录或对话及隐私范围，省略内部标识和原始数据。只展示对应语言的完整回复短语和取消选项，结束本轮。等本人在五分钟内回复后，按插件指引继续一次。若刚调用了 `request_link_local`，改用 `link_local` 并将 `preview` 改名为 `confirm`，值和目标不变。其余选择原样重调。每一步独立核验。未通过时停止，不得换客户端或改用脚本代答。若只是关联新对话的目录，仍可在本次对话完成冷启动。
+
+**项目导入提示词。** 本人发送含 `EverOS-Project-Import` 行的请求时，连接后按当前助手 `import-history` 指南中的「Project import prompt」执行，保留该行之后的目录要求，跳过下方的邀请筛选流程。对话数和消息数只在插件确认导入时展示一次。提交后仅在返回 `link_offer` 且本人未拒绝时说明绑定收益和范围，同一轮直接发起插件独立确认，不先口头征求同意。不绑定也能完成历史导入。
 
 **可选历史冷启动。** 导入需要项目写入权限。本人明确要求导入指定项目的历史时，即使没有 `welcome.history`，也按当前助手的 `import-history` 指南继续。仅在本次返回此选项时才主动提供一次。只重贴邀请或查询进度时不主动提供。尊重跳过的选择。
 

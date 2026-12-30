@@ -134,6 +134,13 @@ export function createClient(config) {
     add(body, signal) { return call("POST", "/memories/add", body, signal); },
     consolidate(body = {}, signal) { return call("POST", "/memories/consolidate", body, signal); },
     getTask(id, signal) { return call("GET", `/tasks/${encodeURIComponent(id)}`, undefined, signal); },
+    projectImport(op,id,body,signal) {
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error("Invalid project import.");
+      if (op === "confirm") return call("POST","/project-imports",{id,...body},signal);
+      if (!["open","sources","messages","seal","claim","read"].includes(op)) throw new Error("Invalid project import operation.");
+      const action=["claim","read"].includes(op) ? "result/"+op : op;
+      return call("POST","/project-imports/"+id+"/"+action,body,signal);
+    },
     createImport(body, signal) { return call("POST", "/imports", body, signal); },
     getImport(id, signal) { return call("GET", `/imports/${encodeURIComponent(id)}`, undefined, signal); },
     listImports(signal, offset = 0) {

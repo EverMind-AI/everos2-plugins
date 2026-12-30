@@ -18,6 +18,12 @@ def digests(anchors):
 
 def local_project(local, server, identity, anchors, team):
     rows = local.links(server, identity.get("space_id"), identity["subject"]["id"])
+    return _local_match(local, identity, anchors, team, rows)
+
+
+def _local_match(
+    local: Any, identity: dict, anchors: list[str], team: str | None, rows: list[dict]
+) -> str | None:
     if not rows:
         return None
     root = Path(anchors[-1].removeprefix("path="))
@@ -92,34 +98,17 @@ def manage(ws: Any, cwd: str | None):
         raise WorkspaceError("Project unavailable.")
     target = next(p for p in projects if p["id"] == pid)
     identity = {"space_id": owner[1], "subject": {"id": owner[2]}, "projects": projects}
-    updated = list(rows)
-    locations = []
-    seen = set()
-    unlink = action == "unlink_local"
-    for relative in paths:
-        if not isinstance(relative, str) or not relative.strip():
-            raise WorkspaceError("Choose a folder.")
-        item = local.folder(root["path"], relative)
-        path = item["path"]
-        if path in seen:
-            raise WorkspaceError("Choose separate directories.")
-        seen.add(path)
-        if unlink:
-            old = next(
-                (r for r in updated if r["path"] == path and r["project"] == pid), None
-            )
-            if not old:
-                raise WorkspaceError("Choose an existing local link.")
-            updated.remove(old)
-            locations.append({"path": relative, "status": "remove"})
-            continue
+
+    def classify(
+        path: str, links: list[dict], *, strict: bool
+    ) -> tuple[str, list[str], str | None, str | None, str | None]:
         try:
             anchors = local.resolve_anchors(path)
             matched = match_project_anchors(anchors, projects)
             if not matched or anchors[-1] != "path=" + path:
                 raise EverosError("Choose a repository root.")
             team = matched[0]
-            linked = local_project(local, owner[0], identity, anchors, team)
+            linked = _local_match(local, identity, anchors, team, links)
             origin = (
                 digests(anchors)[0] if anchors[0].startswith("git_remote=") else None
             )
@@ -135,11 +124,40 @@ def manage(ws: Any, cwd: str | None):
                 else "unlinked"
             )
         except (EverosError, ValueError, OSError):
-            if not discovery:
+            if strict:
                 raise WorkspaceError(
                     "Verify the folder and resolve any conflicting links."
                 ) from None
-            status = "conflict"
+            return "conflict", [], None, None, None
+        return status, anchors, team, linked, origin
+
+    updated = list(rows)
+    locations = []
+    resolved = {}
+    seen = set()
+    unlink = action == "unlink_local"
+    for relative in paths:
+        if not isinstance(relative, str) or not relative.strip():
+            raise WorkspaceError("Choose a folder.")
+        item = local.folder(root["path"], relative)
+        path = item["path"]
+        if path in seen:
+            raise WorkspaceError("Choose separate directories.")
+        seen.add(path)
+        resolved[relative] = path
+        if unlink:
+            old = next(
+                (r for r in updated if r["path"] == path and r["project"] == pid), None
+            )
+            if not old:
+                raise WorkspaceError("Choose an existing local link.")
+            updated.remove(old)
+            status = classify(path, rows, strict=False)[0]
+            locations.append({"path": relative, "status": status})
+            continue
+        status, anchors, team, linked, origin = classify(
+            path, rows, strict=not discovery
+        )
         locations.append({"path": relative, "status": status})
         if discovery or team:
             continue
@@ -173,6 +191,9 @@ def manage(ws: Any, cwd: str | None):
     local.links(*owner, (rows, updated))
     return {
         "status": "unlinked" if unlink else "linked",
-        "locations": locations,
+        "locations": [
+            {**row, "status": classify(resolved[row["path"]], updated, strict=False)[0]}
+            for row in locations
+        ],
         "existing_chats": "unchanged",
     }

@@ -5,6 +5,45 @@ description: Offer an optional review after a verified project invitation, impor
 
 # Pick up earlier work
 
+## Project import prompt
+
+For a direct user request containing an EverOS-Project-Import line, verify the
+connection first. Use the identifier from that line alone. The user may add
+a folder instruction after it. Use this bundled command for the batch:
+`node "<skill-dir>/scripts/history.mjs" project-import --host opencode --id "<identifier>"`.
+
+- With no folder request, use the command as shown for all linked locations.
+- For “only this folder” or “只导入当前目录”, append `--workspace .` to use the
+  initiating chat’s directory. For an explicit folder, append
+  `--workspace "<absolute path>"`. Resolve a home-relative path for this user
+  and quote it safely as one literal argument. Ordinary folders need no Git
+  repository or prior link. Never substitute another directory or omit a
+  requested scope. Ask if unclear. On error or no matches, stop.
+- The plugin counts locally and asks once for private import confirmation.
+  Only that confirmation shows chat and message counts. Briefly report cancellation
+  or background submission. Never repeat counts, mention missing counts or look
+  them up. Never start an upload
+  worker yourself, switch to another workflow below, poll, or treat queued
+  as completed.
+- For this project import and its follow-ups, never use status, resume, or
+  /imports. Only the initiating chat receives the project result. When asked,
+  use the verified outcome for that batch. Distinguish a previous observation
+  from current progress. If uncertain, say what is known without guessing.
+  The plugin presents the result once. Do not repeat it during other work.
+  If a fresh installation missed the prompt, ask for it again in this chat.
+- Only for a new queued result with `link_offer`, unless declined, preview
+  `everos_project_init` with the exact returned action, project_id and cwd.
+  Explain the project, directory and scope. Future chats here automatically
+  recognize the project for this account on this device. Existing chats stay
+  unchanged. In this same turn open the plugin's separate confirmation directly.
+  Do not ask for a preliminary yes or a second confirmation.
+  If the plan supplies `preview`, use action `request_link_local` with that
+  value as `preview` and the same target. This only opens a question.
+  Show the exact reply phrase and cancel option, then wait. Only after the
+  user's own reply follow the tool's next step to verify it. For other hosts
+  use the returned `confirm` to open their private choice. Never infer consent
+  from import. If declined, blocked or expired, stop. Do not retry the import.
+
 ## Selecting a batch
 
 Show one proposed batch with its destination, original row numbers, count and
@@ -294,6 +333,8 @@ project review and report the actual outcome. Stop on missing or changed
 consent, source, profile or project.
 
 ## Check or resume later
+
+Only for ordinary imports. Never use these commands for an EverOS-Project-Import request or its follow-ups.
 
 - List recent imports: `node "<skill-dir>/scripts/history.mjs" status --host opencode`.
 - Read one: append `--id "<batch-id>"`.

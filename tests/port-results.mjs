@@ -115,7 +115,7 @@ export async function resultCases(t) {
       records:[cfg],savePrivate:[note,{}],saveRecords:[cfg,[]]},
     "local-identity":{deviceName:[],existingAbsDir:[dir],isInsideDir:[dir,dir],gitUserEmail:[dir,env],
       gitUserName:[dir,env],readProfiles:[file],writeClientConfig:[file,profile]},
-    "session-store":{applyConnectionScope:[{},"conn"], claimWarning:[dir,"S"], connectionKey:[cfg],
+    "session-store":{importMarker:[cfg,"codex","batch"],pendingProjectImports:[cfg,"codex","S"],withImportMarker:[cfg,"codex","batch",()=>true],applyConnectionScope:[{},"conn"], claimWarning:[dir,"S"], connectionKey:[cfg],
       consumeSubagentBridgeCall:[dir,{session:"S",tool:"memory_search",args:{query:"hi"}}],
       engineSessionIdFor:[dir,"S"], ensureConnectionScope:[dir,"S",cfg], ledgerOf:[{}], mergeLedger:[{},{}],
       mutateState:[dir,"S",state=>state], nextEngineSessionId:["S",2], readState:[dir,"S"],

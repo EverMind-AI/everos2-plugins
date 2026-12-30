@@ -49,7 +49,7 @@ runHook("UserPromptSubmit", async (input, ctx) => {
     if (launch.additionalContext) rememberPrompt(config.dataDir, input.session_id, input.turn_id, prompt);
     return launch;
   }
-  const nextCtx = { ...ctx, config };
+  const nextCtx = { ...ctx, config, separateProjectContext: true };
   // Destination commands must be able to refuse without any state mutation.
   // Transcript conversion also recognizes commands when backfilling history.
   if (cmd || privateInput(input.prompt) || setupRequest(input.prompt)) return recall(input, nextCtx);

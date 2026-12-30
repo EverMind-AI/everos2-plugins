@@ -34,6 +34,25 @@ test("one connection link selects a fixed deployment independently of previous s
   }
 });
 
+test("the connection review page resolves the target by request id even when the host supplies labels", () => {
+  const expected = { expectedTarget: "Test team", expectedProject: "Replay" };
+  const claim = accessClaims(config, local, localhost).request(opaque, config, expected, localhost);
+  for (const connected of [false, true]) {
+    const dest = new URL(claim.url("codex", "1".repeat(64), connected));
+    const params = new URLSearchParams(dest.hash.slice(1));
+    assert.deepEqual([...params.keys()], ["pair", "connection_request_id"]);
+    assert.equal(params.get("connection_request_id"), opaque);
+    assert.equal(params.get("pair"), "codex." + "1".repeat(64) + (connected ? ".connected" : ""));
+  }
+  const receipt = { status: "joined", connection_request_id: opaque, project_name: "Replay", space_name: "Test team" };
+  assert.equal(claim.matches(receipt), true);
+  assert.equal(claim.matches({ ...receipt, project_name: "Other" }), false);
+  const invite = accessClaims(config, local, localhost).request("Q".repeat(26), config, expected, localhost);
+  const hints = new URLSearchParams(new URL(invite.url("codex", "1".repeat(64), false)).hash.slice(1));
+  assert.equal(hints.get("target"), expected.expectedTarget);
+  assert.equal(hints.get("project"), expected.expectedProject);
+});
+
 test("private deployments reject missing, untrusted or mismatched origins before redemption", () => {
   for (const stage of ["dev", "test"]) {
     const pair = Buffer.from("https://gateway.example.org\nhttps://web.example.org/everos2").toString("base64url");

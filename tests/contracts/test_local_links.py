@@ -56,7 +56,9 @@ def test_native_choice_is_visible_to_codex(tmp_path, monkeypatch):
     assert apply("discover_local")["repositories"] == [
         {"path": "server", "status": "unlinked"}
     ]
-    assert apply("link_local", selection='["docs"]')["status"] == "linked"
+    linked = apply("link_local", selection='["docs"]')
+    assert linked["status"] == "linked"
+    assert linked["locations"] == [{"path": "docs", "status": "local_link"}]
     run = """
 import { loadConfig } from "./codex/hooks/scripts/lib/config.js";
 import { createClient } from "./codex/hooks/scripts/lib/memory-api.js";
@@ -84,7 +86,9 @@ console.log(JSON.stringify(result.project));
         )
 
     assert location()["id"] == "P"
-    assert apply("unlink_local", selection='["docs"]')["status"] == "unlinked"
+    unlinked = apply("unlink_local", selection='["docs"]')
+    assert unlinked["status"] == "unlinked"
+    assert unlinked["locations"] == [{"path": "docs", "status": "unlinked"}]
     assert location() is None
 
 
