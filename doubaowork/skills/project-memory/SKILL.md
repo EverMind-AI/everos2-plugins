@@ -69,6 +69,6 @@ irrelevant, explain what is missing and check the live code.
 
 ## Say when it helped
 
-Follow the memory feedback guidance from this session or the memory read tool. Explain relevant past context once beside the affected step, in the user's requested language and format.
+Follow the memory feedback guidance from this session or the memory read tool. If past context helps, mention EverOS once beside the affected step and show what it helped you do. Respect the user's language and format.
 
 Use a verified EverOS project ID, never a Doubao project number. For original wording, use memory_search with the confirmed project_id, track=work, types=["message"] and a short distinctive identifier. Verify the original via read.

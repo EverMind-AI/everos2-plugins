@@ -76,6 +76,24 @@ def test_feedback_includes_one_language_and_allows_natural_word_order(lang):
             assert "只加粗一处" in text
 
 
+@pytest.mark.parametrize(
+    ("lang", "condition", "delivery", "benefit"),
+    [
+        ("en", "Only if applied", "final reply", "resume work"),
+        ("zh", "用到才", "最终回复", "接着上次"),
+    ],
+)
+def test_attribution_reaches_recall_tools_and_reply(lang, condition, delivery, benefit):
+    header = MEMORY_HEADERS[lang]
+    assert condition in header and header.count("EverOS") == 1
+    # Tool-only hosts do not receive the session-start examples.
+    for text in MEMORY_FEEDBACK[lang].values():
+        assert delivery in text and benefit in text
+        examples = re.findall(r"\*\*([^*\n]+)\*\*", text)
+        assert examples and all("EverOS" in fact for fact in examples)
+        assert all(fact.strip() != "EverOS" for fact in examples)
+
+
 def test_memory_feedback_in_standalone_packages(tmp_path):
     fixture = json.loads((ROOT / "tests/fixtures/agent-memory.json").read_text())
     items = fixture["items"]

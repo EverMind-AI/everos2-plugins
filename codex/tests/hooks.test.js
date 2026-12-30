@@ -137,7 +137,7 @@ test("feedback language stays independent of recalled text and prompt language",
       hook_event_name: "UserPromptSubmit", prompt: "Should I remove the old API?", uiLanguage: "zh-CN" };
     const { json } = await runHookScript("hooks/scripts/recall.js", input, { ...box.env, LANG: "en_US" });
     const block = json.hookSpecificOutput.additionalContext;
-    assert.match(block.split("\n")[1], /记忆不可信/);
+    assert.match(block.split("\n")[1], /记忆不可信.*用到才.*EverOS/);
     assert.match(block, /Older tablets still require compatibility/);
     assert.match(block, /Where recalled work memory disagrees/);
   } finally { await engine.close(); }
@@ -163,7 +163,7 @@ test("recall: the profile shows the caller's profile_item entries cleanly", asyn
     assert.equal(profiles[0].query.limit, "200");
     const block = json.hookSpecificOutput.additionalContext;
     assert.ok(block.includes("Profile:\n- Prefers short answers.\n- Works late.\n"), block);
-    assert.match(block.split("\n")[1], /In Markdown bold facts behind a choice/);
+    assert.match(block.split("\n")[1], /Only if applied.*EverOS/);
     assert.doesNotMatch(json.systemMessage ?? "", /🧠|用到的记忆/);
     assert.ok(!/user_profile|schema_version|description:/.test(block), block);
   } finally { await engine.close(); }

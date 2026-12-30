@@ -139,17 +139,18 @@ explicit lookups. Its prompt hook cannot inject search results.
   timeout even when the search returns HTTP 200. It still delivers available
   results and marks them as potentially incomplete. A completed search with no
   matches stays silent by default. Hermes exposes the outcome in `recall_status()`.
-- **How memory influenced a decision.** A recall notice tells you what the
-  assistant received. When a past detail changes a decision or check, the
-  assistant should explain it once beside that step in a plan, progress
-  update or reply. For example, “**You mentioned the chart will be printed
-  in black and white**, so I’ll use different line styles.” In Markdown,
-  the bold text in that item identifies the remembered detail and its
-  source or timing. A new risk or trade-off may warrant another mention.
-  The assistant should omit unused or overridden memories, private details
-  and internal IDs. It should preserve strict output formats and keep these
-  explanations out of text written for others. The explanation comes from
-  the assistant. The plugin cannot verify which memories it used.
+- **How EverOS helped.** A recall notice tells you what the assistant
+  received. When a past detail helps, the assistant should mention EverOS
+  once per task, usually in the final reply. It should connect the detail
+  to a practical benefit, such as skipping a repeated question, resuming
+  work or preventing a known problem. For example, “I'll use dashed and
+  solid lines because **EverOS notes that you print these charts in black
+  and white**.” If an assumption needs checking before an action, the
+  assistant should raise it then. It should leave attribution out of
+  strict formats and text for others, and omit private details, internal
+  IDs, routine style preferences and unused or overridden records.
+  The assistant explains its choice. The plugin cannot verify which
+  memories it used.
 - **Fail-open.** Every hook exits 0 and stays silent on error, except one
   warning line per session: "memory is off" when the session starts without
   the engine, or "this prompt goes without memories" when a prompt's recall

@@ -18,6 +18,7 @@ test("a working connection stays quiet on normal start, probes status, and opens
     assert.equal(json.systemMessage, undefined);
     assert.match(json.hookSpecificOutput.additionalContext, /without labels, icons/);
     assert.match(json.hookSpecificOutput.additionalContext, /When Markdown is allowed, bold only the remembered fact/);
+    assert.match(json.hookSpecificOutput.additionalContext, /EverOS once per task/);
     assert.match(json.hookSpecificOutput.additionalContext, /strict output formats/);
     assert.match(json.hookSpecificOutput.additionalContext, /Never mention an overridden memory/);
     // Only reads. The personal fallback preflight must carry hashes alone.
@@ -150,7 +151,7 @@ test("agent_memory mode omits team rules and reports capabilities on explicit st
     assert.equal(missing.json.systemMessage, undefined);
     assert.match(missing.json.hookSpecificOutput.additionalContext, /import-history.*SKILL\.md/);
     assert.doesNotMatch(missing.json.hookSpecificOutput.additionalContext, /everos_team_rules|everos_project_overview/, "no team rules in agent_memory mode");
-    assert.match(missing.json.hookSpecificOutput.additionalContext, /只在原有的计划、进度更新或回复中/);
+    assert.match(missing.json.hookSpecificOutput.additionalContext, /最终回复.*EverOS/);
     assert.doesNotMatch(missing.json.hookSpecificOutput.additionalContext, /When Markdown is allowed/);
     const statusMissing = await runHookScript(RECALL, { session_id: "s1", prompt: "/everos:status", cwd: checkout }, box.env);
     assert.match(statusMissing.json.stopReason, /Desktop/);
