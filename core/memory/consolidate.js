@@ -165,8 +165,20 @@ async function reconcilePendingTask(client, entry, now, signal) {
       entry.pendingTaskId = task.next_task;
       return "in_flight";
     }
-    entry.lastWatermarkId = maxId(entry.lastWatermarkId, entry.pendingWatermarkId);
-    entry.lastConsolidatedAt = entry.pendingSince ?? entry.lastConsolidatedAt;
+    // Work that finishes while the job waits can be covered by the same run.
+    // Only the final receipt knows the boundary. Older engines omit it.
+    const through = task.result?.consolidated_through;
+    if (through != null) {
+      const ms = uuidv7TimestampMs(through);
+      if (ms === null) throw new Error("invalid consolidation boundary");
+      entry.lastWatermarkId = maxId(entry.lastWatermarkId, through);
+      // The server applies the exact ID. Keep its millisecond inclusive so
+      // a later ID from that same millisecond remains eligible.
+      if (entry.lastWatermarkId === through) entry.lastConsolidatedAt = new Date(ms).toISOString();
+    } else {
+      entry.lastWatermarkId = maxId(entry.lastWatermarkId, entry.pendingWatermarkId);
+      entry.lastConsolidatedAt = entry.pendingSince ?? entry.lastConsolidatedAt;
+    }
     delete entry.lastFailedAt;
   } else if (task?.state === "dead") {
     entry.lastFailedAt = now;

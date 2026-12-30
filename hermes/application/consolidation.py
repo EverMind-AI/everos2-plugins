@@ -102,10 +102,21 @@ def _reconcile_pending_task(
                 raise ValueError("invalid continuation")
             entry["pendingTaskId"] = follow
             return "in_flight"
-        if wm := _max_id(entry.get("lastWatermarkId"), entry.get("pendingWatermarkId")):
-            entry["lastWatermarkId"] = wm
-        if entry.get("pendingSince"):
-            entry["lastConsolidatedAt"] = entry["pendingSince"]
+        result = task.get("result")
+        through = result.get("consolidated_through") if isinstance(result, dict) else None
+        if through is not None:
+            ms = uuidv7_timestamp_ms(through)
+            if ms is None:
+                raise ValueError("invalid consolidation boundary")
+            entry["lastWatermarkId"] = _max_id(entry.get("lastWatermarkId"), through)
+            # Include the boundary millisecond. The engine compares full IDs.
+            if entry["lastWatermarkId"] == through:
+                entry["lastConsolidatedAt"] = _iso_from_ms(ms)
+        else:
+            if wm := _max_id(entry.get("lastWatermarkId"), entry.get("pendingWatermarkId")):
+                entry["lastWatermarkId"] = wm
+            if entry.get("pendingSince"):
+                entry["lastConsolidatedAt"] = entry["pendingSince"]
         entry.pop("lastFailedAt", None)
     elif state == "dead":
         entry["lastFailedAt"] = now_ms
