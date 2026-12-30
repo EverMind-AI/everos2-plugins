@@ -502,7 +502,7 @@ export async function executeNativeTool(toolName, args, { cwd, hostSessionId, co
   if (toolName === "everos_status") {
     const live = await runWorkspaceTool(toolName, args ?? {}, { config, cwd, signal, env, sessionId: hostSessionId, primary, parentSession,
       readHooks: (observed, current) => inspectAutomation(current, null, observed) });
-    if (!live.ok || live.local || live.firstUse) return live;
+    if (args?.view === "onboarding" || !live.ok || live.local || live.firstUse) return live;
     const statusState = live.statusState ?? (() => {
       const fresh = effectiveToolState(config.dataDir, hostSessionId || "unknown", {
         primary, parentSession, connection: connectionKey(config),

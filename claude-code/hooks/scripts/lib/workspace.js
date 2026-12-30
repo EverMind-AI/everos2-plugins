@@ -1,3 +1,4 @@
+import { onboardingView, statusFeedback } from "./onboarding-feedback.js";
 import { askWorkspace, reviewWorkspace } from "./interaction.js";
 import { projectToolInput } from "./project-tools.js";
 import { authorizeTool } from "./tool-access.js";
@@ -19,7 +20,7 @@ import { readStateDetail, connectionKey } from "./state.js";
 import { pairingStatus, waitForPairing } from "./pairing-worker.js";
 import { resumeApplications } from "./claim-credential.js";
 import { connectionSummary, displayName, incompleteChoice, useChinese } from "./connection-summary.js";
-import { memoryReadiness, memoryPolicy, sameIdentity, validScope, verifiedProjects } from "./connection-policy.js";
+import { personalMemory, memoryReadiness, memoryPolicy, sameIdentity, validScope, verifiedProjects } from "./connection-policy.js";
 import { manageLocal } from "./local-links.js";
 import { initProject } from "./project-init.js";
 import { connector } from "./connectors.js";
@@ -35,10 +36,11 @@ const actions = ["list", "create", "check", "browse", "select", "preview", "sync
 const schema = (properties, required = []) => ({ type: "object", properties, required, additionalProperties: false });
 export const STATUS_TOOL = {
   name: "everos_status",
-  description: "Check identity, current project access, progress and recording scope. Can finish an authorized setup, never submits an application. Answer the user's question in their language. Omit IDs, commands, diagnostics and internal states. Approval alone does not prove access. Access does not prove saving or recall. No observation is normal on a first turn. Do not ask the user to test, reload or reinstall on that basis.",
-  inputSchema: schema({ project_id,
+  description: "For a new console connection link call everos_join once even if another confirmation is pending. Status cannot validate an old link. Check identity, current project access, progress and recording scope. Can finish an authorized setup, never submits an application. Answer the user's question in their language. Omit IDs, commands, diagnostics and internal states. Approval alone does not prove access. Access does not prove saving or recall. No observation is normal on a first turn. Do not ask the user to test, reload or reinstall on that basis.",
+  inputSchema: schema({ project_id, view: onboardingView,
+    confirmation: { type: "string", enum: ["clicked", "not_clicked"], description: "Only when the person explicitly says they clicked confirmation or did not. Omit for a broken or expired link alone. Never infer a click or its absence. Affects onboarding wording only." },
     language: { type: "string", enum: ["zh", "en"], description: "Language of the current conversation for the status summary. Omit if unknown." },
-    purpose: { type: "string", enum: ["status", "continue"], description: "Omit to check progress only. Use continue only to finish the user's original invitation in a relevant conversation." } }),
+    purpose: { type: "string", enum: ["status", "continue"], description: "Omit to check progress only. Use continue once when the user reports confirming the original connection or invitation in this chat (e.g. 连接好了). Never infer success from their reply." } }),
 };
 export const PROJECT_TOOLS = [
   {
@@ -75,7 +77,8 @@ async function execute(name, args, options, approved) {
   const steps = [];
   const stop = reason => { throw Object.assign(new Error(), { reason }); };
   const response = (value, ok = true) => {
-    const text = JSON.stringify(value);
+    const compact = name === STATUS_TOOL.name && args?.view === "onboarding";
+    const text = JSON.stringify(compact ? statusFeedback(value, useChinese(config, env, args.language ?? options.locale), args.project_id, args.confirmation) : value);
     return includesCredential(text) || (config.key && text.includes(config.key))
       ? { ok: false, text: "Sensitive response omitted." } : { ok, text };
   };
@@ -106,6 +109,9 @@ async function execute(name, args, options, approved) {
       (args.descendants!==undefined && (args.action!=="link_local" || !["include","exact"].includes(args.descendants))))) {
       stop("Choose a valid local action and an exact project ID.");
     }
+    if (status && args.view !== undefined && args.view !== "onboarding") stop("Invalid status view.");
+    if (status && args.confirmation !== undefined &&
+        (args.view !== "onboarding" || !["clicked", "not_clicked"].includes(args.confirmation))) stop("Invalid confirmation answer.");
     if (status && args.language !== undefined && !["zh", "en"].includes(args.language)) stop("Invalid language.");
     if (status && args.purpose && !["status", "continue"].includes(args.purpose)) stop("Invalid status request.");
     if (name === "everos_connector" && args.action === "list" && !args.project_id && Object.keys(args).length !== 1) {
@@ -265,7 +271,10 @@ async function execute(name, args, options, approved) {
       const zh = useChinese(config, env, args.language ?? options.locale);
       runtime.memory_readiness = memoryReadiness(scope, membership, sessionProject, runtime, paused);
       if (!pairing && !paused && validScope(scope) && config.isCurrent?.()) {
-        const reply = firstUseReply(runtime, hookGuide, zh);
+        const reply = firstUseReply({ ...runtime,
+          personalMemory: personalMemory(scope, membership, sessionProject, runtime, paused),
+        }, hookGuide, zh);
+        if (reply && args.view && runtime.requested_project) Object.assign(reply, identity, {requested_project: runtime.requested_project});
         if (reply) return { ...response(reply), firstUse: true };
       }
       const message = connectionSummary(me, scope, { sessionProject, paused, off, key: config.key, zh, hookGuide, readiness: runtime.memory_readiness })

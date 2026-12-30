@@ -58,6 +58,26 @@ def _unexpired(state: dict[str, Any]) -> bool:
     return type(until) in (int, float) and time.time() < until < 253402300800
 
 
+def _confirmation_issue(state: dict[str, Any]) -> dict[str, str] | None:
+    if not state.get("connection_request"):
+        return None
+    stage = state.get("failure")
+    if state.get("verifier") and not _unexpired(state):
+        stage = "confirmation_timeout"
+    if stage not in ("confirmation_expired", "confirmation_timeout"):
+        return None
+    expired = stage == "confirmation_expired"
+    return {
+        "connection": "not_authorized" if expired else "unverified",
+        "stage": stage,
+        "message": (
+            "EverOS reported an expired confirmation. " if expired
+            else "Local confirmation ended. Server result unknown. "
+        ) + "Never reuse the old link. If already confirmed, check progress first. "
+        "Otherwise ask for a new console message and use everos_join once.",
+    }
+
+
 def run_pair_state(ports: Onboarding, /, cfg: ClientConfig) -> dict[str, str] | None:
     try:
         state = ports.local.read_pair(ports.local.pair_path(cfg))
@@ -68,7 +88,20 @@ def run_pair_state(ports: Onboarding, /, cfg: ClientConfig) -> dict[str, str] | 
         }
     if not ports.local.applications.matches_baseline(
         cfg, state.get("baseline")
-    ) or not _unexpired(state):
+    ):
+        return None
+    if not _unexpired(state) and not state.get("verifier"):
+        return None
+    issue = _confirmation_issue(state)
+    if issue:
+        server, web = ports.service.login_endpoints(
+            os.environ, state.get("server"), state.get("web")
+        )
+        if web and (server, web) == (state.get("server"), state.get("web")):
+            issue["message"] += " Console: " + web
+            issue["console_url"] = web
+        return issue
+    if not _unexpired(state):
         return None
     if (state.get("review") and ports.local.worker_alive(state)) or state.get(
         "verifier"
@@ -77,7 +110,12 @@ def run_pair_state(ports: Onboarding, /, cfg: ClientConfig) -> dict[str, str] | 
             "connection": "pending",
             "stage": "awaiting_confirmation",
             "session_recording": "not_verified",
-            "message": "Ask only for confirmation on the EverOS page. No technical details, links or check-in request.",
+            "message": (
+                "Call everos_join once for a new console link, even while an earlier confirmation is pending. "
+                "Never reuse an earlier reply's link. Only the person can confirm in EverOS."
+                if state.get("connection_request")
+                else "Ask only for confirmation on the EverOS page. No technical details, links or check-in request."
+            ),
         }
     if state.get("failure") == "interrupted":
         return {
@@ -200,9 +238,9 @@ def run_begin_login(
     revision = service_revision(ports, env, server)
     auth = ports.service.credential_status(cfg, server)
     if auth == "pending_approval":
-        return {"ok": False, "message": ports.host.hints["pending"]}
+        return {"ok": False, "reason": "pending_approval", "message": ports.host.hints["pending"]}
     if auth == "management":
-        return {"ok": False, "message": ports.host.hints["owner"]}
+        return {"ok": False, "reason": "management", "message": ports.host.hints["owner"]}
     if auth == "unverified":
         return {
             "ok": False,
@@ -278,6 +316,20 @@ def run_begin_login(
             state = ports.local.read_pair(file)
         except (OSError, ValueError):
             return refused
+        issue = _confirmation_issue(state)
+        if (
+            issue
+            and state.get("context") == ports.service.request_context(code)
+            and ports.local.applications.matches_baseline(cfg, state.get("baseline"))
+        ):
+            return {"ok": False, **issue, "console_url": web}
+        if (
+            state.get("verifier") and _unexpired(state)
+            and state.get("invitation_session")
+            and state["invitation_session"] != invitation_session
+            and (state.get("connection_request") or ports.service.connection_request(code))
+        ):
+            return {"ok": False, "message": "Finish the connection in the original chat first."}
         labels = ports.local.digest(json.dumps(expected, sort_keys=True))
         if (
             state.get("context") != ports.service.request_context(code)
@@ -438,6 +490,11 @@ def run_poll_pair(
                         {
                             "baseline": ports.local.applications.baseline(cfg),
                             "until": time.time() + 600,
+                            **(
+                                {"context": state["context"], "connection_request": True,
+                                 "server": server, "web": web}
+                                if status == "confirmation_expired" else {}
+                            ),
                             "failure": "select"
                             if status == "needs_confirmation"
                             else status,
@@ -445,3 +502,12 @@ def run_poll_pair(
                     )
                 return
         time.sleep(delay)
+    if state.get("connection_request") and not _unexpired(state):
+        with ports.local.exclusive(cfg.global_file or cfg.client_config, join=True):
+            if same():
+                ports.local.save_pair(file, {
+                    "baseline": state["baseline"], "context": state["context"],
+                    "server": server, "web": web,
+                    "connection_request": True, "until": time.time() + 600,
+                    "failure": "confirmation_timeout",
+                })

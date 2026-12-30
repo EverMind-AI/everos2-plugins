@@ -26,6 +26,7 @@ from .join_prompts import _PENDING_APPROVAL, _REJECTED_KEY, OWNER_HINT
 from .join_prompts import notice as application_notice
 from .join_tool import join_tool
 from .mcp import call_mcp
+from .onboarding_feedback import onboarding_feedback
 from .scope_tools import SCOPE_TOOL, SESSION_PROJECT_TOOL
 from .status import status_tool
 from .tool_names import _NATIVE_TO_MCP
@@ -59,6 +60,24 @@ def handle_tool_call(
     provider: NativeProvider, tool_name: str, args: dict[str, Any], **kwargs: Any
 ) -> str:
     args = args if isinstance(args, dict) else {}
+    if tool_name not in ("everos_join", "everos_status") or "view" not in args:
+        return _dispatch(provider, tool_name, args)
+    if args["view"] != "onboarding" or args.get("language", "en") not in ("zh", "en"):
+        return json.dumps({"ok": False, "message": "Invalid onboarding arguments."})
+    # Keep presentation options out of the access check and invitation payload.
+    payload = dict(args)
+    payload.pop("view")
+    if tool_name == "everos_status" and "confirmation" in payload:
+        if payload.pop("confirmation") not in ("clicked", "not_clicked"):
+            return json.dumps({"ok": False, "message": "Invalid confirmation answer."})
+    if tool_name == "everos_join":
+        payload.pop("language", None)
+    zh = use_chinese(args.get("language") or local.profiles.inspect_client_config().lang)
+    result = json.loads(_dispatch(provider, tool_name, payload))
+    return json.dumps(onboarding_feedback(tool_name, result, args, zh=zh), ensure_ascii=False)
+
+
+def _dispatch(provider: NativeProvider, tool_name: str, args: dict[str, Any]) -> str:
     with provider._lock:
         host_session = provider._session_id
         is_primary = provider._primary

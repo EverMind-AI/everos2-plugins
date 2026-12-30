@@ -118,7 +118,7 @@ export async function redeemInvite({
     if (step.reason === "changed") return blockedJoin(step.reason);
     if (config.needsApproval) return { ok: false, message: onboarding(config, env) };
     if (!credential) return { ok: false, message: `EverOS: this request is for a different service. Your saved connection to ${config.url} is unchanged. Check any local connection overrides before asking your assistant to switch.` };
-    return { ok: false, message: credential === "management" ? ownerHint :
+    return { ok: false, reason: credential, message: credential === "management" ? ownerHint :
       credential === "pending_approval" ? "Waiting for administrator approval." : "Check your service address and VPN. The saved connection was kept." };
   }
   if (step.next === "pair") {

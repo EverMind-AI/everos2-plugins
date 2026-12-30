@@ -201,7 +201,7 @@ export function firstUseReply(runtime, restriction, zh) {
   const reply = { connection:"verified", version:runtime.version };
   if (personal) {
     reply.personal = personal;
-    reply.message = zh ? "已核实并连接你指定的记忆空间。" : "Connected to the requested memory space. The target has been verified.";
+    reply.message = zh ? "已连接到你的个人记忆空间。" : "Your personal memory space is connected.";
   } else if (!welcome) {
     reply.space_action = runtime.space_action;
     reply.message = runtime.space_action === "joined"
@@ -214,6 +214,16 @@ export function firstUseReply(runtime, restriction, zh) {
       reply.setup = setup;
       reply.message += "\n" + setupMessage(setup, zh, runtime.memory_readiness);
     }
+  }
+  if (!welcome) {
+    reply.guidance = "Use the message in the user's language. Omit diagnostics, versions, project instructions and internal states. Name the space only if verified. Do not promise recall or repeat an import offer.";
+    const memory = {
+      captured: zh ? "像平时一样聊天就好，我会从交流中逐渐积累记忆，了解你的偏好和工作进展。" :
+        "Chat as usual. I’ll build up memory of your preferences and work as we go.",
+      enabled: zh ? "这里已开启自动记忆，你可以照常聊天。" : "Automatic memory is on here. Just chat as usual.",
+      off: zh ? "这段对话没有开启自动记忆。" : "Automatic memory is off for this conversation.",
+    }[runtime.personalMemory];
+    if (memory && (!restriction || runtime.personalMemory === "off")) reply.message += " " + memory;
   }
   if (restriction) reply.message += "\n" + restriction;
   return reply;
@@ -228,14 +238,14 @@ export async function firstPersonal(config,me,sessionId,env) {
   const status = result?.source_status;
   if (status === "ready" && result.excerpts?.length && !includesCredential(result)) {
     return {source_status:status, excerpts:result.excerpts,
-      guidance:"Confirm the personal space connection and continue the most recent work now. A space is not a project. Use these excerpts only as evidence for progress, decisions, explicit preferences and the next action. No diagnostics, history completion or automatic recording claims."};
+      guidance:"Use the connection message first. Mention recent work only if these excerpts provide useful, relevant context. They do not prove history completion or recall. Explain memory only as stated in the message."};
   }
-  return status === "empty" ? {source_status:status,guidance:"No eligible past conversations. Briefly suggest one useful preference to remember."}
+  return status === "empty" ? {source_status:status,guidance:"No eligible past conversations. Use the connection message. Do not ask for a test message."}
     : {source_status:"unavailable",guidance:"Could not read past conversations yet. Do not imply there are none. Continue work normally."};
 }
 
-export async function joinOutcome(result, { env = process.env, sessionId, cwd, action, browser } = {}) {
-  if (result.reviewUrl) await presentReview(result, env, browser);
+export async function joinOutcome(result, { env = process.env, sessionId, cwd, action, browser, view, zh } = {}) {
+  if (result.reviewUrl) await presentReview(result, env, browser, undefined, {view, zh});
   const data = result.data;
   if (!result.ok || !data || action === "inspect" || action === "join_only" || data.status !== "joined") return result;
   const config = loadConfig(env);
@@ -252,6 +262,7 @@ export async function joinOutcome(result, { env = process.env, sessionId, cwd, a
     }
     if (!data.project_id) {
       const summary = await firstPersonal(config,me,sessionId,env);
+      if (summary && view) result.personal = summary;
       if (summary) result.message += "\n" + JSON.stringify({personal:summary});
     }
     const checked = await welcome(config, me, scope, data.project_id, sessionId, undefined, result.setup);

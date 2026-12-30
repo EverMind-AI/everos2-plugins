@@ -18,7 +18,8 @@ export function openWebsite(url) {
 export function openReview(result, env = process.env, localPrompt = false, systemFallback = false) {
   const url = result?.reviewUrl;
   if (!result?.ok || !result.pending || !url || (BUILTIN_BROWSER && !localPrompt && !systemFallback) ||
-      env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY || env.CI || env.NODE_TEST_CONTEXT ||
+      env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY || env.CI || env.CODESPACES ||
+      env.CLAUDE_CODE_REMOTE || env.NODE_TEST_CONTEXT ||
       env.EVEROS_NO_BROWSER === "1") return false;
   let dest;
   try { dest = new URL(url); } catch { return false; }

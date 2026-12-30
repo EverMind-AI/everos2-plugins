@@ -54,7 +54,7 @@ export const modules = {
   "adapters/services/invitations": ["invite-code", "invite-exchange", "input-api", "input-format", "identity", "invite-protocol"],
   "compat": ["application-api", "approval-binding", "pairing", "pairing-store", "profile-choice", "connection", "join", "member-review"],
   "core/connection": ["profile-policy.cjs", "switch-connection", "connection-policy", "connect", "connection-summary", "profile-menu", "profiles"],
-  "core/onboarding": ["browser-login", "browser-claim", "submit-review", "start-pairing", "redeem-invite", "join-transaction", "complete-invitation", "review-invitation", "handle-invitation", "invitation-setup", "claim-credential", "onboarding-outcome", "onboarding-tools", "private-input", "pending-join"],
+  "core/onboarding": ["feedback-text", "onboarding-feedback", "browser-login", "browser-claim", "submit-review", "start-pairing", "redeem-invite", "join-transaction", "complete-invitation", "review-invitation", "handle-invitation", "invitation-setup", "claim-credential", "onboarding-outcome", "onboarding-tools", "private-input", "pending-join"],
   "core/project": ["anchors", "local-links", "project-init", "project-tools", "activity", "connectors", "introduction"],
   "core/memory": ["capture-policy", "agent-memory", "agent-query", "compaction", "consolidate", "feedback", "generic-capture", "progress", "query", "recall", "recording", "session", "session-policy"],
   "core/history": ["history-owner", "sync-history"],
@@ -130,6 +130,7 @@ export function entries(host) {
   // The CLI owns the Python file format. Ship that implementation with
   // Hermes so standalone installs do not import the checkout or the CLI.
   if (host === "hermes") {
+    items.set("adapters/hosts/hermes/onboarding_text.py", "core/onboarding/feedback-text.js");
     items.set("profile_store.py", "compat/client_config.py");
     items.set("adapters/hosts/hermes/feedback_text.py", "core/memory/feedback.js");
   }

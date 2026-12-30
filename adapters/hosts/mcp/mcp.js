@@ -441,7 +441,7 @@ input.on("line", async (line) => {
           id: message.id,
           result: { content: [{ type: "text", text: result.message }], isError: !result.ok },
         };
-        if (result.data) {
+        if (result.data && message.params.arguments?.view !== "onboarding") {
           const publicData = publicJoinResult(result.data);
           if (publicData) {
             if (mcpClient.presentStatus) mcpClient.presentStatus(answer.result, publicData);

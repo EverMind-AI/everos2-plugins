@@ -291,7 +291,7 @@ export function toolDecision({ state, tool, args, own, connection, primary = tru
     if (deny) return { deny };
   }
   const targetPaused = Boolean(state.targetPaused || sessionBinding(state, connection) === "pause");
-  const isConnectionPicker = tool === "everos_join" && args?.code === "connections" && Object.keys(args).length === 1;
+  const isConnectionPicker = tool === "everos_join" && args?.code === "connections" && Object.keys(args).every(key => ["code", "language", "view"].includes(key));
   if (targetPaused && !isConnectionPicker) return { deny: switchHint };
   if (primary === false && !isSubagentAllowedTool(tool)) {
     return { deny: PRIMARY_REQUIRED[tool] ?? SUBAGENT_WRITE_DENY };

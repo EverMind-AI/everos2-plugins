@@ -31,7 +31,8 @@ export function pairingRequest(code, config, expected, env, deployment = cloudSe
     membership: async (key, signal, fetchImpl) => {
       if (connectionRequest) {
         const response = await post(gateway, {request_id:code}, key, signal, fetchImpl, "/api/v3/connections/resolve");
-        return { ...response, differentTarget: response.status === 409 &&
+        return { ...response, expired: response.status === 409 && response.error === "authorization_expired",
+          differentTarget: response.status === 409 &&
           ["target_mismatch","authorization_required"].includes(response.error) };
       }
       const response = await post(gateway, { team_code: code }, key, signal, fetchImpl);
@@ -52,6 +53,10 @@ export async function receiveCredential(row, key, assistant, device, signal, fet
   const reply = await post(row.server, body, key, signal, fetchImpl);
   if (reply.status === 429 || reply.status >= 500) return { failure: "unverified" };
   if (reply.status >= 400) {
+    if (reply.error === "key_limit" && !row.request_id) return { failure: "key_limit" };
+    if (reply.error === "authorization_expired" && row.connectionRequest && !row.request_id) {
+      return { failure: "confirmation_expired" };
+    }
     if (["key_limit", "target_mismatch", "authorization_expired"].includes(reply.error)) return { failure: "needs_confirmation" };
     return { failure: ["invite_denied", "denied"].includes(reply.error) ? "rejected" : "revoked" };
   }

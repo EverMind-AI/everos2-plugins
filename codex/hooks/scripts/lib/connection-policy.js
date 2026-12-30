@@ -140,14 +140,26 @@ export function changedApplication(config, receipt) {
 
 // A verified login proves access only. Never infer this conversation's routing
 // from the linked project, or confuse permission to record with actual use.
+function needsAttention(runtime) {
+  return runtime.hooks === "untrusted" || ["reload_required","incomplete"].includes(runtime.automation?.installation);
+}
+
+export function personalMemory(scope, membership, sessionProject, runtime, paused) {
+  if (sessionProject !== null) return;
+  const policy = memoryPolicy(scope, membership, sessionProject);
+  if (!policy.mode) return;
+  if (paused || runtime.hooks === "disabled" || !policy.canCapture) return "off";
+  if (needsAttention(runtime)) return;
+  if (runtime.capture === "observed_in_session") return "captured";
+  if (runtime.hooks === "trusted" && runtime.upload === true) return "enabled";
+}
+
 export function memoryReadiness(scope, membership, sessionProject, runtime, paused) {
   const policy = memoryPolicy(scope, membership, sessionProject);
   if (paused || runtime.hooks === "disabled") return "off";
   if (policy.mode === null) return "unverified";
   if (!policy.canRecall) return "off";
-  if (runtime.hooks === "untrusted" || ["reload_required","incomplete"].includes(runtime.automation?.installation)) {
-    return "needs_attention";
-  }
+  if (needsAttention(runtime)) return "needs_attention";
   if (runtime.recall !== "observed_in_session") return "unverified";
   if (!policy.canCapture) return "read_only";
   return runtime.capture === "observed_in_session" ? "ready" : "unverified";

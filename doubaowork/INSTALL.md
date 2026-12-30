@@ -31,7 +31,7 @@ and 1/1 when the ID appeared in the user message. The adapter skips automatic se
    `everos` using stdio. Copy the command and single argument from
    `mcp.json` in that directory. Leave the key and headers blank. The
    bridge uses the current EverOS connection. Leave any review to the user.
-   Check for `everos_join` and call `everos_status` with `{}` in this chat.
+   Check for `everos_join` and call `everos_status` with `view="onboarding"` when supported (otherwise `{}`) in this chat.
    Continue the request as soon as the tools work, even if capture is limited.
 3. Keep deliberate capture restrictions. Avoid duplicate registrations. Upload
    `everos-doubaowork.zip` through the desktop personal plugin uploader.

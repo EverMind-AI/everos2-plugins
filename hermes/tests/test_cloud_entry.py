@@ -95,3 +95,15 @@ def test_connection_grant_requires_the_same_request_for_project_and_personal():
     assert accepts()
     grant["project_id"] = "team"
     assert accepts()
+
+
+def test_expired_console_proof_is_not_a_failed_membership(monkeypatch):
+    monkeypatch.setattr(
+        browser, "_pair_post",
+        lambda *args, **kwargs: (409, {"error": {"code": "authorization_expired"}}),
+    )
+    row = {"context": "test", "verifier": "test", "connection_request": True}
+    result = browser.claim("https://example.invalid", row, None, "test")
+    assert result.status == "confirmation_expired"
+    row["request_id"] = "submitted"
+    assert browser.claim("https://example.invalid", row, None, "test").status == "needs_confirmation"

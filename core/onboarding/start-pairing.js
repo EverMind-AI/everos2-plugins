@@ -2,6 +2,7 @@ import { withJoinLock } from "#everos/profiles";
 import { connectionCheck } from "./join-transaction.js";
 import { normalizeUrl, overrides } from "#everos/configuration";
 import { credentialStatus } from "#everos/identity";
+import { claimBinding } from "#everos/target";
 import { accessClaims } from "#everos/claims";
 import { presentPairing } from "#everos/authorization";
 import { afterJoin, useChinese } from "../connection/connection-summary.js";
@@ -24,12 +25,17 @@ export async function startPairing(code, config, env, fetchImpl, signal, expecte
   const current = connectionCheck(config, env, server);
   const auth = await credentialStatus(config, server, fetchImpl, signal);
   if (auth === "unverified") return failure("Cannot verify this service. Check your network or VPN and try again.");
-  if (auth === "pending_approval") return failure("Your request is still waiting for approval.");
-  if (auth === "management") return failure("Use a personal connection from Settings → Assistant connections.");
+  if (auth === "pending_approval") return { ...failure("Your request is still waiting for approval."), reason:"pending_approval" };
+  if (auth === "management") return { ...failure("Use a personal connection from Settings → Assistant connections."), reason:"management" };
   // A team lookup can only confirm an existing membership. It cannot join or issue a key.
   if (auth === "verified" && (request.membershipOnly || request.connectionRequest)) {
     try {
-      const { data, differentTarget } = await request.membership(config.key, signal, fetchImpl);
+      const { data, differentTarget, expired } = await request.membership(config.key, signal, fetchImpl);
+      if (expired && request.connectionRequest) {
+        const web = claimBinding(config, server, env, true)?.web;
+        return {issue:"confirmation_expired", console_url:web, ...failure("This connection request expired. Keep the current connection. Ask for a fresh message from " +
+          (web || "the original console") + ".") };
+      }
       let me;
       if (expected.action === "inspect" && data?.key_reused && request.matches(data)) {
         return { ok: true, data: request.membershipResult(data),

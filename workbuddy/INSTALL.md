@@ -33,7 +33,7 @@ in `settings.json` under the WorkBuddy configuration directory (normally
 
 ## 3. Verify this chat
 
-Check for `everos_join` and call `everos_status` with `{}` in this chat.
+Check for `everos_join` and call `everos_status` with `view="onboarding"` when supported (otherwise `{}`) in this chat.
 Compare `automation.loaded_version` with the intended release in
 [CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#prepare).
 An install result alone cannot establish the loaded revision.

@@ -1,6 +1,47 @@
 /** A local review is single-use, same-origin and confined to loopback. */
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { sendHttp } from "./http.js";
+
+// Only redirect to a fixed, validated page. Visiting never approves anything.
+// A preview must not consume the user's opportunity to open the page.
+export async function serveNavigation(destination, isActive) {
+  if (!isActive()) return null;
+  const path = "/everos/confirm/" + randomBytes(24).toString("hex");
+  let host, expired = false;
+  const active = () => {
+    try { expired ||= !isActive(); } catch { expired = true; }
+    return !expired;
+  };
+  const server = createServer({ requestTimeout:5000 }, (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Connection", "close");
+    if (req.headers.host !== host || req.url !== path) return res.writeHead(404).end();
+    if (!active()) return res.writeHead(410).end();
+    if (req.method === "HEAD") return res.writeHead(204).end();
+    if (req.method !== "GET") return res.writeHead(405).end();
+    if (req.headers["sec-fetch-mode"] && req.headers["sec-fetch-mode"] !== "navigate") {
+      return res.writeHead(403).end();
+    }
+    res.writeHead(302, { location:destination }).end();
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      host = "127.0.0.1:" + server.address().port;
+      const timer = setInterval(() => {
+        if (active()) return;
+        clearInterval(timer);
+        server.close();
+        server.closeAllConnections();
+      }, 1000);
+      timer.unref();
+      server.unref();
+      resolve("http://" + host + path);
+    });
+  });
+}
 
 export async function postConfirmation(port, body, timeout) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("Invalid review port");

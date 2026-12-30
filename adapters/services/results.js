@@ -80,8 +80,8 @@ export function claimActions(claims) {
         matches: input.matches, invite: input.invite, url: input.url,
         membershipResult: (...params) => grantResult(input.membershipResult(...params)),
         async membership(...params) {
-          const { data, differentTarget } = await input.membership(...params);
-          return { data: grantResult(data), differentTarget };
+          const { data, differentTarget, expired } = await input.membership(...params);
+          return { data: grantResult(data), differentTarget, ...(expired === true && { expired }) };
         },
       });
     },

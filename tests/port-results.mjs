@@ -102,7 +102,7 @@ export async function resultCases(t) {
     "history-api":{historyClient:[cfg], historyContext:[client,"P","profile",signal], importClient:[cfg,{}],
       reviewExcerpts:[client,"P",{},signal]},
     http:{sendHttp:[serverUrl,{signal}]},
-    loopback:{serveReview:[{page:"/review", present:()=>{}, isActive:()=>false, clear:()=>{}}],
+    loopback:{serveNavigation:[serverUrl,()=>false], serveReview:[{page:"/review", present:()=>{}, isActive:()=>false, clear:()=>{}}],
       postConfirmation:[server.address().port,{accept:true},2000]},
     profiles:{approve:[file,host,"example"], fingerprint:["default",profile], hasLegacyProfile:[file,host],
       load:[file], select:[file,host,env,false], selectLocal:[file,host], update:[file,()=>true],

@@ -626,3 +626,15 @@ test("a just-approved application is resumable once on a fresh neutral startup w
   assert.equal((await s.status("invitation")).welcome, undefined);
   assert.equal(await allow("later"), false);
 });
+
+test("compact setup keeps verified sources and project evidence once without the diagnostic payload", async t => {
+  const {status} = await lab(t);
+  const args = {view:"onboarding",purpose:"continue",language:"zh",project_id:"P"};
+  const result = await status("invitation",args);
+  assert.equal(result.welcome.source_status,"ready");
+  assert.ok(result.welcome.sources.length);
+  assert.equal(result.requested_project.project_id,"P");
+  assert.equal(result.automatic_memory,undefined);
+  assert.equal(result.hooks,undefined);
+  assert.equal((await status("invitation",args)).welcome,undefined);
+});

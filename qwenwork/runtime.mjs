@@ -41,6 +41,8 @@ const files = [
   "hooks/scripts/lib/connection-summary.js",
   "hooks/scripts/lib/profile-menu.js",
   "hooks/scripts/lib/profiles.js",
+  "hooks/scripts/lib/feedback-text.js",
+  "hooks/scripts/lib/onboarding-feedback.js",
   "hooks/scripts/lib/browser-login.js",
   "hooks/scripts/lib/browser-claim.js",
   "hooks/scripts/lib/submit-review.js",

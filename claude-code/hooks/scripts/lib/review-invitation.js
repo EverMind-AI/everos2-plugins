@@ -17,9 +17,9 @@ export function receipt(status, projectId, verified) {
   if (status === "joined" && projectId && !projectAccess(verified, projectId)) return unavailable;
   switch (status) {
     case "available": return null;
-    case "joined": return { ok: true, message: "EverOS: you have already joined. Your connection is unchanged." };
-    case "pending_approval": return { ok: true, pending: true, message: "EverOS: waiting for administrator approval. No new request was sent." };
-    case "rejected": return { ok: false, message: "EverOS: your previous request was declined. Nothing was submitted." };
+    case "joined": return { ok: true, reason: "joined", message: "EverOS: you have already joined. Your connection is unchanged." };
+    case "pending_approval": return { ok: true, pending: true, reason: "pending_approval", message: "EverOS: waiting for administrator approval. No new request was sent." };
+    case "rejected": return { ok: false, reason: "rejected", message: "EverOS: your previous request was declined. Nothing was submitted." };
     default: return unavailable;
   }
 }

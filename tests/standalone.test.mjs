@@ -68,6 +68,13 @@ for (const host of hosts) {
     assert.equal(fs.existsSync(path.join(dir, "mcp.js")), !registry[host].embedded);
     // Ask the packaged tool itself before login, with no access to a host profile.
     const env = { HOME:path.dirname(dir), PATH:path.dirname(dir), EVEROS_NO_BROWSER:"1" };
+    const verifyCompact = text => {
+      const value = JSON.parse(text);
+      assert.equal(value.connection,"not_configured");
+      assert.ok(value.automation.loaded_version);
+      assert.equal(value.hooks,undefined);
+      assert.equal(value.next,undefined);
+    };
     const verifyStatus = text => {
       const status = JSON.parse(text.split("\n")[0]);
       assert.equal(status.connection, "not_configured");
@@ -80,6 +87,8 @@ for (const host of hosts) {
       const { executeNativeTool } = await import(pathToFileURL(path.join(lib, "native-tools.js")));
       const result = await executeNativeTool("everos_status", {}, {env,hostSessionId:"session"});
       verifyStatus(result.text);
+      const compact = await executeNativeTool("everos_status", {view:"onboarding"}, {env,hostSessionId:"session"});
+      verifyCompact(compact.text);
     }
     if (fs.existsSync(path.join(dir, "mcp.js"))) {
       const input = JSON.stringify({ jsonrpc:"2.0", id:1, method:"tools/call",
@@ -88,6 +97,11 @@ for (const host of hosts) {
       assert.equal(run.status,0,run.stderr);
       const reply = run.stdout.trim().split("\n").map(line => JSON.parse(line)).find(r => r.id === 1);
       verifyStatus(reply.result.content[0].text);
+      const compact = spawnSync(process.execPath, ["mcp.js"], {cwd:dir,env,
+        input:input.replace('"arguments":{}','"arguments":{"view":"onboarding"}'),encoding:"utf8",timeout:10000});
+      assert.equal(compact.status,0,compact.stderr);
+      const payload = compact.stdout.trim().split("\n").map(line=>JSON.parse(line)).find(r=>r.id===1);
+      verifyCompact(payload.result.content[0].text);
     }
     const entry = native ? "index.js" : promptCommand(dir)[0];
     fs.renameSync(path.join(dir, entry), path.join(dir, entry + ".bak"));
@@ -272,6 +286,8 @@ test("the everos-manage skill syncs MCP and native variants separately and match
   for (const host of Object.keys(assistants)) {
     const text = read(host);
     assert.ok(text.includes(onboarding), host);
+    assert.ok(text.includes('view="onboarding"'), host);
+    assert.ok(fs.readFileSync(path.join(root, host, "INSTALL.md"), "utf8").includes('view="onboarding"'), host);
     assert.doesNotMatch(text, /\{\{onboarding\}\}/);
   }
   assert.ok(onboarding.includes('everos_status(purpose="continue", project_id=<verified ID>)'));
@@ -404,6 +420,23 @@ test("connection guidance applies before installation, including a blocked first
   assert.match(desktop, /new chat/i);
   assert.match(desktop, /original connection message/i);
   assert.match(desktop, /unsubmitted/i);
+  const terminal = guide("claude-code/INSTALL.md").split("**Interactive terminal, ");
+  assert.match(terminal[1], /first install.*sleep 5.*step 3.*recovery/s);
+  assert.doesNotMatch(terminal[1], /Once Claude Code shows|提示插件已启用后|稍等|轮询/);
+  assert.match(terminal[1], /run_in_background.*false.*wait for.*finish/is);
+  assert.match(terminal[2], /Never repeat.*notification/is);
+  assert.match(terminal[2], /recovery.*\/reload-plugins.*then send “Continue”/s);
+  assert.match(terminal[2], /输入.*\/reload-plugins.*回复.*继续/);
+  assert.doesNotMatch(desktop, /sleep 5/);
+  assert.match(en, /no progress messages/i);
+  assert.match(zh, /不发进度消息/);
+  assert.match(guide("claude-code/INSTALL.md"), /tool calls only/i);
+  for (const file of ["CONNECT.md", "CONNECT.zh-CN.md"]) {
+    const verify = guide(file).split("## 4.")[1].split("## 5.")[0];
+    assert.ok(verify.includes('everos_status(purpose="status")'));
+    assert.ok(verify.includes('everos_status(purpose="continue")'));
+    assert.match(verify, /I’ve confirmed|连接好了/);
+  }
 });
 
 test("the onboarding index links once to each standalone guide, including native providers", () => {
@@ -473,6 +506,18 @@ test("unregistered packages and adapters fail the normal build check", t => {
       assert.match(result.stderr, /Unregistered assistant.*other/);
     }
     fs.unlinkSync(full);
+  }
+});
+
+test("incomplete bilingual onboarding feedback stops the build before distribution", t => {
+  const { dir, run } = checkout(t);
+  const file = path.join(dir, "core/onboarding/feedback-text.js");
+  const source = fs.readFileSync(file, "utf8");
+  for (const broken of ["delete ONBOARDING_TEXT.fresh;", 'ONBOARDING_TEXT.fresh[1] = " ";']) {
+    fs.writeFileSync(file, source + "\n" + broken);
+    const result = run("--build");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Incomplete onboarding feedback: fresh/);
   }
 });
 

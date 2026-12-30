@@ -617,3 +617,15 @@ def test_expired_check_does_not_overwrite_a_new_identity(member: ClientConfig) -
     assert retained["baseline"] == before["baseline"]
     assert "check_until" not in retained
     assert json.loads(member.client_config.read_text())["key"] == "new"
+
+
+def test_onboarding_view_keeps_loaded_evidence_without_diagnostics(empty: ClientConfig) -> None:
+    provider = EverosMemoryProvider()
+    args = {"view": "onboarding", "language": "zh"}
+    status = json.loads(provider.handle_tool_call("everos_status", args))
+    assert status["connection"] == "not_configured"
+    assert status["automation"]["loaded_version"]
+    assert "capture" not in status and "next" not in status
+    assert "capture" in json.loads(provider.handle_tool_call("everos_status", {}))
+    assert not json.loads(provider.handle_tool_call("everos_join", {"code": "connect", "view": "bad"}))["ok"]
+    assert not empty.client_config.exists()

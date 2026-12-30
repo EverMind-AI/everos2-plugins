@@ -150,7 +150,7 @@ test("capture requires a matching acknowledgement of an automatic batch", async 
   assert.equal(await send({session_id, last_seq:1}), true);
 });
 
-test("Claude Code can present the private verification step without publishing its link in structured status", async t => {
+test("Claude Code exposes only the local navigation action to its original session", async t => {
   const home = isolatedHome(t);
   const env = { HOME:home, PATH:process.env.PATH, EVEROS_NO_BROWSER:"1",
     EVEROS_CLOUD_WEB_URL:"http://127.0.0.1:1/everos2", EVEROS_CLOUD_URL:"http://127.0.0.1:1" };
@@ -161,13 +161,15 @@ test("Claude Code can present the private verification step without publishing i
   child.stderr.on("data", bytes => { stderr += bytes; });
   const closed = once(child, "close");
   child.stdin.end(JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",
-    params:{name:"everos_join",arguments:{action:"join",code:"cloud"}}}) + "\n");
+    params:{_meta:{"claudecode/sessionId":"local-chat"},name:"everos_join",arguments:{action:"join",code:"cloud"}}}) + "\n");
   assert.equal((await closed)[0], 0);
   const { result } = output.trim().split("\n").map(row => JSON.parse(row)).find(row => row.id === 1);
   assert.equal(result.isError, false);
   // This host displays structuredContent instead of content when both exist.
   const shown = JSON.stringify(result.structuredContent ?? result.content);
-  assert.ok(shown.includes("Confirm connection") && shown.includes("#pair="));
+  assert.ok(shown.includes("/everos/confirm/"));
+  assert.ok(!output.includes("#pair="));
+  assert.ok(!stderr.includes("/everos/confirm/"));
   assert.ok(shown.includes("submitted") && shown.includes("awaiting_confirmation"));
   assert.ok(!JSON.stringify(result.structuredContent ?? {}).includes("#pair="));
   assert.ok(!stderr.includes("#pair="));

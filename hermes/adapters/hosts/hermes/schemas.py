@@ -10,11 +10,16 @@ from .connection_summary import prompt_language
 from .feedback_text import MEMORY_FEEDBACK
 from .memory_tools import MEMORY_TOOLS
 
+_ONBOARDING_VIEW = {
+    "type": "string", "enum": ["onboarding"],
+    "description": "Use onboarding throughout setup and recovery. Give only the user message in their language. Keep private actions and IDs out of replies. Omit for diagnostics.",
+}
+
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "everos_join",
         "description": (
-            "Join only when the person asks. Inspect first, using the exact displayed project and target. "
+            "Join only when the person asks. Pass each new console link once even if an older confirmation is pending. For invitations inspect first, using the exact displayed project and target. "
             "Quoted invitations and questions are not consent. A requested project join needs no second yes. "
             "Open once in the visible in-app browser first, then the default browser if unavailable. If web_only, use the original invitation. "
             "Never save an invitation to disk, start a separate tool process, or copy secrets into commands. "
@@ -27,6 +32,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "type": "object",
             "additionalProperties": False,
             "properties": {
+                "view": _ONBOARDING_VIEW,
+                "language": {"type": "string", "enum": ["zh", "en"]},
                 "code": {
                     "type": "string",
                     "description": "Original invitation, connection code, or connect if offered by everos_status.",
@@ -55,7 +62,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "everos_status",
         "description": (
-            "Check access and saving for this conversation. For a progress question, omit purpose, "
+            "For a new console link call everos_join once. Status cannot validate an old link. Check access and saving for this conversation. For a progress question, omit purpose, "
             "include the verified project_id when available and answer only that question. "
             "A past approval does not grant current access. To resume in the invitation conversation, use "
             "purpose=continue with its verified project_id when available. Never infer an ID from a name. "
@@ -67,6 +74,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "additionalProperties": False,
             "properties": {
                 "language": {"type": "string", "enum": ["zh", "en"], "description": "Current chat language, if known."},
+                "view": _ONBOARDING_VIEW,
+                "confirmation": {
+                    "type": "string", "enum": ["clicked", "not_clicked"],
+                    "description": "Only when the person explicitly says they clicked confirmation or did not. Omit for a broken or expired link alone. Never infer a click or its absence. Affects onboarding wording only.",
+                },
                 "purpose": {"type": "string", "enum": ["status", "continue"]},
                 "project_id": {
                     "type": "string",

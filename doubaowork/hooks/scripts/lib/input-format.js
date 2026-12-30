@@ -2,7 +2,7 @@
 // No connection messages in recall, history, memory or forwarded tools.
 // Bare legacy secrets are indistinguishable from hashes outside a join call.
 const CREDENTIAL_RE =
-  /\/connect#(?:v1\.|approve=)|connection_request_id=[a-f0-9]{32}|\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z0-9-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
+  /\/everos\/confirm\/|\/connect#(?:v1\.|approve=)|connection_request_id=[a-f0-9]{32}|\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z0-9-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
 // Bare 26-char Cloud team codes are RFC4648 Base32: match all-uppercase or
 // lowercase with at least one Base32 digit so ordinary 26-letter identifiers
 // (camelCase / PascalCase / snake_case / English words) are never blocked.
@@ -94,7 +94,7 @@ function card(lines) {
   return null;
 }
 
-const INVITE_CODE_RE = /\/connect#(?:v1\.|approve=)[\w.-]+|connection_request_id=[a-f0-9]{32}|evr-inv-[a-z2-7]+/gi;
+const INVITE_CODE_RE = /(?:http:\/\/127\.0\.0\.1:\d+)?\/everos\/confirm\/[a-f0-9]+|\/connect#(?:v1\.|approve=)[\w.-]+|connection_request_id=[a-f0-9]{32}|evr-inv-[a-z2-7]+/gi;
 const API_KEY_RE = /\bevk_[A-Za-z0-9_-]{8,}\b/g;
 const BARE_HEX_CODE_RE = /("code"\s*:\s*")([0-9a-f]{32})(")/gi;
 

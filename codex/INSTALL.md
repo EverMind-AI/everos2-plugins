@@ -35,7 +35,7 @@ report the blocker. Never remove the marketplace or clear the profile.
 
 ## 3. Check this conversation
 
-Look for `everos_join` and call `everos_status` with `{}` here. Compare
+Look for `everos_join` and call `everos_status` with `view="onboarding"` when supported (otherwise `{}`) here. Compare
 `automation.loaded_version` with the intended release and `automation.disk_version`.
 A legacy response without this evidence cannot establish the loaded revision.
 If current, resume the original request in CONNECT.md. `not_configured`

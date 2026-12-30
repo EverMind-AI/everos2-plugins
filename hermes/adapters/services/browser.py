@@ -182,6 +182,12 @@ def claim(
             return Claim("rejected")
         if code == "invite_revoked":
             return Claim("revoked")
+        if (
+            code == "authorization_expired"
+            and row.get("connection_request")
+            and not row.get("request_id")
+        ):
+            return Claim("confirmation_expired")
         if code == "key_limit":
             return Claim("key_limit")
         return Claim("needs_confirmation")

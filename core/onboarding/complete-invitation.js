@@ -147,7 +147,7 @@ export async function redeemCode({ transaction, origin, recovering = false, prev
     if (problem === "changed") {
       return { ok: false, message: "EverOS: the invitation target changed. Nothing was submitted." };
     }
-    if (problem === "limit") return { ok: false, message: keyLimit };
+    if (problem === "limit") return { ok: false, reason: "key_limit", message: keyLimit };
     if (device && sentAuth && reply.problem === "other_person") {
       return { ok: false, switchRequired: true, message: "This connection code belongs to another person on " + targetUrl +
         ". The current identity is unchanged. Choose a separate connection for this assistant only if you recognize the other identity." };
@@ -163,7 +163,7 @@ export async function redeemCode({ transaction, origin, recovering = false, prev
       return { ok: false, message: "EverOS: this code is no longer valid. Your saved connection was not changed." };
     }
     if (sentAuth && reply.problem === "pending") {
-      return { ok: false, message: pendingApproval };
+      return { ok: false, reason: "pending_approval", message: pendingApproval };
     }
     if (problem === "sign_in") {
       return startPairing(invitation, config, env, fetchImpl, signal, {}, targetUrl);

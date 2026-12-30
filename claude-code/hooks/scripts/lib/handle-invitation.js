@@ -1,3 +1,5 @@
+import { joinFeedback } from "./onboarding-feedback.js";
+import { useChinese } from "./connection-summary.js";
 import { loadConfig } from "./config.js";
 import { joinParameters } from "./onboarding-tools.js";
 import { redeemInvite } from "./redeem-invite.js";
@@ -17,8 +19,14 @@ export async function handleInvitation(args, {
     // An optional host check must never turn a completed join into a retry.
     try {
       const guide = await hookGuide(current);
-      if (guide) result.message += "\n" + guide;
+      if (guide) {
+        result.message += "\n" + guide;
+        if (args.view) result.restriction = guide;
+      }
     } catch { /* No host evidence. Membership is still verified. */ }
   }
-  return joinOutcome(result, { sessionId, cwd, env, browser: args.browser, action: request.action });
+  const zh = useChinese(current, env, args.language);
+  const answer = await joinOutcome(result, { sessionId, cwd, env, browser: args.browser, action: request.action, view: args.view, zh });
+  if (args.view === "onboarding") answer.message = joinFeedback(answer, args, zh);
+  return answer;
 }

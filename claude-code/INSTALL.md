@@ -1,11 +1,16 @@
 # EverOS 2.0 for Claude Code
 
-Run these checks silently. Follow the [reply guidance](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#overview)
+**Tool calls only during setup.** Do not narrate reading this guide, checking
+tools, installing, waiting or verifying. Skip preambles and progress updates,
+including between commands. Give one short reply when the person must act,
+you are blocked or the result is verified. Follow the [reply guidance](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#overview)
 even if you cannot finish in this chat.
 
 ## 1. Check this profile
 
-Use Node.js 20+. In this Claude Code profile inspect the official source,
+Use Node.js 20+. Start with the two inventory commands below. Do not dump
+settings, environment variables or unrelated folders to discover a plugin.
+In this Claude Code profile inspect the official source,
 scope, enabled state and installed version. Compare with the release in
 [CONNECT.md](https://github.com/EverMind-AI/everos2-plugins/blob/main/CONNECT.md#prepare).
 Keep existing identities, settings and other assistants. Respect pins,
@@ -44,7 +49,7 @@ stop. Never reinstall to fix a stale chat or missing approvals.
 
 ## 3. Check this conversation
 
-Look for `everos_join` and call `everos_status` with `{}` here. Compare
+Look for `everos_join` and call `everos_status` with `view="onboarding"` when supported (otherwise `{}`) here. Compare
 `automation.loaded_version` with the intended release and `automation.disk_version`.
 A legacy response without this evidence cannot establish the loaded revision.
 If current, resume the original request in CONNECT.md. `not_configured`
@@ -62,10 +67,24 @@ when available. Leave permission reviews to the user.
   that turn needs user input. Never ask for the invitation on this retry.
   If a new chat is required, keep the project and resume from status first.
   Ask for the original connection message only if lost and definitely unsubmitted.
-- **Interactive terminal.** If supported, use [`/reload-plugins`](https://code.claude.com/docs/en/plugins/cli-reference#reloads-that-change-mcp-tools)
-  once in this session, then repeat step 3. If only the user can invoke the
-  command, ask for that command alone. Never force a reload.
-  If the host defers changes, use a new session.
+- **Interactive terminal, first install.** If the live tools already work,
+  continue immediately. If the install succeeded but the tools are missing
+  or stale, silently run `sleep 5` once in the foreground yourself. In Bash
+  set `run_in_background` to `false` and wait for the command to finish.
+  Never use a background wait or a scheduled reminder. Then repeat step 3
+  in this chat, including a fresh
+  tool lookup. If ready, continue the connection now. If still missing or
+  stale, use recovery below. Do not poll, wait for a user message or ask
+  the person to watch for activation. A failed install needs diagnosis.
+- **Interactive terminal, recovery.** When only the person can run
+  [`/reload-plugins`](https://code.claude.com/docs/en/plugins/cli-reference#reloads-that-change-mcp-tools),
+  ask them to run it once, then send “Continue” here. In Chinese, reply only:
+  「插件已安装。请在这里单独输入 `/reload-plugins`，执行后回复『继续』，我来完成连接。」
+  If a supported refresh is available to you, use it directly instead.
+  The command alone does not start a model turn. On the next message,
+  repeat step 3 and resume the original request without another wait.
+  Never repeat the reload request in response to a task notification.
+  Never force a reload or loop on retries. Change sessions only if required.
 
 Recheck step 3. Never launch a separate MCP client, write an invitation
 file or script, or repeat an application. Resume from status first.

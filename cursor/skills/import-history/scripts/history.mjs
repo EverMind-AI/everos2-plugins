@@ -622,7 +622,7 @@ function sendHttp(url, options, transport = globalThis.fetch) {
 }
 
 // clients/plugins/adapters/services/invitations/input-format.js
-var CREDENTIAL_RE = /\/connect#(?:v1\.|approve=)|connection_request_id=[a-f0-9]{32}|\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z0-9-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
+var CREDENTIAL_RE = /\/everos\/confirm\/|\/connect#(?:v1\.|approve=)|connection_request_id=[a-f0-9]{32}|\/join\/[a-z2-7]{26}(?![a-z0-9])|#pair=[a-z0-9-]+\.[a-f0-9]{64}|evr-inv-[a-z2-7]{16,}|evr-key-[a-z0-9_-]{24,}|evk_[a-z0-9_-]{8,}/i;
 var BARE_TEAM_CODE_RE = /(?:^|[^A-Za-z0-9_])(?:[A-Z2-7]{26}|(?=[a-z2-7]*[2-7])[a-z2-7]{26})(?![A-Za-z0-9_])/;
 var PRIVATE_CONTROL = /(?:\beveros(?:[:-]| +)(?:web +[0-9]{6}|confirm +[a-f0-9]{8}|profile +add +here +[a-f0-9]{16,128})|(?:\bconfirm everos sign-in|确认登录\s*EverOS) +[0-9]{6})\b/i;
 var ALL_PRIVATE_CONTROLS = new RegExp(PRIVATE_CONTROL.source, "gi");
@@ -633,7 +633,7 @@ function includesCredential(value) {
 function includesCredentialFragment(text) {
   return includesCredential(text) || /evr-|evk[_-]/iu.test(text);
 }
-var INVITE_CODE_RE = /\/connect#(?:v1\.|approve=)[\w.-]+|connection_request_id=[a-f0-9]{32}|evr-inv-[a-z2-7]+/gi;
+var INVITE_CODE_RE = /(?:http:\/\/127\.0\.0\.1:\d+)?\/everos\/confirm\/[a-f0-9]+|\/connect#(?:v1\.|approve=)[\w.-]+|connection_request_id=[a-f0-9]{32}|evr-inv-[a-z2-7]+/gi;
 var API_KEY_RE = /\bevk_[A-Za-z0-9_-]{8,}\b/g;
 var BARE_HEX_CODE_RE = /("code"\s*:\s*")([0-9a-f]{32})(")/gi;
 var redactInvitation = (text) => text.replace(INVITE_CODE_RE, "[redacted-invite-code]");

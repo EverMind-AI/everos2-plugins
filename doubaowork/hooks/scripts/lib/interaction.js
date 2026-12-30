@@ -1,5 +1,6 @@
 export { askWorkspace, reviewWorkspace } from "./workspace-review.js";
 import { includesCredential } from "./credentials.js";
+import { confirmationFeedback } from "./onboarding-feedback.js";
 import { openReview } from "./web-login.js";
 
 // Format the scope that was read before the prompt. Only a trusted host
@@ -21,7 +22,7 @@ export async function askRecording(ask, { label, target, enabled, zh }, key) {
 
 // The agent inspects this chat's visible browser tools before joining. The hint
 // selects presentation only. No URL or confirmation can come from a tool argument.
-export async function presentReview(result, env, browser, launch = openReview) {
+export async function presentReview(result, env, browser, launch = openReview, {view, zh} = {}) {
   const opened = browser === "system" && await launch(result, env, false, true);
   const webOnly = result.data?.status === "web_only";
   const state = webOnly ? "web_only" : "awaiting_confirmation";
@@ -32,12 +33,38 @@ export async function presentReview(result, env, browser, launch = openReview) {
       : "Open the original invitation once in the visible in-app browser, then the default browser if unavailable.", "Web access only. No assistant connection."].join("\n");
     return;
   }
-  // The URL stays in the private review surface, even when the host cannot launch a browser.
+  // Keep private review URLs out of chat. Only a navigation-only, session-bound
+  // link can be offered as a clickable fallback. Never retry the invitation.
+  const system = browser === "system";
+  const action = await result.navigation?.().catch(() => null);
+  const feedback = "After confirming in EverOS, the person can say “连接好了” or “I’ve confirmed” here to check the result. Use the chat language. Only the person may confirm.";
+  if (system || result.navigation) {
+    delete result.navigation;
+    delete result.reviewUrl;
+    if (view === "onboarding") {
+      result.presentation = confirmationFeedback({action, opened, system, check:result.check, zh});
+      return;
+    }
+    const fallback = action
+      ? "If the page did not open, show this clickable link in this chat only. Never run it in a shell or log it.\n[确认连接](" + action + ")"
+      : "No local link is available. Use a private confirmation control only if actually present. Otherwise explain this limitation and refer to the original console. Never guess an address or repeat the invitation.";
+    result.message = [
+      summary,
+      opened ? "Browser launch requested. Do not open another page."
+        : system ? "The system browser could not open. Show the next step immediately without waiting."
+        : !action ? "No local navigation is available for this session."
+        : "Open the supplied link once in the visible in-app browser. On failure try a supported private default-browser action.",
+      fallback,
+      !opened && (system || !action) ? 'Check once with everos_status(purpose="status") without waiting. If already verified, skip the prompt.'
+        : 'If opened, check once with everos_status(purpose="continue"). If opening fails, use purpose="status" without waiting. Skip the prompt if already verified.',
+      feedback,
+    ].join("\n");
+    return;
+  }
+  // A private host action may still navigate when loopback is unavailable.
   result.message = [
-    summary,
-    opened ? "Browser launch requested. Do not open another page."
-      : browser === "system" ? "The system browser could not open. Point to Confirm connection without copying the URL."
-      : "Open once in the visible in-app browser. If unavailable, use a private default browser action or point to Confirm connection. Never run a shell command.",
+    summary, feedback,
+    "Open once in the visible in-app browser. If unavailable, use a private default browser action or point to Confirm connection. Never run a shell command.",
     'Before replying, check the original request once with everos_status(purpose="continue"). Follow its current result.',
     "Only the person may confirm. Explain a different verified host using only its hostname. Never echo this link in chat, commands or logs.",
     "确认连接 / Confirm connection", result.reviewUrl,

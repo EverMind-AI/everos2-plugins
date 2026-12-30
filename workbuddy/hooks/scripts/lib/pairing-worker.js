@@ -1,14 +1,15 @@
 import { withJoinLock } from "./profile-access.js";
-import { postConfirmation } from "./loopback.js";
+import { validReviewLink } from "./input-api.js";
+import { postConfirmation, serveNavigation } from "./loopback.js";
 // Browser consent for this installation. Only the public challenge is shared.
 // The verifier and the resulting key never enter the tool response or argv.
 import { pairingPath as fileFor, removePairing } from "./application-api.js";
 import { loadPairing as readPairing, savePairing as save } from "./pairing-store.js";
-import { prepareClaim, browserStatus } from "./browser-claim.js";
+import { prepareClaim, browserStatus, closedClaim } from "./browser-claim.js";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { AGENT_NAME } from "./constants.js";
-import { loadConfig, fixedProfile as fixed } from "./config.js";
+import { isLoopback, loadConfig, fixedProfile as fixed } from "./config.js";
 import { restoreBinding } from "./onboarding-api.js";
 import { digest as hash, baseline } from "./pending-join.js";
 import { checkPairing } from "./claim-credential.js";
@@ -108,11 +109,11 @@ export async function waitForPairing(config, env, origin, signal) {
 
 export function pairingStatus(config, env = process.env) {
   if (!config.clientConfig || !config.profile) return null;
-  return selections(config, env).map(statusFor).find(Boolean) ?? null;
+  return selections(config, env).map(cfg => statusFor(cfg, env)).find(Boolean) ?? null;
 }
-function statusFor(config) {
+function statusFor(config, env) {
   const state = readPairing(fileFor(config));
-  return browserStatus(config, state, Boolean(state.review && running(state.pid)));
+  return browserStatus(config, state, Boolean(state.review && running(state.pid)), env);
 }
 
 export function cancelPairing(config, env) {
@@ -134,12 +135,34 @@ export function presentPairing(request, code, config, env, expected, auth) {
   const file = fileFor(config);
   const state = prepareClaim(request, code, config, env, expected, auth, readPairing(file));
   if (!state) return { ok: false, message: "Check this service before trying again." };
+  if (state.blocked) return { ok: false, message: state.blocked, issue:state.issue, console_url:state.console_url };
+  if (state.origin !== expected.origin) {
+    return { ok: false, message: "Return to the original conversation to check the pending connection. Do not resubmit." };
+  }
   if (!running(state.pid)) launch(file, state, env);
   const challenge = hash(state.verifier);
   const match = challenge.slice(0, 8).toUpperCase();
   const url = request.url(AGENT_NAME, challenge, auth === "verified" && !fixed(env));
   const check = match.slice(0, 4) + " " + match.slice(4);
-  return { ok: true, pending: true, data: { status: "awaiting_confirmation", target_verified: false, submitted: false }, reviewUrl: url,
+  // The calling host can present a short-lived action for its own claim.
+  // Do not accept a destination or a session id from tool arguments.
+  const navigation = async () => {
+    if (!state.origin || env.SSH_CONNECTION ||
+        env.SSH_CLIENT || env.SSH_TTY || env.CI || env.CODESPACES || env.CLAUDE_CODE_REMOTE) return null;
+    const dest = new URL(url);
+    const local = isLoopback(url);
+    if (dest.username || dest.password || dest.search ||
+        !(dest.protocol === "https:" || (local && dest.protocol === "http:")) ||
+        !validReviewLink(dest, false, AGENT_NAME, local)) return null;
+    return serveNavigation(dest.href, () => {
+      const live = readPairing(file);
+      return live.origin === state.origin && live.verifier === state.verifier &&
+        live.until === state.until && live.until > Date.now() && running(live.pid) &&
+        live.baseline === state.baseline && config.isCurrent() &&
+        restoreBinding(config, live, env)?.server === request.target;
+    });
+  };
+  return { ok: true, pending: true, navigation, check, data: { status: "awaiting_confirmation", target_verified: false, submitted: false }, reviewUrl: url,
     message: useChinese(config, env)
       ? "请在 EverOS 页面确认连接。请核对账号、目标和核对码 " + check + "，无需输入或转发。"
       : "Confirm the connection in EverOS. Check the account and destination, then compare " + check + ". Do not enter or share it." };
@@ -164,20 +187,26 @@ async function watch() {
   const row = { ...binding, verifier: state.verifier, context: state.context,
     project: state.project, connectionRequest:state.connectionRequest, connectionRef:state.connectionRef, rejected: state.rejected, origin: state.origin };
   let delay = claimIntervalMs;
+  let completed = false;
   while (Date.now() < state.until && mine()) {
     try {
       const outcome = await checkPairing(cfg, row, process.env, mine, AbortSignal.timeout(15000));
       if (outcome.backoff) delay = Math.min(delay * 2, 30000);
       if (outcome.failure) await withJoinLock(cfg.globalFile ?? cfg.clientConfig, undefined, () => {
-        if (mine()) save(file, { baseline: state.baseline, until: Date.now() + 600000, failure: outcome.failure });
+        if (mine()) save(file, outcome.failure === "confirmation_expired"
+          ? closedClaim(state, outcome.failure)
+          : { baseline: state.baseline, until: Date.now() + 600000, failure: outcome.failure });
       });
-      if (outcome.done) break;
+      if (outcome.done) { completed = true; break; }
     } catch { delay = Math.min(delay * 2, 30000); }
     await new Promise(resolve => setTimeout(resolve, delay));
   }
   await withJoinLock(cfg.globalFile ?? cfg.clientConfig, undefined, () => {
     const saved = readPairing(file);
-    if (saved.pid === process.pid && saved.verifier === state.verifier) removePairing(file);
+    if (saved.pid !== process.pid || saved.verifier !== state.verifier) return;
+    if (!completed && state.connectionRequest && mine() && Date.now() >= state.until) {
+      save(file, closedClaim(state, "confirmation_timeout"));
+    } else removePairing(file);
   });
 }
 
