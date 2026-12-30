@@ -214,29 +214,48 @@ def maybe_consolidate(
         wait = _reconcile_pending_task(client, entry, at_ms, timeout)
         if wait:
             return finish(wait)
-        subject = (
-            subject_id or cfg.subject or client.me(timeout=timeout)["subject"]["id"]
-        )
-        if not subject:
-            raise ValueError("missing subject")
-        count, leaf, ms = count_new_leaves(
-            client,
-            subject_id=subject,
-            watermark=entry,
-            cap=max(cfg.consolidate_count, cfg.consolidate_idle_count),
-            timeout=timeout,
-        )
-        if count >= cfg.consolidate_count:
-            reason = "count"
-        elif idle_due and count >= cfg.consolidate_idle_count:
-            reason = "idle"
+        status = engine_status or {}
+        flags = status.get("raw") or status
+        if status.get("ok") and flags.get("consolidation_trigger") is True:
+            idle = idle_due and cfg.consolidate_idle_count < cfg.consolidate_count
+            minimum = cfg.consolidate_idle_count if idle else cfg.consolidate_count
+            if not owns(store.read()):
+                return {"triggered": False, "reason": "lost_reservation"}
+            response = client.consolidate(
+                auto_trigger={"reason": "idle" if idle else "count", "min_count": minimum},
+                timeout=timeout,
+            )
+            count = response.get("pending_leaf_count")
+            if type(count) is not int or count < 0:
+                raise ValueError("missing pending count")
+            if count < minimum and response.get("task_ids") == []:
+                return finish("below_threshold", count=count)
+            reason = "count" if count >= cfg.consolidate_count else "idle"
+            leaf = ms = None
         else:
-            return finish("below_threshold", count=count)
-        if not owns(store.read()):
-            return {"triggered": False, "reason": "lost_reservation"}
-        response = client.consolidate(
-            since=entry.get("lastConsolidatedAt"), timeout=timeout
-        )
+            subject = (
+                subject_id or cfg.subject or client.me(timeout=timeout)["subject"]["id"]
+            )
+            if not subject:
+                raise ValueError("missing subject")
+            count, leaf, ms = count_new_leaves(
+                client,
+                subject_id=subject,
+                watermark=entry,
+                cap=max(cfg.consolidate_count, cfg.consolidate_idle_count),
+                timeout=timeout,
+            )
+            if count >= cfg.consolidate_count:
+                reason = "count"
+            elif idle_due and count >= cfg.consolidate_idle_count:
+                reason = "idle"
+            else:
+                return finish("below_threshold", count=count)
+            if not owns(store.read()):
+                return {"triggered": False, "reason": "lost_reservation"}
+            response = client.consolidate(
+                since=entry.get("lastConsolidatedAt"), timeout=timeout
+            )
         task_ids = response.get("task_ids")
         if (
             not isinstance(task_ids, list)
@@ -246,9 +265,10 @@ def maybe_consolidate(
             raise ValueError("missing task receipt")
         entry.update(
             pendingTaskId=task_ids[0],
-            pendingSince=_iso_from_ms((ms if ms is not None else at_ms) + 1),
             pendingQueuedAt=at_ms,
         )
+        if leaf:
+            entry["pendingSince"] = _iso_from_ms((ms if ms is not None else at_ms) + 1)
         if wm := _max_id(entry.get("lastWatermarkId"), leaf):
             entry["pendingWatermarkId"] = wm
         return finish(reason, count=count, task_ids=task_ids)

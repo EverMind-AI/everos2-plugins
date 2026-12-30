@@ -446,11 +446,14 @@ class Everos2Client:
         self,
         *,
         since: str | None = None,
+        auto_trigger: dict[str, Any] | None = None,
         timeout: float = SHORT_TIMEOUT_S,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {}
         if since:
             body["since"] = since
+        if auto_trigger is not None:
+            body["auto_trigger"] = auto_trigger
         res = self._api("POST", "/memories/consolidate", body=body, timeout=timeout)
         return res if isinstance(res, dict) else {}
 

@@ -38,6 +38,7 @@ export function parseEngineStatus(raw, key) {
     ok: true,
     checkedAt: new Date().toISOString(),
     strategies,
+    ...(raw.consolidation_trigger === true ? { consolidationTrigger: true } : {}),
     strategiesNotReady: notReady,
     tracks,
     recall: typeof raw.recall === "string" ? raw.recall : null,

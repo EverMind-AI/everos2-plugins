@@ -276,22 +276,42 @@ export async function maybeConsolidate(
   try {
     const wait = await reconcilePendingTask(client, entry, now, budget());
     if (wait) return finish({ triggered: false, reason: wait });
-    const effectiveSubject = subjectId ?? config.subject ?? (await client.me(budget()))?.subject?.id;
-    if (!effectiveSubject) throw new Error("missing subject");
-    const { count, maxLeafId, maxLeafMs } = await countNewLeaves(client, {
-      subjectId: effectiveSubject, watermark: entry, cap: Math.max(highCount, idleCount), signal: budget(),
-    });
-    const reason = count >= highCount ? "count" : idleDue && count >= idleCount ? "idle" : null;
-    if (!reason) return finish({ triggered: false, reason: "below_threshold", count });
-    if (!owns(readConsolidationEntry(config))) return { triggered: false, reason: "lost_reservation" };
-    const body = entry.lastConsolidatedAt ? { since: entry.lastConsolidatedAt } : {};
-    const { task_ids: taskIds } = await client.consolidate(body, budget());
+    let count, reason, taskIds, maxLeafId, maxLeafMs;
+    if (engineStatus?.ok && engineStatus.consolidationTrigger === true) {
+      // Only the engine can read the completed cursor and count in the same
+      // transaction. The client owns activity timing and user preferences.
+      const idle = idleDue && idleCount < highCount;
+      const minCount = idle ? idleCount : highCount;
+      if (!owns(readConsolidationEntry(config))) return { triggered: false, reason: "lost_reservation" };
+      const check = await client.consolidate({
+        auto_trigger: { reason: idle ? "idle" : "count", min_count: minCount },
+      }, budget());
+      ({ task_ids: taskIds, pending_leaf_count: count } = check);
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error("missing pending count");
+      if (count < minCount && Array.isArray(taskIds) && !taskIds.length) {
+        return finish({ triggered: false, reason: "below_threshold", count });
+      }
+      reason = count >= highCount ? "count" : "idle";
+    } else {
+      const effectiveSubject = subjectId ?? config.subject ?? (await client.me(budget()))?.subject?.id;
+      if (!effectiveSubject) throw new Error("missing subject");
+      ({ count, maxLeafId, maxLeafMs } = await countNewLeaves(client, {
+        subjectId: effectiveSubject, watermark: entry, cap: Math.max(highCount, idleCount), signal: budget(),
+      }));
+      reason = count >= highCount ? "count" : idleDue && count >= idleCount ? "idle" : null;
+      if (!reason) return finish({ triggered: false, reason: "below_threshold", count });
+      if (!owns(readConsolidationEntry(config))) return { triggered: false, reason: "lost_reservation" };
+      const body = entry.lastConsolidatedAt ? { since: entry.lastConsolidatedAt } : {};
+      ({ task_ids: taskIds } = await client.consolidate(body, budget()));
+    }
     if (!Array.isArray(taskIds) || !taskIds.length || !taskIds.every(id => typeof id === "string" && id.trim())) {
       throw new Error("missing task receipt");
     }
     entry.pendingTaskId = taskIds[0];
-    entry.pendingWatermarkId = maxId(entry.lastWatermarkId, maxLeafId);
-    entry.pendingSince = new Date((maxLeafMs ?? now) + 1).toISOString();
+    if (maxLeafId) {
+      entry.pendingWatermarkId = maxId(entry.lastWatermarkId, maxLeafId);
+      entry.pendingSince = new Date((maxLeafMs ?? now) + 1).toISOString();
+    }
     entry.pendingQueuedAt = now;
     return finish({ triggered: true, reason, count, taskIds });
   } catch {

@@ -174,3 +174,64 @@ def test_leaf_scan_follows_cursors_until_threshold_or_covered_boundary():
     assert set(results) == set(ASSISTANTS)
     for host, counts in results.items():
         assert counts == expected, host
+
+
+def test_conditional_consolidation_uses_server_count_without_listing(tmp_path):
+    hosts = [h for h in ASSISTANTS if h != "hermes"]
+    now = 1_765_440_900_000
+    late = now + 5 * 60 * 60 * 1000
+    expected = [["below_threshold", 199, "count", 200], ["idle", 30, "idle", 30]]
+    js = """
+import {readFileSync} from 'node:fs';
+const [hosts, tmp, times] = JSON.parse(readFileSync(0, 'utf8'));
+const out = {};
+for (const host of hosts) {
+  const {maybeConsolidate} = await import('./'+host+'/hooks/scripts/lib/consolidate.js');
+  const config = {url:'http://localhost:9123', key:'test', subject:'alice',
+                  dataDir: tmp + '/' + host, consolidateCheckIntervalMs:0};
+  out[host] = [];
+  for (const [now, count] of times) {
+    let observed;
+    const client = { async consolidate(body) {
+      if (Object.keys(body).join() !== 'auto_trigger') throw Error('unexpected since');
+      observed=body.auto_trigger;
+      return {task_ids:count>=observed.min_count ? ['first'] : [],pending_leaf_count:count};
+    }};
+    const engineStatus={ok:true,consolidationTrigger:true,strategies:['agent_memory.consolidate']};
+    const r=await maybeConsolidate(client,config,{subjectId:'alice',now,engineStatus});
+    out[host].push([r.reason,r.count,observed.reason,observed.min_count]);
+  }
+}
+console.log(JSON.stringify(out));
+"""
+    times = [(now, 199), (late, 30)]
+    results = json.loads(subprocess.run(
+        ["node", "--input-type=module", "-e", js],
+        input=json.dumps([hosts, str(tmp_path), times]),
+        text=True, check=True, capture_output=True, cwd=ROOT,
+    ).stdout)
+    cfg = ClientConfig(
+        url="http://localhost:9123", key="test", subject="alice", profile="test",
+        client_config=tmp_path / "hermes" / "client.json",
+        plugin_config=tmp_path / "hermes" / "plugin.json",
+        consolidate_check_interval_ms=0,
+    )
+    results["hermes"] = []
+    store = FileConsolidationStore(cfg)
+    for at, count in times:
+        requests = []
+
+        def submit(*, auto_trigger, timeout):
+            requests.append(auto_trigger)
+            return {"task_ids": ["first"] if count >= auto_trigger["min_count"] else [],
+                    "pending_leaf_count": count}
+
+        response = maybe_consolidate(
+            SimpleNamespace(consolidate=submit), cfg, store=store, now_ms=at,
+            engine_status={"ok": True, "raw": {"consolidation_trigger": True}},
+        )
+        check, = requests
+        results["hermes"].append([response["reason"], response["count"],
+                                  check["reason"], check["min_count"]])
+    for host, sequence in results.items():
+        assert sequence == expected, host
