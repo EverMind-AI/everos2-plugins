@@ -156,7 +156,7 @@ export async function manageLocal({ args, cwd, projects, review, stop }, client,
     if (!dir || seen.has(dir.path)) stop("Choose separate folders inside this workspace. No symbolic links.");
     seen.add(dir.path);
     const facts = classify(dir.path, all, rows, target);
-    let status = facts.status;
+    const status = facts.status;
     if (discover) {
       locations.push({ path: relative, status });
       continue;
@@ -229,5 +229,10 @@ export async function manageLocal({ args, cwd, projects, review, stop }, client,
   }
   if (signal.aborted || !localLinks(client.linkDir, owner, { before: rows, after: next }))
     stop("Local links changed. Review again.");
-  return { status: unlink ? "unlinked" : "linked", locations: publicRows, existing_chats: "unchanged" };
+  // A local unlink can reveal an inherited link, a team anchor or a suggestion.
+  const committed = publicRows.map(row => ({
+    ...row,
+    status: classify(path.resolve(folder.path, row.path), all, next, target).status,
+  }));
+  return { status: unlink ? "unlinked" : "linked", locations: committed, existing_chats: "unchanged" };
 }

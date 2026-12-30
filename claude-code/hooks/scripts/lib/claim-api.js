@@ -40,8 +40,10 @@ export function pairingRequest(code, config, expected, env, deployment = cloudSe
     },
     invite: () => invitationPage(service, gateway, code, expected),
     url: (assistant, challenge, connected) => {
+      // The signed-in Web page resolves scoped requests from the opaque id.
+      // Keep label checks on receipts, but send display hints only on legacy links.
       const page = invitationPage(service, gateway, signIn || connectionRequest ? "assistant" : code,
-        expected, assistant + "." + challenge + (connected ? ".connected" : ""));
+        connectionRequest ? undefined : expected, assistant + "." + challenge + (connected ? ".connected" : ""));
       return connectionRequest ? page + "&connection_request_id=" + code : page;
     },
   };

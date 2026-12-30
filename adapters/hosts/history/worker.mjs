@@ -12,9 +12,12 @@ import { adapters } from "./transcripts.mjs";
 import { cliProjectContext, cliOffer, cliPreview, projectTool } from "../interaction/project-interaction.mjs";
 import { nativeChoice } from "../interaction/choice.mjs";
 import { PERSONAL_HISTORY, atomicJson, localTasks, preview, readJson, resume, start, status, taskContext } from "../../../core/history/import/tasks.mjs";
+import { importProject } from "../../../core/history/import/project-import.mjs";
 import { personalImport } from "../../../core/history/import/personal.mjs";
 import { uploadTask } from "../../../core/history/import/deliver.mjs";
 import { describeError } from "#everos/memory-client";
+import { hosts as historyRoots } from "./catalog.mjs";
+import { importMarker } from "#everos/session-store";
 
 const script = fileURLToPath(import.meta.url);
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
@@ -44,12 +47,12 @@ function acquire(context) {
   };
 }
 
-export function launch(context) {
+export function launch(context,projectImportId) {
   const log = path.join(context.dir, "worker.log");
   fs.mkdirSync(context.dir, { recursive: true, mode: 0o700 });
   const fd = fs.openSync(log, "a", 0o600);
   try {
-    const child = spawn(process.execPath, [script, "run", "--host", context.host], {
+    const child = spawn(process.execPath, [script, ...(projectImportId ? ["project-upload","--id",projectImportId] : ["run"]), "--host", context.host], {
       detached: true, stdio: ["ignore", "ignore", fd], env: process.env,
     });
     child.unref();
@@ -135,12 +138,25 @@ async function submit(context, register) {
   }
 }
 
+function commandContext(host, command, id) {
+  const context = taskContext(host);
+  // Codex sets PLUGIN_DATA for hooks but not for shell commands run by the skill.
+  // Only follow a marker for this request in the current Codex installation.
+  if (host !== "codex" || !["project-import", "project-upload"].includes(command) ||
+      process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || importMarker(context.config, host, id))
+    return context;
+  const dataDir = path.join(historyRoots.codex, "plugins", "data", "everos-everos2");
+  return importMarker({ dataDir }, host, id)
+    ? taskContext(host, { ...process.env, PLUGIN_DATA: dataDir })
+    : context;
+}
+
 async function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: {
+  const { values, positionals, tokens } = parseArgs({ tokens: true, allowPositionals: true, options: {
     host: { type: "string" }, space: { type: "string" }, source: { type: "string" }, workspace: { type: "string" }, days: { type: "string" }, scope: { type: "string" },
     locations: {type:"string"}, folders: {type:"string",multiple:true}, plan: { type: "string" }, description: { type: "string" }, approved: { type: "boolean" }, project: { type: "string" }, preview: { type: "string" }, numbers: { type: "string" }, choices: { type: "string" }, id: { type: "string" }, help: { type: "boolean" },
   } });
-  if (values.help) return { usage: "history.mjs project-context|project-info|preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; project-context or project-info --project ID [--space ID]; agent-preview (--workspace PATH | --locations 1,2 | --folders PATH [--folders PATH]) --days N (--approved or --project ID --scope SCOPE) [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE [--project ID]; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all registered history sources (SQLite and Zstandard logs)." };
+  if (values.help) return { usage: "history.mjs project-import --host HOST --id ID [--workspace PATH|.]; project-context|project-info|preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; project-context or project-info --project ID [--space ID]; agent-preview (--workspace PATH | --locations 1,2 | --folders PATH [--folders PATH]) --days N (--approved or --project ID --scope SCOPE) [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE [--project ID]; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all registered history sources (SQLite and Zstandard logs)." };
   if ((values.locations!==undefined || values.folders!==undefined) && (positionals[0]!=="agent-preview" || !values.project)) {
     throw new Error("Use locations only with an approved project review.");
   }
@@ -155,8 +171,16 @@ async function main() {
   }
   if (values.source !== undefined && (!["preview", "agent-preview"].includes(positionals[0]) ||
       !Object.hasOwn(adapters, values.source))) throw new Error("Choose a supported --source for preview or agent-preview.");
-  const context = taskContext(values.host);
+  if (["project-import", "project-upload"].includes(positionals[0])) {
+    const allowed = positionals[0] === "project-import" ? ["host","id","workspace"] : ["host","id"];
+    const options = tokens.filter(t => t.kind === "option").map(t => t.name);
+    if (positionals.length !== 1 || options.some(name => !allowed.includes(name)) || new Set(options).size !== options.length)
+      throw new Error("Use a single workspace only on project-import. The upload uses the confirmed scope.");
+  }
+  const context = commandContext(values.host, positionals[0], values.id);
   switch (positionals[0]) {
+    case "project-import": return importProject(context,values.id,{ask:nativeChoice,launch,workspace:values.workspace});
+    case "project-upload": return importProject(context,values.id,{background:true});
     case "project-context": return cliProjectContext(context, values.project, values.space);
     case "project-info": return cliOffer(context, values.project, Number(values.days ?? 5), values.space);
     case "agent-preview":

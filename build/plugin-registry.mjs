@@ -56,7 +56,7 @@ export const modules = {
   "core/connection": ["profile-policy.cjs", "switch-connection", "connection-policy", "connect", "connection-summary", "profile-menu", "profiles"],
   "core/onboarding": ["feedback-text", "onboarding-feedback", "browser-login", "browser-claim", "submit-review", "start-pairing", "redeem-invite", "join-transaction", "complete-invitation", "review-invitation", "handle-invitation", "invitation-setup", "claim-credential", "onboarding-outcome", "onboarding-tools", "private-input", "pending-join"],
   "core/project": ["anchors", "local-links", "project-init", "project-tools", "activity", "connectors", "introduction"],
-  "core/memory": ["capture-policy", "agent-memory", "agent-query", "compaction", "consolidate", "feedback", "generic-capture", "progress", "query", "recall", "recording", "session", "session-policy"],
+  "core/memory": ["capture-policy", "agent-memory", "agent-query", "compaction", "consolidate", "feedback", "generic-capture", "progress", "query", "project-summary", "recall", "recording", "session", "session-policy"],
   "core/history": ["history-owner", "sync-history"],
   "core/tools": ["invoke", "tool-access", "command-input", "commands", "session-project", "notice", "search", "workspace"],
   "ports": ["constants"],

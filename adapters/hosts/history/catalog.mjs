@@ -192,6 +192,7 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
   // No transcript snippets, titles or project files are returned at this stage.
   const locations = new Map();
   const locating = Number.isFinite(locationsSince);
+  const multiple = Array.isArray(workspace) || workspace instanceof Set;
   const found = new Map();
   const ambiguous = new Set();
   const missing = new Set();
@@ -208,7 +209,7 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
     const mtimeMs = Number.isFinite(meta.mtime) ? meta.mtime : stat.mtimeMs;
     const snapshotStamp = before ?? stamp({ ...meta, host, file });
     const previous = found.get(key);
-    if (Array.isArray(workspace) && previous && path.resolve(previous.cwd) !== path.resolve(meta.cwd)) {
+    if (multiple && previous && path.resolve(previous.cwd) !== path.resolve(meta.cwd)) {
       ambiguous.add(key);
       return;
     }
@@ -301,7 +302,7 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
         try {
           const mtime = fs.statSync(file).mtimeMs;
           if (locate && mtime < locationsSince) continue;
-          if (locate || (Array.isArray(workspace) && host !== "workbuddy")) {
+          if (locate || (multiple && host !== "workbuddy")) {
             const header = await metadata(host,file,false);
             if (locate) {
               if (validPathId(header?.id)) locate(header.id,header.cwd,mtime);

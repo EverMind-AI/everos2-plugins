@@ -1,10 +1,11 @@
 import { useChinese } from "./connection-summary.js";
 
-import { createChatReview } from "./chat-review.js";
+import { chatProjectTool, createChatReview } from "./chat-review.js";
 import { reviewProjectChoice } from "./workspace-review.js";
 
 export const mcpClient = {
   chatReview: createChatReview(),
+  projectTool: chatProjectTool,
   async projectDecline(result, prompt, signal) {
     // Codex may decline non-empty forms before displaying them. Never retry
     // a reasoned refusal or treat a bare decline as evidence of consent.

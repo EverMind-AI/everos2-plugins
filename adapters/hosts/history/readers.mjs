@@ -73,6 +73,7 @@ export async function readSnapshot(item, workspace, transcript, verifyDirectory)
   if (stamp(item) !== item.stamp) throw new Error("Transcript changed after preview. List it again.");
   if (Object.hasOwn(snapshots, reader)) {
     if (verifyDirectory && item.workspaces?.some(cwd => !within(workspace, cwd) || !verifyDirectory(cwd))) {
+      if (workspace instanceof Set) return null;
       throw new Error("Conversation spans another project.");
     }
     const scan = await snapshots[reader](item, workspace, { filterSetup: !!bindings[item.host]?.filterSetup });
@@ -94,6 +95,9 @@ export async function readSnapshot(item, workspace, transcript, verifyDirectory)
       // first one. Check structured metadata before conversion drops it.
       const cwd = row.type === "turn_context" || row.type === "session_meta" ? row.payload?.cwd : row.cwd;
       if (cwd && cwd !== item.cwd && (!within(workspace, cwd) || !verifyDirectory(cwd))) {
+        // Drop the entire mixed session. After approval its absence also
+        // invalidates the manifest, so a partial replacement cannot upload.
+        if (workspace instanceof Set) return null;
         throw new Error("Conversation spans another project.");
       }
       if (text && includesCredential(text)) throw new Error("Private setup conversation.");

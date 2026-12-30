@@ -27,6 +27,9 @@ const CURSOR_BOUNDARY_WARNING =
   "Cursor history import covers Cursor CLI sessions only (Cursor IDE state.vscdb and tool results are not included).";
 
 export function within(root, dir) {
+  // Project imports supply verified, exact session directories. Older
+  // review flows supply one or more recursive roots.
+  if (root instanceof Set) return root.has(dir);
   if (Array.isArray(root)) return root.some(folder => within(folder, dir));
   if (typeof dir !== "string" || !path.isAbsolute(dir)) return false;
   const target = fs.existsSync(dir) ? fs.realpathSync(dir) : path.resolve(dir);
@@ -200,15 +203,19 @@ export function discoverPi(roots, workspace, add, counters, recent = false, loca
       const file = path.join(dir, entry.name);
       try {
         const before = fileStamp(file);
-        if (locate) {
+        if (locate || workspace instanceof Set) {
           const fd = fs.openSync(file, "r");
           try {
             const buf = Buffer.alloc(65536);
             const line = buf.toString("utf8",0,fs.readSync(fd,buf,0,buf.length,0)).split("\n",1)[0];
             const header = JSON.parse(line);
-            if (header.type==="session" && validPathId(header.id)) locate(header.id,header.cwd,fs.fstatSync(fd).mtimeMs);
+            if (header.type !== "session" || !validPathId(header.id)) continue;
+            if (locate) {
+              locate(header.id, header.cwd, fs.fstatSync(fd).mtimeMs);
+              continue;
+            }
+            if (!within(workspace, header.cwd)) continue;
           } finally { fs.closeSync(fd); }
-          continue;
         }
         const parsed = parsePiTranscript(file);
         if (!parsed || !validPathId(parsed.header.id)) continue;
@@ -547,7 +554,7 @@ export function discoverDsh(roots, workspace, add, counters, recent = false, loc
           }
           try {
             const before = fileStamp(file);
-            const parsed = readDshLog(file, { headerOnly: !!locate || !recent });
+            const parsed = readDshLog(file, { headerOnly: !!locate || !recent || workspace instanceof Set });
             if (locate) { if (validPathId(parsed?.header.id)) locate(parsed.header.id,parsed.header.cwd,fs.statSync(file).mtimeMs); continue; }
             if (!parsed || !validPathId(parsed.header.id)) continue;
             let lastActivity = 0;

@@ -6,7 +6,7 @@ const requests = new WeakMap();
 const operations = [
   "linkDir", "server",
   "status", "openSession", "getSession", "getProject", "add", "consolidate",
-  "getTask", "createImport", "getImport", "listImports", "updateImport", "reportActivity", "endActivity",
+  "getTask", "projectImport", "createImport", "getImport", "listImports", "updateImport", "reportActivity", "endActivity",
   "navigation", "handoffTask", "search", "listMemories", "getProfile", "putDocument",
 ];
 

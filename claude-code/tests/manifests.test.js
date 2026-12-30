@@ -95,8 +95,13 @@ test("the marketplace lists this plugin as everos in marketplace everos2, at the
 
 test("the MCP adapter exposes exactly the capabilities of its own host", async () => {
   const { mcpClient } = await import("../hooks/scripts/lib/mcp-client.js");
-  assert.deepEqual(Object.keys(mcpClient).sort(), isCodex ? ["chatReview", "context", "formatUpdatedInput", "guardHandoff", "inspectHooks", "projectDecline", "requiresExplicitWrite"] : ["context", "guardHandoff", "presentStatus"]);
+  assert.deepEqual(Object.keys(mcpClient).sort(), isCodex ? ["chatReview", "context", "formatUpdatedInput", "guardHandoff", "inspectHooks", "projectDecline", "projectTool", "requiresExplicitWrite"] : ["context", "guardHandoff", "presentStatus"]);
   if (isCodex) {
+    const original = { name: "everos_project_init", inputSchema: { properties: { action: { enum: ["link_local"] } } } };
+    const schema = mcpClient.projectTool(original).inputSchema.properties;
+    assert.deepEqual(schema.action.enum, ["link_local", "request_link_local"]);
+    assert.equal(schema.preview.type, "string");
+    assert.deepEqual(original.inputSchema.properties.action.enum, ["link_local"]);
     assert.equal(typeof mcpClient.projectDecline, "function");
     assert.equal(typeof mcpClient.inspectHooks, "function");
     assert.equal(mcpClient.requiresExplicitWrite, true);

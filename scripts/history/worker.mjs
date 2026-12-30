@@ -84,7 +84,7 @@ var require_profile_store = __commonJS({
     var object = (v) => v && typeof v === "object" && !Array.isArray(v);
     var valid = (v) => object(v) && text(v.url) && text(v.key);
     var fields = ["url", "key", "subject", "space_id"];
-    var digest4 = (value) => createHash12("sha256").update(JSON.stringify(value)).digest("hex");
+    var digest5 = (value) => createHash12("sha256").update(JSON.stringify(value)).digest("hex");
     var clone = (value) => Object.assign(/* @__PURE__ */ Object.create(null), value);
     function nameOf(name) {
       if (!text(name) || name.trim() !== name || [...name].length > 128 || /[\p{C}\p{Z}]/u.test(name.replaceAll(" ", "")) || ["__proto__", "prototype", "constructor"].includes(name)) {
@@ -270,7 +270,7 @@ var require_profile_store = __commonJS({
       });
     }
     function fingerprint2(name, profile) {
-      return digest4([name, ...fields.map((k) => profile[k] || "")]);
+      return digest5([name, ...fields.map((k) => profile[k] || "")]);
     }
     function checkHost(host) {
       if (typeof host !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(host)) throw new Error("Invalid assistant.");
@@ -391,7 +391,7 @@ var require_profile_store = __commonJS({
     }
     function snapshot(data, host, name, prior = null) {
       const bound = data.assistants[host];
-      return digest4([bound || data.default, bound, data.profiles[name], data.profiles[bound || data.default], prior]);
+      return digest5([bound || data.default, bound, data.profiles[name], data.profiles[bound || data.default], prior]);
     }
     function write2(file, {
       url,
@@ -1358,6 +1358,47 @@ function recordTurnAuth(dataDir, hostSessionId, turnId, { privacyGen, connKey, d
 }
 var SUBAGENT_CLAIM_TTL_MS = 5 * 60 * 1e3;
 var SUBAGENT_CLAIM_EXPIRED_GRACE_MS = 24 * 60 * 60 * 1e3;
+function importMarker(config, host, id, marker) {
+  if (!config?.dataDir || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return null;
+  const dir = path.join(config.dataDir, "project-imports", host);
+  const file = path.join(dir, id + ".json");
+  if (marker) {
+    fs.mkdirSync(dir, { recursive: true, mode: 448 });
+    if (!atomicWrite(file, marker)) throw new Error("Could not persist the import binding.");
+    return marker;
+  }
+  if (!fs.existsSync(file)) return null;
+  return JSON.parse(fs.readFileSync(file, "utf8"));
+}
+async function withImportMarker(config, host, id, action) {
+  if (!config?.dataDir || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return;
+  const lock = path.join(config.dataDir, "project-imports", host, id + ".lock");
+  if (!acquireLock(lock, 0)) return;
+  try {
+    const marker = importMarker(config, host, id);
+    if (marker) return await action(marker);
+  } finally {
+    releaseLock(lock);
+  }
+}
+function pendingProjectImports(config, host, session, project) {
+  const dir = path.join(config.dataDir, "project-imports", host);
+  if (!fs.existsSync(dir)) return [];
+  const fingerprint2 = createHash("sha256").update(connectionKey(config)).digest("hex");
+  const matches = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith(".json")) continue;
+    const id = name.slice(0, -5);
+    try {
+      const m = importMarker(config, host, id);
+      if (!m || m.fingerprint !== fingerprint2 || m.expires <= Date.now()) continue;
+      if (project ? m.project === project && m.uploadFailed : m.ready && m.session === session)
+        matches.push({ ...m, id });
+    } catch {
+    }
+  }
+  return matches;
+}
 
 // clients/plugins/core/memory/agent-memory.js
 var AGENT_TYPE_SET = new Set(AGENT_MEMORY_TYPES);
@@ -3399,8 +3440,8 @@ function stableMessageId(prefix, seed) {
   if (clean2 && clean2.length <= MESSAGE_ID_MAX_LEN && /^[A-Za-z0-9._:-]+$/.test(clean2)) {
     return clean2;
   }
-  const digest4 = crypto.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
-  return `${prefix}_${digest4}`.slice(0, MESSAGE_ID_MAX_LEN);
+  const digest5 = crypto.createHash("sha256").update(`${prefix}:${clean2}`).digest("hex").slice(0, 32);
+  return `${prefix}_${digest5}`.slice(0, MESSAGE_ID_MAX_LEN);
 }
 function toEverosTurnMessages(rawMessages, { userId = "user", agentId = "agent", turnKey = "turn", baseTs, filterCleanup = true } = {}) {
   const out = [];
@@ -4974,8 +5015,8 @@ import { createHash as createHash5 } from "node:crypto";
 var AGENT_NAME2 = "hermes";
 var HERMES_MAX_CONTENT_CHARS = 25e4;
 function hermesStableId(prefix, seed) {
-  const digest4 = createHash5("sha256").update(`${prefix}:${seed}`, "utf8").digest("hex").slice(0, 32);
-  return `${prefix}_${digest4}`;
+  const digest5 = createHash5("sha256").update(`${prefix}:${seed}`, "utf8").digest("hex").slice(0, 32);
+  return `${prefix}_${digest5}`;
 }
 function hermesContentFingerprint(role, content, calls) {
   const h = createHash5("sha256");
@@ -5275,6 +5316,13 @@ function createClient(config) {
     },
     getTask(id, signal) {
       return call("GET", `/tasks/${encodeURIComponent(id)}`, void 0, signal);
+    },
+    projectImport(op, id, body, signal) {
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error("Invalid project import.");
+      if (op === "confirm") return call("POST", "/project-imports", { id, ...body }, signal);
+      if (!["open", "sources", "messages", "seal", "claim", "read"].includes(op)) throw new Error("Invalid project import operation.");
+      const action = ["claim", "read"].includes(op) ? "result/" + op : op;
+      return call("POST", "/project-imports/" + id + "/" + action, body, signal);
     },
     createImport(body, signal) {
       return call("POST", "/imports", body, signal);
@@ -5678,6 +5726,7 @@ var operations = [
   "add",
   "consolidate",
   "getTask",
+  "projectImport",
   "createImport",
   "getImport",
   "listImports",
@@ -7106,6 +7155,7 @@ var HERMES_MEMORY_CONTEXT_RE = /<\s*memory-context\s*>[\s\S]*?<\s*\/\s*memory-co
 var HERMES_EVEROS_MEMORY_RE = /<\s*everos_memory\s*>[\s\S]*?<\s*\/\s*everos_memory\s*>/gi;
 var CURSOR_BOUNDARY_WARNING = "Cursor history import covers Cursor CLI sessions only (Cursor IDE state.vscdb and tool results are not included).";
 function within(root, dir) {
+  if (root instanceof Set) return root.has(dir);
   if (Array.isArray(root)) return root.some((folder) => within(folder, dir));
   if (typeof dir !== "string" || !path8.isAbsolute(dir)) return false;
   const target = fs9.existsSync(dir) ? fs9.realpathSync(dir) : path8.resolve(dir);
@@ -7264,17 +7314,21 @@ function discoverPi(roots, workspace, add, counters, recent = false, locate) {
       const file = path8.join(dir, entry.name);
       try {
         const before = fileStamp(file);
-        if (locate) {
+        if (locate || workspace instanceof Set) {
           const fd = fs9.openSync(file, "r");
           try {
             const buf = Buffer.alloc(65536);
             const line = buf.toString("utf8", 0, fs9.readSync(fd, buf, 0, buf.length, 0)).split("\n", 1)[0];
             const header = JSON.parse(line);
-            if (header.type === "session" && validPathId(header.id)) locate(header.id, header.cwd, fs9.fstatSync(fd).mtimeMs);
+            if (header.type !== "session" || !validPathId(header.id)) continue;
+            if (locate) {
+              locate(header.id, header.cwd, fs9.fstatSync(fd).mtimeMs);
+              continue;
+            }
+            if (!within(workspace, header.cwd)) continue;
           } finally {
             fs9.closeSync(fd);
           }
-          continue;
         }
         const parsed = parsePiTranscript(file);
         if (!parsed || !validPathId(parsed.header.id)) continue;
@@ -7589,7 +7643,7 @@ function discoverDsh(roots, workspace, add, counters, recent = false, locate) {
           }
           try {
             const before = fileStamp(file);
-            const parsed = readDshLog(file, { headerOnly: !!locate || !recent });
+            const parsed = readDshLog(file, { headerOnly: !!locate || !recent || workspace instanceof Set });
             if (locate) {
               if (validPathId(parsed?.header.id)) locate(parsed.header.id, parsed.header.cwd, fs9.statSync(file).mtimeMs);
               continue;
@@ -9151,6 +9205,7 @@ function asArray(value) {
 async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts2, agentReview = false, locationsSince, excludeSession } = {}) {
   const locations2 = /* @__PURE__ */ new Map();
   const locating = Number.isFinite(locationsSince);
+  const multiple = Array.isArray(workspace) || workspace instanceof Set;
   const found = /* @__PURE__ */ new Map();
   const ambiguous = /* @__PURE__ */ new Set();
   const missing = /* @__PURE__ */ new Set();
@@ -9166,7 +9221,7 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
     const mtimeMs = Number.isFinite(meta.mtime) ? meta.mtime : stat.mtimeMs;
     const snapshotStamp = before ?? stamp({ ...meta, host, file });
     const previous = found.get(key);
-    if (Array.isArray(workspace) && previous && path10.resolve(previous.cwd) !== path10.resolve(meta.cwd)) {
+    if (multiple && previous && path10.resolve(previous.cwd) !== path10.resolve(meta.cwd)) {
       ambiguous.add(key);
       return;
     }
@@ -9271,7 +9326,7 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
         try {
           const mtime = fs10.statSync(file).mtimeMs;
           if (locate && mtime < locationsSince) continue;
-          if (locate || Array.isArray(workspace) && host !== "workbuddy") {
+          if (locate || multiple && host !== "workbuddy") {
             const header = await metadata(host, file, false);
             if (locate) {
               if (validPathId(header?.id)) locate(header.id, header.cwd, mtime);
@@ -9959,6 +10014,7 @@ async function readSnapshot(item, workspace, transcript, verifyDirectory) {
   if (stamp(item) !== item.stamp) throw new Error("Transcript changed after preview. List it again.");
   if (Object.hasOwn(snapshots, reader)) {
     if (verifyDirectory && item.workspaces?.some((cwd) => !within(workspace, cwd) || !verifyDirectory(cwd))) {
+      if (workspace instanceof Set) return null;
       throw new Error("Conversation spans another project.");
     }
     const scan2 = await snapshots[reader](item, workspace, { filterSetup: !!hosts[item.host]?.filterSetup });
@@ -9977,6 +10033,7 @@ async function readSnapshot(item, workspace, transcript, verifyDirectory) {
     if (verifyDirectory) {
       const cwd = row.type === "turn_context" || row.type === "session_meta" ? row.payload?.cwd : row.cwd;
       if (cwd && cwd !== item.cwd && (!within(workspace, cwd) || !verifyDirectory(cwd))) {
+        if (workspace instanceof Set) return null;
         throw new Error("Conversation spans another project.");
       }
       if (text && includesCredential(text)) throw new Error("Private setup conversation.");
@@ -10284,6 +10341,31 @@ function reviewSignature(facts, folder) {
     facts.pathFallback
   ]);
 }
+function selectableFolder(dir) {
+  if (typeof dir !== "string" || !path13.isAbsolute(dir) || /[\p{Cc}\p{Cf}]/u.test(dir) || includesCredential(dir))
+    return null;
+  const folder = localFolder(dir);
+  return folder && folder.path !== path13.dirname(folder.path) ? folder : null;
+}
+async function importDirectory(dir, client, projects, rows2, target) {
+  const folder = selectableFolder(dir);
+  if (!folder) throw new Error("Choose a readable workspace folder.");
+  const facts = classify(folder.path, projects, rows2, target);
+  if (["unknown", "conflict"].includes(facts.status) || !await permittedLocation(client, facts, deadline(1e4)))
+    throw new Error("This workspace folder is restricted, conflicting or unavailable.");
+  return {
+    folder,
+    checkout: facts.git ? facts.root : null,
+    // An inner Git directory can narrow an import but cannot bind its parent.
+    canLink: !facts.project && facts.root === folder.path
+  };
+}
+function importChild(selection, dir) {
+  if (!within(selection.folder.path, dir)) return null;
+  const child = selectableFolder(dir);
+  if (!child || !within(selection.folder.path, child.path)) return null;
+  return child;
+}
 async function projectWorkspace(context, me, client, project, scope, workspace, expected) {
   const { projects, target, rows: rows2 } = await projectLocationsForReview(context, me, client, project, scope);
   const inspect2 = directoryLookup(projects);
@@ -10303,9 +10385,9 @@ async function projectWorkspace(context, me, client, project, scope, workspace, 
   if (!workspace.length || new Set(workspace).size !== workspace.length) throw new Error("Select distinct project directories.");
   const roots = [];
   for (const dir of workspace) {
-    const folder = localFolder(dir);
+    const folder = selectableFolder(dir);
     const facts = classify(dir, projects, rows2, target);
-    if (!folder || folder.path !== dir || path13.dirname(dir) === dir || facts.root !== dir || ["unknown", "conflict"].includes(facts.status) || /[\p{Cc}\p{Cf}]/u.test(dir) || includesCredential(dir)) {
+    if (!folder || folder.path !== dir || facts.root !== dir || ["unknown", "conflict"].includes(facts.status)) {
       throw new Error("Choose readable repository roots or plain folders without conflicting assignments.");
     }
     const manual = !matchesProject(inspect2(dir), project);
@@ -11933,14 +12015,309 @@ async function dispatchReviews(context, project, rows2, background, experienceId
 // clients/plugins/adapters/hosts/history/worker.mjs
 import fs14 from "node:fs";
 import path19 from "node:path";
-import { randomUUID as randomUUID6 } from "node:crypto";
+import { randomUUID as randomUUID7 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { parseArgs as parseArgs2 } from "node:util";
 
+// clients/plugins/core/history/import/project-import.mjs
+import { randomUUID as randomUUID4 } from "node:crypto";
+function tuple(r) {
+  return [
+    r.session_id,
+    r.host,
+    r.mode,
+    r.position,
+    r.message_id,
+    r.mtime,
+    r.timestamp,
+    r.digest,
+    r.repository,
+    r.local
+  ];
+}
+function digest4(records) {
+  return hash(records.map(({ ref }) => tuple(ref)));
+}
+function inWindow(window, mtime) {
+  return Number.isSafeInteger(mtime) && mtime >= window.start && mtime < window.end;
+}
+function projectRows(window, item, state, messages, repository) {
+  const mtime = Math.trunc(item.mtime);
+  if (!inWindow(window, mtime) || state.upload === false || state.writeMode === "chat" || state.project?.id || state.initialProject || state.boundProject?.id || state.destination === "project")
+    return [];
+  const session_id = state.engineSessionId ?? sessionIdFor(item.id);
+  const result = [];
+  for (const [position, m] of messages.entries()) {
+    const { message_id, timestamp, role, tool_calls, tool_call_id } = m;
+    if (!Number.isSafeInteger(timestamp) || !message_id || !["user", "assistant", "tool"].includes(role) || m.attachments?.length || includesCredential(m) || isSetupMessage(m) || /EverOS-Project-Import:/.test(m.content ?? ""))
+      continue;
+    const content = m.content ?? "";
+    const calls2 = (tool_calls ?? []).map((c) => [c.id, c.function.name, c.function.arguments]);
+    const ref = {
+      session_id,
+      host: item.host,
+      mode: state.writeMode === "work" ? "work" : "auto",
+      position,
+      mtime,
+      message_id,
+      timestamp,
+      digest: hash([role, content, calls2, tool_call_id ?? null]),
+      repository,
+      local: !(state.wrote || state.hasEngineTurns || state.syncIntent)
+    };
+    result.push({
+      ref,
+      message: {
+        message_id,
+        timestamp,
+        role,
+        content,
+        tool_calls: tool_calls ?? [],
+        tool_call_id: tool_call_id ?? null
+      }
+    });
+  }
+  const calls = /* @__PURE__ */ new Map();
+  const completedCalls = /* @__PURE__ */ new Set();
+  for (const { message } of result) {
+    for (const call of message.tool_calls) calls.set(call.id, message);
+    if (message.role === "tool" && calls.has(message.tool_call_id)) completedCalls.add(message.tool_call_id);
+  }
+  const complete = (m) => m.tool_calls.every((c) => completedCalls.has(c.id));
+  return result.filter(
+    ({ message: m }) => m.role === "tool" ? completedCalls.has(m.tool_call_id) && complete(calls.get(m.tool_call_id)) : complete(m)
+  );
+}
+async function projectSource(context, window, client, directory) {
+  assertCurrent(context);
+  const me = await verifyDestination(context.config, { anchors: true });
+  if (!writable(me.projects.find((p) => p.id === window.project_id)))
+    throw new Error("No project write access.");
+  const projects = await projectLocations(client, me.projects, deadline(1e4));
+  const target = projects.find((p) => p.id === window.project_id);
+  const { rows: rows2 } = linkSnapshot(client, me);
+  const selection = directory === void 0 ? null : await importDirectory(directory, client, projects, rows2, target);
+  return { target, projects, rows: rows2, selection };
+}
+async function collectProject(context, window, client, snapshot, source) {
+  const { target, projects, rows: rows2, selection } = source ?? await projectSource(context, window, client);
+  const hosts3 = Object.keys(adapters);
+  const opts = { sourceRoots: context.sourceRoots, recent: true };
+  const { locations: locations2 } = await discover([], hosts3, { ...opts, locationsSince: window.start });
+  const roots = /* @__PURE__ */ new Map();
+  for (const { directory } of locations2) {
+    const child = selection && importChild(selection, directory);
+    if (selection && !child) continue;
+    const match = classify(directory, projects, rows2, target);
+    if (selection) {
+      if (["unknown", "conflict"].includes(match.status) || (match.git ? match.root : null) !== selection.checkout)
+        continue;
+    } else if (!["linked", "local_link"].includes(match.status) || match.project?.id !== target.id) {
+      continue;
+    }
+    if (!await permittedLocation(client, match, deadline(1e4))) continue;
+    const evidence = selection ? [selection.folder, child, match.hashes] : [match.hashes, match.local?.identity ?? null];
+    roots.set(directory, hash(evidence));
+  }
+  if (!roots.size) return [];
+  const workspace = new Set(roots.keys());
+  const { items } = await discover(workspace, hosts3, opts);
+  const records = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of items.sort((a, b) => a.key.localeCompare(b.key))) {
+    if (!roots.has(item.cwd) || includesCredential([item.title, item.snippet])) continue;
+    if (!/\.jsonl(?:\.zst)?$/i.test(item.file)) continue;
+    const selected = snapshot?.[hash(item.key)];
+    if (snapshot && !selected) continue;
+    const mtime = selected?.mtime ?? Math.trunc(activityMtime(item));
+    if (!inWindow(window, mtime)) continue;
+    const local = localState(item, context.config, { allowProject: false, sourceRoots: context.sourceRoots });
+    if (local.blocked) continue;
+    const scan = await readSnapshot(item, workspace, adapters[item.host].transcript, (cwd) => roots.has(cwd));
+    if (!scan) continue;
+    const state = {
+      ...local.state,
+      writeMode: local.state.writeMode ?? wantedWriteMode(context.config.memory)
+    };
+    const messages = snapshotMessages(
+      item,
+      scan,
+      state,
+      context.config,
+      state.engineLastSeq ?? 0,
+      state.engineSessionId ?? sessionIdFor(item.id),
+      readControl(local).aliases
+    );
+    const accepted = projectRows(
+      window,
+      { ...item, mtime },
+      state,
+      selected ? messages.slice(0, selected.through) : messages,
+      roots.get(item.cwd)
+    );
+    for (const row of accepted) row.fileKey = hash(item.key);
+    if (!accepted.length) continue;
+    const sid = accepted[0].ref.session_id;
+    if (seen.has(sid)) throw new Error("Ambiguous project session identity.");
+    seen.add(sid);
+    records.push(...accepted);
+  }
+  assertCurrent(context);
+  if (records.length > 2e4) throw new Error("Choose a shorter time range.");
+  return records;
+}
+async function chooseProject(config, window, records, ask, source) {
+  if (!records.length) return null;
+  const sessions = new Set(records.map((r) => r.ref.session_id)).size;
+  const zh = useChinese(config);
+  const name = source ? projectLabel(source.target) : window.project_id;
+  const folder = source?.selection?.folder.path;
+  const scope = folder ? zh ? `\u4EC5\u9650 ${folder} \u53CA\u5176\u666E\u901A\u5B50\u76EE\u5F55\uFF0C\u4E0D\u542B\u5D4C\u5957\u4ED3\u5E93\u3002
+` : `Only ${folder} and ordinary subfolders, excluding nested repositories.
+` : "";
+  const ok = await askPerson(ask, {
+    question: zh ? `${scope}\u627E\u5230\u6700\u8FD1 ${window.days} \u5929\u66F4\u65B0\u8FC7\u7684 ${sessions} \u6BB5\u5BF9\u8BDD\uFF0C\u5171 ${records.length} \u6761\u6D88\u606F\u3002\u786E\u8BA4\u6574\u6BB5\u5BFC\u5165\u5230\u300C${name}\u300D\u5417\uFF1F` : `${scope}Found ${sessions} chats updated in the last ${window.days} days, with ${records.length} messages. Import the entire chats into \u201C${name}\u201D?`,
+    label: zh ? "\u5BFC\u5165\u9879\u76EE\u5BF9\u8BDD" : "Import project chats",
+    choices: zh ? ["\u786E\u8BA4\u5BFC\u5165", "\u53D6\u6D88"] : ["Import", "Cancel"]
+  });
+  return ok ? { confirmation_id: randomUUID4(), count: records.length, manifest_digest: digest4(records) } : null;
+}
+async function sendProject(send, receipt2, records) {
+  if (!receipt2 || receipt2.manifest_digest !== digest4(records))
+    throw new Error("Project history changed. Start again.");
+  const { confirmation_id, count, manifest_digest, replaces } = receipt2;
+  const confirmed = await send("confirm", { confirmation_id, count, manifest_digest, replaces });
+  if (confirmed.state !== "uploading") return confirmed;
+  let missing;
+  for (let offset = 0; offset < records.length; offset += 200) {
+    const page = await send("sources", {
+      offset,
+      sources: records.slice(offset, offset + 200).map((r) => r.ref)
+    });
+    missing = page.missing;
+  }
+  if (!Array.isArray(missing)) throw new Error("Incomplete project import response.");
+  for (let i = 0; i < missing.length; i += 20) {
+    const messages = missing.slice(i, i + 20).map((index) => {
+      if (!Number.isInteger(index) || !records[index]?.ref.local)
+        throw new Error("Unexpected request for a private message.");
+      return { index, message: records[index].message };
+    });
+    await send("messages", { messages });
+  }
+  return send("seal", {});
+}
+async function importProject(context, id, { ask, launch: launch2, workspace, background = false } = {}) {
+  const { config, host } = context;
+  const origin = importMarker(config, host, id);
+  if (!origin || origin.expires < Date.now() || context.currentSession && origin.session !== context.currentSession)
+    throw new Error("Send the project import prompt in the original connected assistant.");
+  if (!background && (origin.needsWorkspace && workspace === void 0 || workspace === "." && !origin.cwd))
+    throw new Error(
+      "Specify the requested workspace folder before importing. Do not search other locations."
+    );
+  const directory = workspace === "." ? origin.cwd : workspace;
+  const active = readStateDetail(config.dataDir, origin.session);
+  if (!active.ok || !active.state.upload || active.state.targetPaused || active.state.autoPaused)
+    throw new Error("Recording is unavailable for this session.");
+  const binding = hash([importDeviceId(context), host, origin.session, context.fingerprint, id]);
+  const file = manifestPath(context, "project", id);
+  const client = createClient2(config);
+  let sealing = false;
+  const send = async (op, details2 = {}) => {
+    if (op === "seal") sealing = true;
+    for (let attempt = 0; ; attempt++) {
+      assertCurrent(context);
+      try {
+        return await client.projectImport(op, id, { binding, ...details2 }, deadline(3e4));
+      } catch (error) {
+        if (attempt >= 2 || serviceFailure(error) !== "limited" && writeRejected(error)) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+      }
+    }
+  };
+  const run3 = async () => {
+    const window = await send("open");
+    if (window.id !== id || !window.project_id || !(window.days >= 1 && window.days <= 7) || window.end - window.start !== window.days * 864e5)
+      throw new Error("Invalid project import window.");
+    if (background) {
+      if (window.project_id !== origin.project) throw new Error("Project changed.");
+      if (["processing", "ready", "partial", "failed"].includes(window.state)) return window;
+      if (window.state !== "scanning") throw new Error("Please start a new import.");
+      const receipt3 = readJson(file);
+      if (!receipt3.snapshot) throw new Error("Missing project snapshot.");
+      if (origin.scoped && !receipt3.directory) throw new Error("Missing confirmed workspace folder.");
+      const source2 = await projectSource(context, window, client, receipt3.directory);
+      const records2 = await collectProject(context, window, client, receipt3.snapshot, source2);
+      return sendProject(send, receipt3, records2);
+    }
+    if (origin.phase || hasCheckpoint(file) || window.state !== "scanning")
+      return { state: origin.phase ?? window.state };
+    const source = await projectSource(context, window, client, directory);
+    const records = await collectProject(context, window, client, void 0, source);
+    if (!records.length) return { state: "empty" };
+    const receipt2 = await chooseProject(config, window, records, ask, source);
+    if (!receipt2) return { state: "cancelled" };
+    assertCurrent(context);
+    const snapshot = {};
+    for (const { ref, fileKey } of records)
+      snapshot[fileKey] = { mtime: ref.mtime, through: ref.position + 1 };
+    const replaces = pendingProjectImports(config, host, null, window.project_id).slice(-32).map(({ id: id2, binding: binding2 }) => ({ id: id2, binding: binding2 }));
+    const selected = source.selection?.folder.path;
+    atomicJson(file, { ...receipt2, snapshot, replaces, directory: selected });
+    const queued = {
+      session: origin.session,
+      expires: origin.expires,
+      scoped: Boolean(selected),
+      project: window.project_id,
+      binding,
+      fingerprint: context.fingerprint,
+      phase: "queued",
+      ready: false
+    };
+    importMarker(config, host, id, queued);
+    try {
+      await launch2(context, id);
+    } catch {
+      importMarker(config, host, id, { ...queued, phase: "failed", uploadFailed: true, ready: true });
+      return { state: "failed" };
+    }
+    const offer = source.selection?.canLink && {
+      action: "link_local",
+      project_id: window.project_id,
+      cwd: selected
+    };
+    return { state: "queued", ...offer && { link_offer: offer } };
+  };
+  if (!background) return run3();
+  const uploaded = await withImportMarker(config, host, id, async (marker) => {
+    if (marker.phase !== "queued" || marker.binding !== binding || marker.fingerprint !== context.fingerprint)
+      return { state: marker.phase ?? "inactive" };
+    const save = (change) => importMarker(config, host, id, { ...marker, ...change });
+    save({ phase: "uploading" });
+    try {
+      const result = await run3();
+      if (!["processing", "ready", "partial", "failed"].includes(result.state))
+        throw new Error("Project import was not submitted.");
+      save({ ready: true, phase: "submitted" });
+      return { state: result.state };
+    } catch {
+      save({
+        ready: true,
+        phase: sealing ? "checking" : "failed",
+        uploadFailed: !sealing,
+        verifySeal: sealing
+      });
+      return { state: sealing ? "checking" : "failed" };
+    }
+  });
+  return uploaded ?? { state: "busy" };
+}
+
 // clients/plugins/core/history/import/personal.mjs
 import path18 from "node:path";
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 function personalDirectory(projects) {
   const inspect2 = directoryLookup(projects);
   return (cwd) => {
@@ -12004,7 +12381,7 @@ async function personalImport({ host, fingerprint: fingerprint2, origin }, reply
   if (!active() || !entries.length) return;
   for (let offset = 0; offset < entries.length; offset += MAX_SESSIONS) {
     saveTask(ctx, {
-      id: randomUUID4(),
+      id: randomUUID5(),
       host,
       fingerprint: fingerprint2,
       owner: historyOwner(config.url, me),
@@ -12018,7 +12395,7 @@ async function personalImport({ host, fingerprint: fingerprint2, origin }, reply
 }
 
 // clients/plugins/core/history/import/deliver.mjs
-import { randomUUID as randomUUID5 } from "node:crypto";
+import { randomUUID as randomUUID6 } from "node:crypto";
 function restoreBinding(context, item, previous) {
   if (!previous) return;
   const current = connectionKey(context.config);
@@ -12066,7 +12443,7 @@ async function uploadTask(context, file, task, lifetime) {
         generation: task.generation,
         revision: task.revision + 1,
         worker_id: task.worker_id,
-        report_id: randomUUID5(),
+        report_id: randomUUID6(),
         ...fields
       };
       task.pending_report = input;
@@ -12102,7 +12479,7 @@ async function uploadTask(context, file, task, lifetime) {
   if (personal && (current.days !== PERSONAL_HISTORY || current.sessions.length !== task.entries.length)) {
     throw new Error("Cannot verify the personal history batch.");
   }
-  task.worker_id = randomUUID5();
+  task.worker_id = randomUUID6();
   task.generation = current.generation;
   task.revision = 0;
   await send("claim", { revision: 0 });
@@ -12298,7 +12675,7 @@ var alive = (pid) => {
 function acquire(context) {
   fs14.mkdirSync(context.dir, { recursive: true, mode: 448 });
   const lock = path19.join(context.dir, "worker.lock");
-  const token = randomUUID6();
+  const token = randomUUID7();
   try {
     const fd = fs14.openSync(lock, "wx", 384);
     fs14.writeFileSync(fd, JSON.stringify({ pid: process.pid, token }));
@@ -12325,12 +12702,12 @@ function acquire(context) {
     }
   };
 }
-function launch(context) {
+function launch(context, projectImportId) {
   const log = path19.join(context.dir, "worker.log");
   fs14.mkdirSync(context.dir, { recursive: true, mode: 448 });
   const fd = fs14.openSync(log, "a", 384);
   try {
-    const child = spawn(process.execPath, [script, "run", "--host", context.host], {
+    const child = spawn(process.execPath, [script, ...projectImportId ? ["project-upload", "--id", projectImportId] : ["run"], "--host", context.host], {
       detached: true,
       stdio: ["ignore", "ignore", fd],
       env: process.env
@@ -12426,8 +12803,15 @@ async function submit(context, register) {
     release();
   }
 }
+function commandContext(host, command, id) {
+  const context = taskContext(host);
+  if (host !== "codex" || !["project-import", "project-upload"].includes(command) || process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || importMarker(context.config, host, id))
+    return context;
+  const dataDir = path19.join(hosts2.codex, "plugins", "data", "everos-everos2");
+  return importMarker({ dataDir }, host, id) ? taskContext(host, { ...process.env, PLUGIN_DATA: dataDir }) : context;
+}
 async function main() {
-  const { values, positionals } = parseArgs2({ allowPositionals: true, options: {
+  const { values, positionals, tokens } = parseArgs2({ tokens: true, allowPositionals: true, options: {
     host: { type: "string" },
     space: { type: "string" },
     source: { type: "string" },
@@ -12446,7 +12830,7 @@ async function main() {
     id: { type: "string" },
     help: { type: "boolean" }
   } });
-  if (values.help) return { usage: "history.mjs project-context|project-info|preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; project-context or project-info --project ID [--space ID]; agent-preview (--workspace PATH | --locations 1,2 | --folders PATH [--folders PATH]) --days N (--approved or --project ID --scope SCOPE) [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE [--project ID]; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all registered history sources (SQLite and Zstandard logs)." };
+  if (values.help) return { usage: "history.mjs project-import --host HOST --id ID [--workspace PATH|.]; project-context|project-info|preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; project-context or project-info --project ID [--space ID]; agent-preview (--workspace PATH | --locations 1,2 | --folders PATH [--folders PATH]) --days N (--approved or --project ID --scope SCOPE) [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE [--project ID]; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all registered history sources (SQLite and Zstandard logs)." };
   if ((values.locations !== void 0 || values.folders !== void 0) && (positionals[0] !== "agent-preview" || !values.project)) {
     throw new Error("Use locations only with an approved project review.");
   }
@@ -12460,8 +12844,18 @@ async function main() {
     throw new Error("This command cannot override the project.");
   }
   if (values.source !== void 0 && (!["preview", "agent-preview"].includes(positionals[0]) || !Object.hasOwn(adapters, values.source))) throw new Error("Choose a supported --source for preview or agent-preview.");
-  const context = taskContext(values.host);
+  if (["project-import", "project-upload"].includes(positionals[0])) {
+    const allowed = positionals[0] === "project-import" ? ["host", "id", "workspace"] : ["host", "id"];
+    const options = tokens.filter((t) => t.kind === "option").map((t) => t.name);
+    if (positionals.length !== 1 || options.some((name) => !allowed.includes(name)) || new Set(options).size !== options.length)
+      throw new Error("Use a single workspace only on project-import. The upload uses the confirmed scope.");
+  }
+  const context = commandContext(values.host, positionals[0], values.id);
   switch (positionals[0]) {
+    case "project-import":
+      return importProject(context, values.id, { ask: nativeChoice, launch, workspace: values.workspace });
+    case "project-upload":
+      return importProject(context, values.id, { background: true });
     case "project-context":
       return cliProjectContext(context, values.project, values.space);
     case "project-info":
@@ -12563,6 +12957,8 @@ export {
   hermesStamp,
   hermesTranscript,
   hosts2 as hosts,
+  importChild,
+  importDirectory,
   importQuestion,
   inReview,
   inspectDirectory,

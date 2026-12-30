@@ -1,3 +1,4 @@
+import { rememberImport, projectSummary } from "./project-summary.js";
 import { sessionEvent } from "./host-input.js";
 import { approvalReminder } from "./pending-join.js";
 import { consumePrivateInput, consumeProjectReply, privateInput, invitationForAssistant } from "./private-input.js";
@@ -307,7 +308,32 @@ function takeLiveWork({ config, sessionId, connKey }) {
  * AgentMemory version keys inside the state lock after verifying upload,
  * privacy, compaction, and connection generations did not change.
  */
-export async function recall(input, { config, debug, injectContext = true, prepareContext }) {
+export async function recall(input, options) {
+  const event=sessionEvent(input);
+  const config=options.config;
+  try {
+    if (rememberImport(config,AGENT_NAME,event)) {
+      if (event.id) recordTurnAuth(config.dataDir,event.id,event.turn,{denied:true,protect:true});
+      return undefined;
+    }
+  } catch { return undefined; }
+  const result=await recallMemory(input,options);
+  if (result?.stop || !event.primary || parseCommand(event.prompt) || setupRequest(event.prompt) ||
+      config?.needsApproval || config?.profileError || privateInput(event.prompt)) return result;
+  try {
+    const notice = await projectSummary(config, AGENT_NAME, event, options.separateProjectContext);
+    if (notice) {
+      const merged = { ...result };
+      for (const [field, text] of Object.entries(notice)) {
+        if (text) merged[field] = [result?.[field], text].filter(Boolean).join("\n");
+      }
+      return merged;
+    }
+  } catch { /* An unavailable summary never interferes with recall. */ }
+  return result;
+}
+
+async function recallMemory(input, { config, debug, injectContext = true, prepareContext }) {
   const startedAt = Date.now();
   const event = sessionEvent(input);
   const prompt = event.prompt;

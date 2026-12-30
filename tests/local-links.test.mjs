@@ -87,7 +87,9 @@ test("team Git routes automatically, source hints need private consent, unlink k
   assert.equal(await where("server"), null);
   assert.equal((await apply("link_local", "server", undefined, async () => 1)).status, "cancelled");
   assert.equal(await where("server"), null);
-  assert.equal((await apply("link_local", "server")).status, "linked");
+  const linked = await apply("link_local", "server");
+  assert.equal(linked.status, "linked");
+  assert.equal(linked.locations[0].status, "local_link");
   assert.equal((await where("server")).id, "P");
   assert.equal((await status()).folder, "local_link");
   me.space_id = "other";
@@ -96,7 +98,9 @@ test("team Git routes automatically, source hints need private consent, unlink k
   me.subject.id = "someone";
   assert.equal(await where("server"), null);
   me.subject.id = "member";
-  assert.equal((await apply("unlink_local", "server")).status, "unlinked");
+  const unlinked = await apply("unlink_local", "server");
+  assert.equal(unlinked.status, "unlinked");
+  assert.equal(unlinked.locations[0].status, "candidate");
   assert.equal(await where("server"), null);
   assert.ok(
     calls.every(
@@ -115,7 +119,12 @@ test("bounded discovery, selected roots only, plain descendants stop at a nested
   assert.equal(list.repositories.find((r) => r.path === "server").status, "candidate");
   for (const invalid of [["../"], ["alias"], ["server", "bad"]])
     assert.equal((await run("link_local", "", invalid)).ok, false);
-  assert.equal((await apply("link_local", "", ["web", "mobile", "docs"])).status, "linked");
+  const selection = ["web", "mobile", "docs"];
+  const preview = await run("link_local", "", selection);
+  assert.deepEqual(preview.plan.locations.map(l => l.status), ["linked", "unlinked", "unlinked"]);
+  const linked = await apply("link_local", "", selection);
+  assert.equal(linked.status, "linked");
+  assert.deepEqual(linked.locations.map(l => l.status), ["linked", "local_link", "local_link"]);
   assert.equal((await where("mobile")).id, "P");
   assert.equal((await where("docs/sub")).id, "P");
   assert.equal(await where("docs/test"), null);
@@ -194,4 +203,54 @@ test("macOS system path aliases agree for daily routing and a competing project 
   assert.equal((await where("docs"))?.id, "P");
   me.projects.push({ id: "Q", access: "member", anchors: [{ kind: "path", value: canonical }] });
   assert.equal(await where("docs"), undefined);
+});
+
+test("Codex requests a link choice without writing, then consumes one verified reply", async t => {
+  const { createChatReview } = await import("../codex/hooks/scripts/lib/chat-review.js");
+  const { rememberPrompt } = await import("../codex/hooks/scripts/lib/state.js");
+  const { dir, config, where } = fixture(t);
+  const review = createChatReview();
+  const base = { project_id: "P", cwd: dir("docs") };
+  const call = (args, turn, input) => {
+    if (input) rememberPrompt(config.dataDir, "setup", turn, input);
+    return review({ name: "everos_project_init", config, args, session: "setup", turn, cwd: base.cwd },
+      (ask, normalized = args) => runWorkspaceTool("everos_project_init", normalized, {
+        config, cwd: base.cwd, sessionId: "setup", ask,
+      }));
+  };
+  const plan = JSON.parse((await call({ ...base, action: "link_local" }, "plan")).text);
+  assert.ok(plan.preview);
+  assert.equal(plan.confirm, undefined);
+  assert.equal(plan.plan.locations[0].status, "unlinked");
+  const request = { ...base, action: "request_link_local", preview: plan.preview };
+  const apply = { ...base, action: "link_local", confirm: plan.preview };
+  assert.equal((await call(apply, "no-request")).ok, false);
+  assert.equal((await call({ ...request, confirm: plan.preview }, "combined")).ok, false);
+  const begin = async turn => {
+    const response = await call(request, turn);
+    assert.equal(response.ok, true, response.text);
+    const prompt = JSON.parse(response.text);
+    assert.equal(prompt.status, "awaiting_user_reply");
+    assert.match(prompt.next, /link_local/);
+    return prompt.reply.zh;
+  };
+  const first = await begin("start");
+  assert.equal(await begin("repeat"), first);
+  await call(request, "still-request", first);
+  assert.equal(await where("docs"), null);
+  assert.equal(JSON.parse((await call(apply, "deny", "取消")).text).status, "cancelled");
+  assert.equal(await where("docs"), null);
+  await begin("invalid");
+  assert.equal((await call(apply, "guess", "同意")).ok, false);
+  assert.equal(await where("docs"), null);
+  const stale = await begin("stale");
+  assert.equal((await call({ ...apply, cwd: dir("mobile") }, "moved", stale)).ok, false);
+  assert.equal(await where("mobile"), null);
+  const choice = await begin("last");
+  assert.equal(await where("docs"), null);
+  const result = await call(apply, "reply", choice);
+  assert.equal(result.ok, true, result.text);
+  assert.equal(JSON.parse(result.text).locations[0].status, "local_link");
+  assert.equal((await where("docs")).id, "P");
+  assert.equal((await call(apply, "replay", choice)).ok, false);
 });

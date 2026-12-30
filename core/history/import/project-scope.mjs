@@ -126,6 +126,36 @@ export function reviewSignature(facts, folder) {
     facts.project?.id, facts.local ?? null, facts.pathFallback]);
 }
 
+function selectableFolder(dir) {
+  if (typeof dir !== "string" || !path.isAbsolute(dir) || /[\p{Cc}\p{Cf}]/u.test(dir) || includesCredential(dir))
+    return null;
+  const folder = localFolder(dir);
+  return folder && folder.path !== path.dirname(folder.path) ? folder : null;
+}
+
+// Keep the user's explicit choice separate from the live folder links.
+// A same-project link may be added while a confirmed upload is in flight.
+export async function importDirectory(dir, client, projects, rows, target) {
+  const folder = selectableFolder(dir);
+  if (!folder) throw new Error("Choose a readable workspace folder.");
+  const facts = classify(folder.path, projects, rows, target);
+  if (["unknown", "conflict"].includes(facts.status) || !await permittedLocation(client, facts, deadline(10000)))
+    throw new Error("This workspace folder is restricted, conflicting or unavailable.");
+  return {
+    folder,
+    checkout: facts.git ? facts.root : null,
+    // An inner Git directory can narrow an import but cannot bind its parent.
+    canLink: !facts.project && facts.root === folder.path,
+  };
+}
+
+export function importChild(selection, dir) {
+  if (!within(selection.folder.path, dir)) return null;
+  const child = selectableFolder(dir);
+  if (!child || !within(selection.folder.path, child.path)) return null;
+  return child;
+}
+
 // The single-directory API retains its historical Git-only guarantee. The
 // multi-root API requires a separate private review of the exact folders.
 export async function projectWorkspace(context, me, client, project, scope, workspace, expected) {
@@ -147,10 +177,9 @@ export async function projectWorkspace(context, me, client, project, scope, work
   if (!workspace.length || new Set(workspace).size !== workspace.length) throw new Error("Select distinct project directories.");
   const roots = [];
   for (const dir of workspace) {
-    const folder = localFolder(dir);
+    const folder = selectableFolder(dir);
     const facts = classify(dir,projects,rows,target);
-    if (!folder || folder.path!==dir || path.dirname(dir)===dir || facts.root!==dir ||
-        ["unknown","conflict"].includes(facts.status) || /[\p{Cc}\p{Cf}]/u.test(dir) || includesCredential(dir)) {
+    if (!folder || folder.path!==dir || facts.root!==dir || ["unknown","conflict"].includes(facts.status)) {
       throw new Error("Choose readable repository roots or plain folders without conflicting assignments.");
     }
     const manual = !matchesProject(inspect(dir),project);

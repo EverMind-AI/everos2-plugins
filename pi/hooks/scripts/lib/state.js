@@ -638,3 +638,51 @@ export function consumeSubagentBridgeCall(dataDir, { session = null, tool, args 
   }
   return null;
 }
+
+// Only the primary input hook can register the initiating host/session.
+// No connection link, transcript or user prompt is stored in this directory.
+export function importMarker(config, host, id, marker) {
+  if (!config?.dataDir || typeof id!=="string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return null;
+  const dir=path.join(config.dataDir, "project-imports",host);
+  const file=path.join(dir,id+".json");
+  if (marker) {
+    fs.mkdirSync(dir,{recursive:true,mode:0o700});
+    if (!atomicWrite(file,marker)) throw new Error("Could not persist the import binding.");
+    return marker;
+  }
+  if (!fs.existsSync(file)) return null;
+  return JSON.parse(fs.readFileSync(file,"utf8"));
+}
+
+// No wait: concurrent hooks must not delay the user's current task.
+export async function withImportMarker(config, host, id, action) {
+  if (!config?.dataDir || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return;
+  const lock = path.join(config.dataDir, "project-imports", host, id + ".lock");
+  if (!acquireLock(lock, 0)) return;
+  try {
+    const marker = importMarker(config, host, id);
+    if (marker) return await action(marker);
+  } finally {
+    releaseLock(lock);
+  }
+}
+
+export function pendingProjectImports(config,host,session,project) {
+  const dir=path.join(config.dataDir,"project-imports",host);
+  if (!fs.existsSync(dir)) return [];
+  const fingerprint=createHash("sha256").update(connectionKey(config)).digest("hex");
+  const matches=[];
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith(".json")) continue;
+    const id=name.slice(0,-5);
+    try {
+      const m = importMarker(config, host, id);
+      if (!m || m.fingerprint !== fingerprint || m.expires <= Date.now()) continue;
+      if (project ? (m.project === project && m.uploadFailed) : (m.ready && m.session === session))
+        matches.push({ ...m, id });
+    } catch {
+      // A damaged marker must not hide results from other batches.
+    }
+  }
+  return matches;
+}
