@@ -1,7 +1,6 @@
 import { invitationSetup, setupMessage } from "./invitation-setup.js";
-import { startPersonal } from "#everos/installation";
 import { HISTORY_IMPORT } from "../../ports/constants.js";
-import { connectionAction, digest, reservePersonal, claimWelcome, hasIntroduction, originalConversation, sessionOrigin } from "./pending-join.js";
+import { connectionAction, claimWelcome, hasIntroduction, originalConversation, sessionOrigin } from "./pending-join.js";
 import { projectSources } from "#everos/projects";
 import { projectRead } from "../project/project-tools.js";
 import { connectionKey } from "#everos/session-store";
@@ -195,14 +194,10 @@ async function readWelcome(config, me, scope, projectId, sessionId, observed, se
 // A first-use result contains only verified work and actionable restrictions.
 // Explicit status queries retain the full diagnostic report.
 export function firstUseReply(runtime, restriction, zh) {
-  const { personal, welcome, setup } = runtime;
-  if (personal && welcome || runtime.application_notice) return;
-  if (!personal && !welcome && !runtime.space_action) return;
+  const { welcome, setup } = runtime;
+  if (runtime.application_notice || (!welcome && !runtime.space_action)) return;
   const reply = { connection:"verified", version:runtime.version };
-  if (personal) {
-    reply.personal = personal;
-    reply.message = zh ? "已连接到你的个人记忆空间。" : "Your personal memory space is connected.";
-  } else if (!welcome) {
+  if (!welcome) {
     reply.space_action = runtime.space_action;
     reply.message = runtime.space_action === "joined"
       ? (zh ? "已加入指定的记忆空间，当前助手已连接。" : "Joined the requested memory space and connected this assistant.")
@@ -229,21 +224,6 @@ export function firstUseReply(runtime, restriction, zh) {
   return reply;
 }
 
-export async function firstPersonal(config,me,sessionId,env) {
-  if (!HISTORY_IMPORT || !sameIdentity(config,me) || !verifiedProjects(me) ||
-      !sessionOrigin(sessionId) || !await reservePersonal(config,sessionId)) return;
-  const binding = {host:config.assistant, origin:sessionOrigin(sessionId), fingerprint:digest(connectionKey(config))};
-  const result = await startPersonal(binding,env).catch(()=>null);
-  if (!config.isCurrent()) return;
-  const status = result?.source_status;
-  if (status === "ready" && result.excerpts?.length && !includesCredential(result)) {
-    return {source_status:status, excerpts:result.excerpts,
-      guidance:"Use the connection message first. Mention recent work only if these excerpts provide useful, relevant context. They do not prove history completion or recall. Explain memory only as stated in the message."};
-  }
-  return status === "empty" ? {source_status:status,guidance:"No eligible past conversations. Use the connection message. Do not ask for a test message."}
-    : {source_status:"unavailable",guidance:"Could not read past conversations yet. Do not imply there are none. Continue work normally."};
-}
-
 export async function joinOutcome(result, { env = process.env, sessionId, cwd, action, browser, view, zh } = {}) {
   if (result.reviewUrl) await presentReview(result, env, browser, undefined, {view, zh});
   const data = result.data;
@@ -259,11 +239,6 @@ export async function joinOutcome(result, { env = process.env, sessionId, cwd, a
         result.setup = setup;
         result.message += "\n" + setupMessage(setup, useChinese(config, env));
       }
-    }
-    if (!data.project_id) {
-      const summary = await firstPersonal(config,me,sessionId,env);
-      if (summary && view) result.personal = summary;
-      if (summary) result.message += "\n" + JSON.stringify({personal:summary});
     }
     const checked = await welcome(config, me, scope, data.project_id, sessionId, undefined, result.setup);
     if (Object.keys(checked).length && !includesCredential(checked)) {

@@ -25,7 +25,8 @@ control. Keep the original pairing URL private. Follow CONNECT.md step 4.
 Use the latest result. Leave browser confirmation to the person and track
 admin approval yourself. For pending personal confirmation, invite a reply
 like “I’ve confirmed” or “连接好了” to check the result once in this chat.
-The reply cannot grant access. On verified access, use the supplied `personal`
-or `welcome` guidance once. Distinguish this chat's destination from folder
+The reply cannot grant access. A connection or invitation never starts a
+history search. Use the personal import instructions in `import-history`
+only on a direct request. On verified project access, use `welcome` once. Distinguish this chat's destination from folder
 links for new chats. Use the supplied memory message in the user’s language. Skip
 diagnostics and unrelated project options for a personal space.

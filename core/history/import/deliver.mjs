@@ -11,7 +11,7 @@ import { createClient, deadline, describeError } from "#everos/memory-client";
 import { applyConnectionScope, connectionKey, mutateState, readStateDetail, sessionIdFor } from "#everos/session-store";
 import { atomicJson } from "#everos/history-store";
 import { belongsToProject, checkSelection, inReview, projectWorkspace } from "./project-scope.mjs";
-import { PERSONAL_HISTORY, hash, taskContext, registerTask } from "./tasks.mjs";
+import { requireConfirmedScope, hash, taskContext } from "./tasks.mjs";
 import { localState, readSnapshot, verifyDestination } from "./transfer.mjs";
 import { personalDirectory, validPersonalEntry } from "./personal.mjs";
 import { historyOwner } from "../history-owner.js";
@@ -37,17 +37,18 @@ function restoreBinding(context, item, previous) {
 }
 
 export async function uploadTask(context, file, task, lifetime) {
+  requireConfirmedScope(task);
   const me = await verifyDestination(context.config);
   const owner = historyOwner(context.config.url, me);
   if (task.host !== context.host || task.fingerprint !== context.fingerprint ||
       (task.owner && task.owner !== owner)) throw new Error("The verified import destination changed.");
-  const personal = task.days === PERSONAL_HISTORY;
+  const personal = task.personal;
   if (personal) {
     if (!context.config.subject || context.config.envKey || !context.config.isCurrent() || task.owner !== owner ||
         task.invitation || !task.entries.every(item => validPersonalEntry(item, task.host))) {
       throw new Error("Invalid personal history scope.");
     }
-    if (!task.batch_id) await registerTask(context, file, task);
+    if (!task.batch_id) throw new Error("The import was not registered.");
   }
   const client = createClient(context.config);
   const workspace=task.invitation?.roots?.map(r=>r.dir) ?? task.workspace;
@@ -88,7 +89,7 @@ export async function uploadTask(context, file, task, lifetime) {
     delete task.pending_report; save();
   }
   const current = await client.getImport(task.batch_id, deadline(10000));
-  if (personal && (current.days !== PERSONAL_HISTORY || current.sessions.length !== task.entries.length)) {
+  if (personal && (current.days !== task.days || current.sessions.length !== task.entries.length)) {
     throw new Error("Cannot verify the personal history batch.");
   }
   task.worker_id = randomUUID(); task.generation = current.generation; task.revision = 0;
@@ -113,7 +114,7 @@ export async function uploadTask(context, file, task, lifetime) {
         let eligible;
         if (personal) {
           const identity = await verifyDestination(context.config, { anchors: true });
-          eligible = personalDirectory(identity.projects);
+          eligible = personalDirectory(context.config, identity, personal);
           if (!context.config.isCurrent() || historyOwner(context.config.url, identity) !== owner ||
               !eligible(item.cwd) || item.id === context.currentSession || stamp(item) !== item.stamp ||
               registered?.session_id !== item.session_id || !validPersonalEntry(registered, task.host)) {

@@ -15,7 +15,7 @@ import { adapters, pluginHosts } from "#everos/history-inputs";
 import { previousImports } from "./previous-imports.mjs";
 import { agentEvidence, agentOmission, agentPacket } from "./agent-review.mjs";
 import { prescreen } from "./prescreen.mjs";
-import { discover, hosts, stamp } from "#everos/history-catalog";
+import { discover, sourcesFor, stamp } from "#everos/history-catalog";
 import { localState, readSnapshot, verifyDestination } from "./transfer.mjs";
 import { useChinese } from "../../connection/connection-summary.js";
 import { onboarding } from "../../connection/connect.js";
@@ -29,7 +29,11 @@ import { historyOwner } from "../history-owner.js";
 
 export const hash = value => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
 export { inspectDirectory, safeLabel };
-export const PERSONAL_HISTORY = "all_personal";
+// Old automatic imports have no independent, user-confirmed selection.
+export const legacyPersonal = task => task.days === "all_personal";
+export function requireConfirmedScope(task) {
+  if (legacyPersonal(task)) throw new Error("Start a new personal import and confirm the folders first.");
+}
 export const MAX_SESSIONS = 1000;
 
 
@@ -39,7 +43,7 @@ export function taskContext(host, env = process.env) {
   const config = loadConfig(env, { assistant: host });
   if (!config.url || !config.key) throw new Error(onboarding(config, env));
   const fingerprint = hash(connectionKey(config));
-  const { dir, sourceRoots } = importLocation(config.dataDir, fingerprint, env, hosts);
+  const { dir, sourceRoots } = importLocation(config.dataDir, fingerprint, env, sourcesFor(env));
   const currentSession = adapters[host].currentSession?.(env);
   return { host, config, dir, fingerprint, sourceRoots, currentSession };
 }
@@ -290,7 +294,7 @@ export async function preview(context, workspacePath, days, { agentReview = fals
 
 export async function start(context, previewId, choices, { ask, project } = {}) {
   const prepared = readJson(manifestPath(context, "previews", previewId));
-  if (prepared.stage === "locate" || prepared.days === PERSONAL_HISTORY || !Array.isArray(prepared.entries)) throw new Error("Preview the project conversations first.");
+  if (prepared.stage === "locate" || legacyPersonal(prepared) || !Array.isArray(prepared.entries)) throw new Error("Preview the project conversations first.");
   if (prepared.fingerprint !== context.fingerprint || prepared.host !== context.host) throw new Error("Preview belongs to another connection.");
   if (project !== undefined && prepared.invitation?.project !== project) throw new Error("Select the original project preview.");
   if (prepared.invitation && (prepared.id !== previewId ||
@@ -390,6 +394,7 @@ export function saveTask(context, prepared) {
 }
 
 export async function registerTask(context, file, task) {
+  requireConfirmedScope(task);
   if (!task.batch_id) {
     const body = { request_id: task.request_id, device_id: task.device_id,
       workspace_name: task.workspace_name, days: task.days, scanned_at: task.scanned_at,
@@ -404,8 +409,8 @@ export async function registerTask(context, file, task) {
       }
       throw error;
     }
-    if (!made?.id || (task.days === PERSONAL_HISTORY &&
-        (made.request_id !== task.request_id || made.days !== PERSONAL_HISTORY))) {
+    if (!made?.id || (task.personal &&
+        (made.request_id !== task.request_id || made.days !== task.days))) {
       throw new Error("Server did not confirm the requested history range.");
     }
     task.batch_id = made.id; task.state = "queued";
@@ -426,7 +431,7 @@ export async function registerTask(context, file, task) {
 // A registration may have reached the engine even if its reply was lost.
 // Offer only the original request on this device, never a new history scan.
 function unregisteredPersonal(context, owner) {
-  return localTasks(context).filter(({task}) => task.days === PERSONAL_HISTORY &&
+  return localTasks(context).filter(({task}) => task.personal && !legacyPersonal(task) &&
     !task.batch_id && task.owner === owner && task.host === context.host &&
     task.fingerprint === context.fingerprint && ["interrupted", "registering"].includes(task.state));
 }
@@ -457,6 +462,7 @@ export async function resume(context, id) {
   }
   const remote = await client.getImport(id, deadline(10000));
   if (remote.id !== id || !remote.request_id) throw new Error("Cannot verify the original import.");
+  requireConfirmedScope(remote);
   if (remote.resume_available === false) {
     throw new Error("This import is still active or finished. Check progress before retrying.");
   }
@@ -468,6 +474,7 @@ export async function resume(context, id) {
       (found.task.batch_id && found.task.batch_id !== id)) {
     throw new Error("Resume from the original device and plugin connection. No verified upload checkpoint was found.");
   }
+  requireConfirmedScope(found.task);
   const invitation = found.task.invitation;
   if (invitation) {
     const {project, scope, roots, revision} = invitation;

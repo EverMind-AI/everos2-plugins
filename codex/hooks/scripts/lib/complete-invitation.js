@@ -10,7 +10,7 @@ import { deviceName, gitUserName, gitUserEmail, readProfiles, writeClientConfig 
 import { exchangeInvitation, savedIdentity } from "./onboarding-api.js";
 import { afterJoin, useChinese } from "./connection-summary.js";
 import { markOlderImports } from "./history-owner.js";
-import { applicationNotice, applicationResult, digest, findApplication, holdForVerification, keepApplication, rememberCompletion, rememberPersonal, matchesReceipt, receiptFields } from "./pending-join.js";
+import { applicationNotice, applicationResult, digest, findApplication, holdForVerification, keepApplication, rememberCompletion, matchesReceipt, receiptFields } from "./pending-join.js";
 
 // A local receipt can identify the same one-time code, never authorize a key.
 function deviceReceipt(key, code) {
@@ -287,9 +287,6 @@ async function applyReceipt({ transaction, origin, data, targetUrl, device, code
       };
     }
     if (proof) keepApplication(config, row, true);
-    if (device && isDevice && data.personal_history) {
-      rememberPersonal(config,row,data.personal_history,data.key_reused ? config.key : data.key);
-    }
     if ((preview || (device && isDevice)) && !row.join_only && hasProject) {
       // Only a verified new application may unlock a later introduction.
       // A repeated preview of existing membership never comes through here.

@@ -61,7 +61,7 @@ export async function resultCases(t) {
 
   return {
     credentials:{...filters, isSetupMessage:text, isMemoryCleanupTool:text, hasMemoryCleanupCall:[event], omitMemoryCleanupTurns:[[]]},
-    installation:{pluginVersion:[], historySkill:[], startPersonal:[]},
+    installation:{pluginVersion:[], historySkill:[]},
     "host-input":{hostLocale:[{locale:"zh-CN"}], literalInput:text, promptSession:[event], sessionEvent:[event], setupEvent:[event],
       stripHostWrappers:text, unpackCommand:text},
     presentation:{neutralizeFenceTokens:text, render:[[]], renderLive:[[]], summaryLine:[{}]},
@@ -77,7 +77,7 @@ export async function resultCases(t) {
     "history-choice":{askPerson:[cancel,{}], importQuestion:[context,{invitation:{name:"Project"},entries:[]},[]],
       reviewQuestion:[context,{name:"Project"},5]},
     "history-readers":{readSnapshot:[item,dir,adapters[host].transcript], sourceState:[item,cfg,true,{}]},
-    "history-catalog":{discover:[dir,[],{sourceRoots:{}}], activityMtime:[item], stamp:[item], within:[dir,file]},
+    "history-catalog":{sourcesFor:[env], discover:[dir,[],{sourceRoots:{}}], activityMtime:[item], stamp:[item], within:[dir,file]},
     transport:{forwardMcp:[cfg,"{}",null,2000,signal], invokeTool:[cfg,"read",{},signal], isMissingCallingSession:[{}], mcpFailure:text},
     "input-format":{...filters, parseSetupText:text, validReviewLink:[new URL(serverUrl),false,host,true]},
     website:{browserAccess:[cfg,host,env], transportWarning:[cfg], requestReview:[{target:"http://example.test"},host,cfg],

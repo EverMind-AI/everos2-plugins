@@ -112,93 +112,18 @@ test("a single authenticated project read distinguishes partial, empty, denied a
   }
 });
 
-test("personal permission is restricted to one verified host, session, space and identity", async t => {
-  const { mkdtempSync, rmSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const home = mkdtempSync(join(tmpdir(),"personal-binding-"));
-  t.after(()=>rmSync(home,{recursive:true,force:true}));
-  const { rememberPersonal, reservePersonal, sessionOrigin } = await import("../core/onboarding/pending-join.js");
-  const config = { url:local, key:"fictional", clientConfig:join(home,"client.json"), assistant:"codex", spaceId:"S",
-    subject:"U", isCurrent:()=>true };
-  const row = {server:local, subject_id:"U",space_id:"S",origin:sessionOrigin("conversation")};
-  const grant = {authorized:true,subject_id:"U",space_id:"S"};
-  assert.equal(rememberPersonal(config, row, {...grant,authorized:false}, config.key), false);
-  assert.equal(rememberPersonal(config, {...row,project_id:"P"}, grant, config.key), false);
-  assert.equal(rememberPersonal(config, row, {...grant,subject_id:"other"}, config.key), false);
-  assert.equal(await reservePersonal(config, "conversation"), false);
-  assert.equal(rememberPersonal(config,row,grant,config.key),true);
-  for (const mismatch of [{assistant:"pi"},{subject:"other"},{url:"https://other.invalid"},{key:"new"},{spaceId:"other"}]) {
-    assert.equal(await reservePersonal({...config,...mismatch},"conversation"),false);
-  }
-  assert.equal(await reservePersonal(config,"another"),false);
-  assert.equal(await reservePersonal(config,"conversation"),true);
-  assert.equal(await reservePersonal(config,"conversation"),false);
-  assert.equal(rememberPersonal(config,row,grant,config.key),false);
-});
-
-test("isolated Codex self-connection returns useful evidence while personal history continues privately", async t => {
-  const { KEY } = await import("../claude-code/tests/helpers/fake-engine.js");
-  const { loadConfig } = await import("../codex/hooks/scripts/lib/config.js");
-  const { rememberPersonal, sessionOrigin } = await import("../codex/hooks/scripts/lib/pending-join.js");
-  const { firstPersonal } = await import("../codex/hooks/scripts/lib/onboarding-outcome.js");
-  const { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync, utimesSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const { createFakeImportEngine } = await import("./helpers/import-engine.mjs");
-  const engine = await createFakeImportEngine(t);
-  const home = realpathSync(mkdtempSync(join(tmpdir(),"first-personal-")));
-  t.after(async()=>{rmSync(home,{recursive:true,force:true});});
-  const logs = join(home,".codex","sessions");
-  mkdirSync(logs,{recursive:true});
-  const write = (id, text, time) => {
-    const timestamp = new Date(Date.now()-time).toISOString();
-    writeFileSync(join(logs,"rollout-"+id+".jsonl"), [
-      {type:"session_meta", payload:{id,cwd:home,timestamp}},
-      {type:"response_item",timestamp,payload:{type:"message",role:"user",content:[{type:"input_text",text}]}},
-      {type:"response_item",timestamp,payload:{type:"message",role:"assistant",content:[{type:"output_text",text:"Done."}]}},
-    ].map(row=>JSON.stringify(row)).join("\n")+"\n");
-    const quiet = new Date(Date.now() - Math.max(time, 60_000));
-    utimesSync(join(logs,"rollout-"+id+".jsonl"), quiet, quiet);
-  };
-  write("current","private pairing",100);
-  write("skip","My password is not to be shared.",500);
-  write("new","The checkout tests passed. Next check mobile.",1000);
-  write("old","My staging lane uses Tokyo.",30 * 86400000);
-  const env = {HOME:home,PATH:process.env.PATH,CODEX_HOME:join(home,".codex"),EVEROS_AUTH__CLIENT_CONFIG:join(home,"client.json")};
-  writeFileSync(env.EVEROS_AUTH__CLIENT_CONFIG,JSON.stringify({url:engine.url,key:KEY,subject:"alice"}));
-  const config = loadConfig(env);
-  const me = {subject:{id:"alice"},projects:[]};
-  assert.equal(await firstPersonal(config,me,"current",env),undefined);
-  assert.equal(engine.requests.length,0);
-  rememberPersonal(config,{server:engine.url,subject_id:"alice",origin:sessionOrigin("current")},
-    {authorized:true,subject_id:"alice"},KEY);
-  const result = await firstPersonal(config,me,"current",env);
-  assert.equal(result?.source_status,"ready");
-  const { firstUseReply } = await import("../codex/hooks/scripts/lib/onboarding-outcome.js");
-  const runtime = { personal:result, memory_readiness:"unverified", hooks:"not_verified" };
-  const active = firstUseReply(runtime, "", true);
-  assert.equal(active.personal,result);
-  assert.equal(active.connection,"verified");
-  assert.doesNotMatch(JSON.stringify(active), /unverified|not_verified|hooks|就绪/);
+test("older claim responses cannot add history permission to a connection", async () => {
+  const { grantResult } = await import("../adapters/services/results.js");
+  const grant = { status:"joined", subject_id:"alice", space_id:"space", connection_request_id:opaque };
+  assert.deepEqual(grantResult({...grant, personal_history:{authorized:true, subject_id:"alice", space_id:"space"}}), grant);
+  const { firstUseReply } = await import("../core/onboarding/onboarding-outcome.js");
+  const runtime = { space_action:"connected", personalMemory:"enabled", hooks:"not_verified" };
+  const reply = firstUseReply(runtime, "", true);
+  assert.equal(reply.connection,"verified");
+  assert.match(reply.message, /自动记忆/);
+  assert.doesNotMatch(JSON.stringify(reply), /unverified|not_verified|hooks|就绪/);
   assert.match(firstUseReply(runtime, "请在助手中审核。", true).message, /请在助手中审核/);
-  assert.equal(firstUseReply({...runtime, personal:undefined}, "", true),undefined);
-  assert.match(JSON.stringify(result),/checkout tests/);
-  assert.doesNotMatch(JSON.stringify(result),/Tokyo|password|private pairing/);
-  for (let i=0;i<120 && engine.reports.filter(r=>r.action==="seal").length < 2;i++) await new Promise(r=>setTimeout(r,50));
-  assert.equal(engine.imports.size, 1);
-  const [created, ...reports] = engine.reports;
-  assert.equal(created.days, "all_personal");
-  assert.deepEqual(created.sessions.map(s => [s.session_id, s.destination, s.project_id]),
-    [["new", "personal", null], ["old", "personal", null]]);
-  assert.doesNotMatch(JSON.stringify(created), /Tokyo|checkout tests|password|private pairing/);
-  assert.deepEqual(reports.map(r => r.action), ["claim","confirm","seal","confirm","seal"]);
-  assert.ok([...engine.imports.values()][0].sessions.every(s => s.upload_state === "uploaded" &&
-    s.messages_confirmed === s.messages_total));
-  assert.deepEqual([...engine.sessions.keys()],["new","old"]);
-  assert.equal(engine.sessions.get("old").project_id,null);
-  assert.match(JSON.stringify(engine.requests),/Tokyo/);
-  assert.equal(await firstPersonal(config,me,"current",env),undefined);
+  assert.equal(firstUseReply({}, "", true),undefined);
 });
 
 test("self-hosted direct links bind subpath, verifier, claim, target and project membership", async () => {

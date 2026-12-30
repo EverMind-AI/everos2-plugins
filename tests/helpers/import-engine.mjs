@@ -78,6 +78,7 @@ export async function createFakeImportEngine(t, options = {}) {
     }
     const target = new URL(req.url, upstream.url);
     const out = http.request(target, { method: req.method, headers: req.headers }, up => {
+      if (options.spaceId) up.headers["x-everos-space-id"] = options.spaceId;
       res.writeHead(up.statusCode, up.headers);
       up.pipe(res);
     });

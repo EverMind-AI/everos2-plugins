@@ -12,7 +12,7 @@ import { serviceFor, visibleIdentity, ownerHint, envHint } from "./onboarding-ap
 import { includesCredential } from "./credentials.js";
 import { assistantScope, createClient } from "./memory-api.js";
 import { invitationSetup, setupMessage } from "./invitation-setup.js";
-import { welcome, introductionFor, firstPersonal, firstUseReply } from "./onboarding-outcome.js";
+import { welcome, introductionFor, firstUseReply } from "./onboarding-outcome.js";
 import { connectionAction, originalConversation, applicationNotice, approvalReminder, sessionOrigin } from "./pending-join.js";
 import { localStatusReason, sessionBinding, switchHint } from "./session-policy.js";
 import { effectiveToolState } from "./tool-access.js";
@@ -202,7 +202,6 @@ async function execute(name, args, options, approved) {
       if (primary && args.purpose === "continue" && membership && !pairing) {
         if (!args.project_id && !progress.some(row => row.status !== "joined")) {
           runtime.space_action = connectionAction(config, introductionFor(config, me), sessionId);
-          runtime.personal = await firstPersonal(config,me,sessionId,env).catch(()=>undefined);
         }
         // A single accessible project is not proof that this conversation
         // applied to it. Resume only an unambiguous original application.
@@ -260,7 +259,7 @@ async function execute(name, args, options, approved) {
           }
         }
       }
-      if (primary && allowLookup && !pairing && !runtime.personal && !runtime.welcome) {
+      if (primary && allowLookup && !pairing && !runtime.welcome) {
         runtime.project_reads = "On an explicit project question, check access with everos_connector(action=list) alone. " +
           "Match the name and use the returned id as project_id for a read. Ask only to resolve ambiguity. " +
           "No conversation assignment, repository or automatic recording is required. Never ask for an ID. " +

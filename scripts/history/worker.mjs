@@ -7156,7 +7156,7 @@ var HERMES_EVEROS_MEMORY_RE = /<\s*everos_memory\s*>[\s\S]*?<\s*\/\s*everos_memo
 var CURSOR_BOUNDARY_WARNING = "Cursor history import covers Cursor CLI sessions only (Cursor IDE state.vscdb and tool results are not included).";
 function within(root, dir) {
   if (root instanceof Set) return root.has(dir);
-  if (Array.isArray(root)) return root.some((folder) => within(folder, dir));
+  if (Array.isArray(root)) return root.some((folder2) => within(folder2, dir));
   if (typeof dir !== "string" || !path8.isAbsolute(dir)) return false;
   const target = fs9.existsSync(dir) ? fs9.realpathSync(dir) : path8.resolve(dir);
   const rel = path8.relative(root, target);
@@ -8841,8 +8841,8 @@ function mainFolder(root, id) {
   return { folder: traceDirectory(root, join(relative, agents[0], "system")), agent: agents[0] };
 }
 function sessionFiles(root, id) {
-  const { folder, agent } = mainFolder(root, id);
-  const file = join(folder, "assignment.md");
+  const { folder: folder2, agent } = mainFolder(root, id);
+  const file = join(folder2, "assignment.md");
   const { data, stat } = loadTraceFile(file, 1024 * 1024);
   const text = data.toString("utf8").replaceAll("\r\n", "\n");
   if (!text.startsWith("# Assignment\n- Agent ID: " + agent + "\n- Role: main\n- Assigned by: user\n")) {
@@ -8858,7 +8858,7 @@ function sessionFiles(root, id) {
     return { content, ts };
   });
   if (!prompts.length) throw new Error("Missing assignment.");
-  const trace = loadTraceFile(join(folder, "trajectory.jsonl"), 16 * 1024 * 1024);
+  const trace = loadTraceFile(join(folder2, "trajectory.jsonl"), 16 * 1024 * 1024);
   return { file, prompts, data: trace.data, stat, traceStat: trace.stat };
 }
 function visibleReply(text) {
@@ -8997,10 +8997,10 @@ function readAssignment(root, nativeId, cwd) {
 }
 function verify(item) {
   if (!/^\d{1,48}$/.test(item.nativeId) || item.id !== "dbw-" + item.nativeId || workspaceIndex(item.root).get(item.nativeId) !== item.cwd) throw new Error("Doubao Work workspace changed.");
-  const { folder } = mainFolder(item.root, item.nativeId);
-  if (join2(folder, "assignment.md") !== item.file) throw new Error("Doubao Work main agent changed.");
+  const { folder: folder2 } = mainFolder(item.root, item.nativeId);
+  if (join2(folder2, "assignment.md") !== item.file) throw new Error("Doubao Work main agent changed.");
   const stat = lstatSync4(item.file);
-  const traceStat = lstatSync4(join2(folder, "trajectory.jsonl"));
+  const traceStat = lstatSync4(join2(folder2, "trajectory.jsonl"));
   if (![stat, traceStat].every((s) => s.isFile() && s.nlink === 1)) throw new Error("Invalid Doubao Work files.");
   return { stat, traceStat };
 }
@@ -9026,8 +9026,8 @@ function discoverDoubao(root, workspace, add, warnings, locate) {
       }
       try {
         if (locate) {
-          const { folder } = mainFolder(root, entry.name);
-          locate("dbw-" + entry.name, cwd, lstatSync4(join2(folder, "trajectory.jsonl")).mtimeMs);
+          const { folder: folder2 } = mainFolder(root, entry.name);
+          locate("dbw-" + entry.name, cwd, lstatSync4(join2(folder2, "trajectory.jsonl")).mtimeMs);
           continue;
         }
         if (!within(workspace, cwd)) continue;
@@ -9064,6 +9064,12 @@ function printable(value) {
 }
 var home = os3.homedir();
 var hosts2 = historyRoots(home);
+function sourcesFor(env) {
+  const root = env.HOME || env.USERPROFILE;
+  if (!root || !path10.isAbsolute(root)) return {};
+  const sources = historyRoots(root, env);
+  return root === home && Object.keys(hosts2).every((key) => sources[key] === hosts2[key]) ? hosts2 : sources;
+}
 function directories2(root) {
   if (!fs10.existsSync(root)) return [];
   return fs10.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path10.join(root, d.name));
@@ -9202,7 +9208,7 @@ function activityMtime(item) {
 function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : value ? [value] : [];
 }
-async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts2, agentReview = false, locationsSince, excludeSession } = {}) {
+async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts2, agentReview = false, locationsSince, updatedSince, excludeSession } = {}) {
   const locations2 = /* @__PURE__ */ new Map();
   const locating = Number.isFinite(locationsSince);
   const multiple = Array.isArray(workspace) || workspace instanceof Set;
@@ -9325,7 +9331,7 @@ async function discover(workspace, selectedHosts, { recent = false, sourceRoots 
         }
         try {
           const mtime = fs10.statSync(file).mtimeMs;
-          if (locate && mtime < locationsSince) continue;
+          if (locate && mtime < locationsSince || updatedSince !== void 0 && mtime < updatedSince) continue;
           if (locate || multiple && host !== "workbuddy") {
             const header = await metadata(host, file, false);
             if (locate) {
@@ -10329,10 +10335,10 @@ async function projectLocationsForReview(context, me, client, project, scope) {
   return { projects, target, rows: rows2 };
 }
 var digest3 = (data) => createHash10("sha256").update(JSON.stringify(data)).digest("hex");
-function reviewSignature(facts, folder) {
+function reviewSignature(facts, folder2) {
   return digest3([
-    folder.path,
-    folder.identity,
+    folder2.path,
+    folder2.identity,
     facts.git,
     facts.origin,
     facts.status,
@@ -10344,20 +10350,20 @@ function reviewSignature(facts, folder) {
 function selectableFolder(dir) {
   if (typeof dir !== "string" || !path13.isAbsolute(dir) || /[\p{Cc}\p{Cf}]/u.test(dir) || includesCredential(dir))
     return null;
-  const folder = localFolder(dir);
-  return folder && folder.path !== path13.dirname(folder.path) ? folder : null;
+  const folder2 = localFolder(dir);
+  return folder2 && folder2.path !== path13.dirname(folder2.path) ? folder2 : null;
 }
 async function importDirectory(dir, client, projects, rows2, target) {
-  const folder = selectableFolder(dir);
-  if (!folder) throw new Error("Choose a readable workspace folder.");
-  const facts = classify(folder.path, projects, rows2, target);
+  const folder2 = selectableFolder(dir);
+  if (!folder2) throw new Error("Choose a readable workspace folder.");
+  const facts = classify(folder2.path, projects, rows2, target);
   if (["unknown", "conflict"].includes(facts.status) || !await permittedLocation(client, facts, deadline(1e4)))
     throw new Error("This workspace folder is restricted, conflicting or unavailable.");
   return {
-    folder,
+    folder: folder2,
     checkout: facts.git ? facts.root : null,
     // An inner Git directory can narrow an import but cannot bind its parent.
-    canLink: !facts.project && facts.root === folder.path
+    canLink: !facts.project && facts.root === folder2.path
   };
 }
 function importChild(selection, dir) {
@@ -10385,13 +10391,13 @@ async function projectWorkspace(context, me, client, project, scope, workspace, 
   if (!workspace.length || new Set(workspace).size !== workspace.length) throw new Error("Select distinct project directories.");
   const roots = [];
   for (const dir of workspace) {
-    const folder = selectableFolder(dir);
+    const folder2 = selectableFolder(dir);
     const facts = classify(dir, projects, rows2, target);
-    if (!folder || folder.path !== dir || facts.root !== dir || ["unknown", "conflict"].includes(facts.status)) {
+    if (!folder2 || folder2.path !== dir || facts.root !== dir || ["unknown", "conflict"].includes(facts.status)) {
       throw new Error("Choose readable repository roots or plain folders without conflicting assignments.");
     }
     const manual = !matchesProject(inspect2(dir), project);
-    roots.push({ dir, manual, git: facts.git, status: facts.status, signature: reviewSignature(facts, folder) });
+    roots.push({ dir, manual, git: facts.git, status: facts.status, signature: reviewSignature(facts, folder2) });
   }
   const revision = digest3(roots);
   if (expected !== void 0 && revision !== expected) throw new Error("The selected folders or their links changed. Review again.");
@@ -10481,12 +10487,12 @@ async function recentFolders(context, info) {
   const grouped = /* @__PURE__ */ new Map();
   let unavailable = 0;
   for (const { directory, keys } of locations2) {
-    const folder = localFolder(directory);
-    if (!folder || includesCredential(directory)) {
+    const folder2 = localFolder(directory);
+    if (!folder2 || includesCredential(directory)) {
       unavailable++;
       continue;
     }
-    const facts = classify(folder.path, projects, rows2, target);
+    const facts = classify(folder2.path, projects, rows2, target);
     if (facts.status === "unknown") {
       unavailable++;
       continue;
@@ -10499,7 +10505,7 @@ async function recentFolders(context, info) {
       continue;
     }
     if (!grouped.has(dir)) {
-      const match = dir === folder.path ? facts : classify(dir, projects, rows2, target);
+      const match = dir === folder2.path ? facts : classify(dir, projects, rows2, target);
       if (["unknown", "conflict"].includes(match.status)) continue;
       grouped.set(dir, {
         dir,
@@ -10744,7 +10750,10 @@ function onboarding(config, env = process.env) {
 
 // clients/plugins/core/history/import/tasks.mjs
 var hash = (value) => createHash11("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
-var PERSONAL_HISTORY = "all_personal";
+var legacyPersonal = (task) => task.days === "all_personal";
+function requireConfirmedScope(task) {
+  if (legacyPersonal(task)) throw new Error("Start a new personal import and confirm the folders first.");
+}
 var MAX_SESSIONS = 1e3;
 function taskContext(host, env = process.env) {
   if (!pluginHosts.includes(host)) throw new Error("Unknown initiating plugin host.");
@@ -10752,7 +10761,7 @@ function taskContext(host, env = process.env) {
   const config = loadConfig(env, { assistant: host });
   if (!config.url || !config.key) throw new Error(onboarding(config, env));
   const fingerprint2 = hash(connectionKey(config));
-  const { dir, sourceRoots } = importLocation(config.dataDir, fingerprint2, env, hosts2);
+  const { dir, sourceRoots } = importLocation(config.dataDir, fingerprint2, env, sourcesFor(env));
   const currentSession = adapters[host].currentSession?.(env);
   return { host, config, dir, fingerprint: fingerprint2, sourceRoots, currentSession };
 }
@@ -11061,7 +11070,7 @@ One-time locations only. The assistant's model may process project context, sele
 }
 async function start(context, previewId, choices, { ask, project } = {}) {
   const prepared = readJson(manifestPath(context, "previews", previewId));
-  if (prepared.stage === "locate" || prepared.days === PERSONAL_HISTORY || !Array.isArray(prepared.entries)) throw new Error("Preview the project conversations first.");
+  if (prepared.stage === "locate" || legacyPersonal(prepared) || !Array.isArray(prepared.entries)) throw new Error("Preview the project conversations first.");
   if (prepared.fingerprint !== context.fingerprint || prepared.host !== context.host) throw new Error("Preview belongs to another connection.");
   if (project !== void 0 && prepared.invitation?.project !== project) throw new Error("Select the original project preview.");
   if (prepared.invitation && (prepared.id !== previewId || prepared.invitation.initiator !== (context.currentSession ? hash(context.currentSession) : null))) {
@@ -11178,6 +11187,7 @@ function saveTask(context, prepared) {
   return task;
 }
 async function registerTask(context, file, task) {
+  requireConfirmedScope(task);
   if (!task.batch_id) {
     const body = {
       request_id: task.request_id,
@@ -11204,7 +11214,7 @@ async function registerTask(context, file, task) {
       }
       throw error;
     }
-    if (!made?.id || task.days === PERSONAL_HISTORY && (made.request_id !== task.request_id || made.days !== PERSONAL_HISTORY)) {
+    if (!made?.id || task.personal && (made.request_id !== task.request_id || made.days !== task.days)) {
       throw new Error("Server did not confirm the requested history range.");
     }
     task.batch_id = made.id;
@@ -11222,7 +11232,7 @@ async function registerTask(context, file, task) {
   return { id: task.batch_id, request_id: task.request_id, state: task.state, selected_count: task.entries.length };
 }
 function unregisteredPersonal(context, owner) {
-  return localTasks(context).filter(({ task }) => task.days === PERSONAL_HISTORY && !task.batch_id && task.owner === owner && task.host === context.host && task.fingerprint === context.fingerprint && ["interrupted", "registering"].includes(task.state));
+  return localTasks(context).filter(({ task }) => task.personal && !legacyPersonal(task) && !task.batch_id && task.owner === owner && task.host === context.host && task.fingerprint === context.fingerprint && ["interrupted", "registering"].includes(task.state));
 }
 async function status(context, id) {
   const me = await verifyDestination(context.config);
@@ -11251,6 +11261,7 @@ async function resume(context, id) {
   }
   const remote = await client.getImport(id, deadline(1e4));
   if (remote.id !== id || !remote.request_id) throw new Error("Cannot verify the original import.");
+  requireConfirmedScope(remote);
   if (remote.resume_available === false) {
     throw new Error("This import is still active or finished. Check progress before retrying.");
   }
@@ -11258,6 +11269,7 @@ async function resume(context, id) {
   if (!found || found.task.host !== context.host || found.task.owner && found.task.owner !== owner || found.task.batch_id && found.task.batch_id !== id) {
     throw new Error("Resume from the original device and plugin connection. No verified upload checkpoint was found.");
   }
+  requireConfirmedScope(found.task);
   const invitation = found.task.invitation;
   if (invitation) {
     const { project, scope, roots, revision } = invitation;
@@ -12172,9 +12184,9 @@ async function chooseProject(config, window, records, ask, source) {
   const sessions = new Set(records.map((r) => r.ref.session_id)).size;
   const zh = useChinese(config);
   const name = source ? projectLabel(source.target) : window.project_id;
-  const folder = source?.selection?.folder.path;
-  const scope = folder ? zh ? `\u4EC5\u9650 ${folder} \u53CA\u5176\u666E\u901A\u5B50\u76EE\u5F55\uFF0C\u4E0D\u542B\u5D4C\u5957\u4ED3\u5E93\u3002
-` : `Only ${folder} and ordinary subfolders, excluding nested repositories.
+  const folder2 = source?.selection?.folder.path;
+  const scope = folder2 ? zh ? `\u4EC5\u9650 ${folder2} \u53CA\u5176\u666E\u901A\u5B50\u76EE\u5F55\uFF0C\u4E0D\u542B\u5D4C\u5957\u4ED3\u5E93\u3002
+` : `Only ${folder2} and ordinary subfolders, excluding nested repositories.
 ` : "";
   const ok = await askPerson(ask, {
     question: zh ? `${scope}\u627E\u5230\u6700\u8FD1 ${window.days} \u5929\u66F4\u65B0\u8FC7\u7684 ${sessions} \u6BB5\u5BF9\u8BDD\uFF0C\u5171 ${records.length} \u6761\u6D88\u606F\u3002\u786E\u8BA4\u6574\u6BB5\u5BFC\u5165\u5230\u300C${name}\u300D\u5417\uFF1F` : `${scope}Found ${sessions} chats updated in the last ${window.days} days, with ${records.length} messages. Import the entire chats into \u201C${name}\u201D?`,
@@ -12318,50 +12330,80 @@ async function importProject(context, id, { ask, launch: launch2, workspace, bac
 // clients/plugins/core/history/import/personal.mjs
 import path18 from "node:path";
 import { randomUUID as randomUUID5 } from "node:crypto";
-function personalDirectory(projects) {
-  const inspect2 = directoryLookup(projects);
+function personalDirectory(config, me, scope) {
+  const { rows: rows2 } = linkSnapshot({ server: config.url, linkDir: config.linkDir }, me);
+  const checked = /* @__PURE__ */ new Map();
   return (cwd) => {
-    const facts = inspect2(cwd);
-    return facts.readable && !facts.matches.length;
+    if (!checked.has(cwd)) {
+      const eligible2 = (!scope.workspace || within(scope.workspace, cwd)) && !scope.exclude.some((dir) => within(dir, cwd)) && classify(cwd, me.projects, rows2).status === "unlinked";
+      checked.set(cwd, eligible2);
+    }
+    return checked.get(cwd);
   };
 }
 function validPersonalEntry(item, host) {
   return item?.host === host && item.destination === "personal" && item.project_id === null;
 }
-async function personalImport({ host, fingerprint: fingerprint2, origin }, reply) {
-  const ctx = taskContext(host);
-  const { config, sourceRoots, currentSession } = ctx;
-  const active = () => ctx.fingerprint === fingerprint2 && config.isCurrent() && !config.envKey;
-  if (!active() || !config.subject || !/^[a-f0-9]{64}$/.test(origin)) throw Error("Missing personal grant");
+function folder(value) {
+  if (typeof value !== "string" || !path18.isAbsolute(value) && value !== ".") {
+    throw new Error("Specify the exact folder to include or exclude.");
+  }
+  return directoryForImport(value);
+}
+function confirmation(config, days, folders, incomplete) {
+  const zh = useChinese(config);
+  const paths2 = [...folders].sort().join("\n");
+  const note = incomplete ? zh ? "\u90E8\u5206\u8BB0\u5F55\u65E0\u6CD5\u6838\u5B9E\uFF0C\u5DF2\u8DF3\u8FC7\u3002\n" : "Some history could not be checked and was skipped.\n" : "";
+  return {
+    label: zh ? "\u5BFC\u5165\u5386\u53F2\u5BF9\u8BDD" : "Import past conversations",
+    question: note + (zh ? `\u5C06\u4EE5\u4E0B\u76EE\u5F55\u4E2D\u6700\u8FD1 ${days} \u5929\u6709\u66F4\u65B0\u7684\u5B8C\u6574\u5BF9\u8BDD\u5BFC\u5165\u4E2A\u4EBA\u8BB0\u5FC6\uFF1F\u4EC5\u4F60\u53EF\u89C1\u3002
+${paths2}
+
+\u5982\u9700\u8C03\u6574\uFF0C\u8BF7\u53D6\u6D88\u5E76\u544A\u8BC9\u52A9\u624B\u65F6\u95F4\u8303\u56F4\u6216\u76EE\u5F55\u3002` : `Import full chats updated in the last ${days === 1 ? "24 hours" : days + " days"} from these folders into your private memory? Only you can see them.
+${paths2}
+
+To change the range or folders, cancel and tell your assistant.`),
+    choices: zh ? ["\u5BFC\u5165", "\u53D6\u6D88"] : ["Import", "Cancel"]
+  };
+}
+async function personalImport(ctx, { space, days = 7, workspace, exclude = [], ask }) {
+  const { host, config, sourceRoots, currentSession } = ctx;
+  if (!Number.isInteger(days) || days < 1 || days > 7) throw new Error("Choose a whole number from 1 to 7 days.");
+  if (!config.subject || config.envKey || !config.isCurrent() || !ask) {
+    throw new Error("Verify the current account before importing.");
+  }
   const me = await verifyDestination(config, { anchors: true });
-  if (!active()) throw Error("Connection changed");
-  const source = adapters[host];
-  const scanned_at = (/* @__PURE__ */ new Date()).toISOString();
-  const { items, warnings } = await discover(path18.parse(process.cwd()).root, [host], { sourceRoots });
-  const eligible2 = personalDirectory(me.projects);
+  if (!space || me.space_id !== space || !config.isCurrent()) throw new Error("Cannot verify the requested Memory Space.");
+  const owner = historyOwner(config.url, me);
+  const personal = { workspace: workspace === void 0 ? null : folder(workspace), exclude: exclude.map(folder) };
+  const eligible2 = personalDirectory(config, me, personal);
+  const scanned = Date.now();
+  const since = scanned - days * 864e5;
+  const { items, warnings } = await discover(
+    personal.workspace ?? path18.parse(process.cwd()).root,
+    [host],
+    { sourceRoots, updatedSince: since }
+  );
   const entries = [];
   const sessions = /* @__PURE__ */ new Set();
-  let delivered = false, failed = warnings.length > 0;
+  const folders = /* @__PURE__ */ new Set();
+  let incomplete = warnings.length > 0;
   for (const item of items) {
-    if (!active()) break;
-    if (item.host !== host || hash(item.id) === origin || item.id === currentSession) continue;
+    if (!config.isCurrent()) throw new Error("The connection changed. Start again.");
+    if (item.host !== host || item.id === currentSession || !Number.isFinite(item.mtime) || item.mtime < since || item.mtime > scanned - 1e4) continue;
     try {
       const local = localState(item, config, { sourceRoots });
       if (local.blocked || local.state.wrote || local.state.hasEngineTurns || !eligible2(item.cwd)) continue;
       const session_id = local.state.engineSessionId ?? sessionIdFor(item.id);
       if (sessions.has(session_id)) continue;
-      const scan = await readSnapshot(item, item.cwd, source.transcript, eligible2);
-      if (!scan || includesCredential(scan)) continue;
+      const visited = /* @__PURE__ */ new Set([item.cwd]);
+      const scan = await readSnapshot(item, item.cwd, adapters[host].transcript, (dir) => {
+        visited.add(dir);
+        return eligible2(dir);
+      });
+      if (!scan || includesCredential(scan) || [...visited].some((dir) => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(dir) || includesCredential(dir))) continue;
       const messages = snapshotMessages(item, scan, local.state, config, 0, session_id, readControl(local).aliases);
       if (!messages.length || messages.some((m) => isSetupMessage(m) || privacySignal(JSON.stringify(m), true, item.cwd) === "privacy_hold")) continue;
-      if (!active()) break;
-      if (!delivered) {
-        const excerpts = messages.filter((m) => ["user", "assistant"].includes(m.role) && typeof m.content === "string" && m.content.trim() && !privacySignal(m.content, false, item.cwd)).slice(-6).map((m) => ({ role: m.role, text: [...m.content].slice(0, 480).join("") }));
-        if (excerpts.some((row) => row.role === "user")) {
-          reply({ source_status: "ready", excerpts });
-          delivered = true;
-        }
-      }
       const { snippet, title, ...locator } = item;
       entries.push({
         ...locator,
@@ -12373,25 +12415,41 @@ async function personalImport({ host, fingerprint: fingerprint2, origin }, reply
         ...frozenMessages(local, messages)
       });
       sessions.add(session_id);
+      for (const dir of visited) folders.add(dir);
     } catch {
-      failed = true;
+      incomplete = true;
     }
   }
-  if (!delivered) reply({ source_status: !active() || failed || entries.length ? "unavailable" : "empty" });
-  if (!active() || !entries.length) return;
-  for (let offset = 0; offset < entries.length; offset += MAX_SESSIONS) {
-    saveTask(ctx, {
-      id: randomUUID5(),
-      host,
-      fingerprint: fingerprint2,
-      owner: historyOwner(config.url, me),
-      workspace_name: "Personal history",
-      days: PERSONAL_HISTORY,
-      scanned_at,
-      entries: entries.slice(offset, offset + MAX_SESSIONS)
-    });
+  if (!config.isCurrent()) throw new Error("The connection changed. Start again.");
+  if (!entries.length) {
+    if (incomplete) throw new Error("Some history could not be checked. Nothing was imported.");
+    return { state: "empty", message: "No eligible conversations. Nothing was imported." };
   }
-  return ctx;
+  if (entries.length > MAX_SESSIONS) throw new Error("Too many conversations for one batch. Choose a shorter range or a folder.");
+  if (!await askPerson(ask, confirmation(config, days, folders, incomplete))) {
+    return { state: "cancelled", message: "No conversations were imported." };
+  }
+  if (!config.isCurrent()) throw new Error("The connection changed. Start again.");
+  const current = await verifyDestination(config, { anchors: true });
+  const recheck = personalDirectory(config, current, personal);
+  if (historyOwner(config.url, current) !== owner || ![...folders].every(recheck)) {
+    throw new Error("The account or project folders changed. Start again.");
+  }
+  for (const item of entries) checkSnapshot(ctx, item);
+  if (!config.isCurrent()) throw new Error("The connection changed. Start again.");
+  const id = randomUUID5();
+  const task = saveTask(ctx, {
+    id,
+    host,
+    fingerprint: ctx.fingerprint,
+    owner,
+    personal,
+    workspace_name: "Personal history",
+    days,
+    scanned_at: new Date(scanned).toISOString(),
+    entries
+  });
+  return registerTask(ctx, manifestPath(ctx, "tasks", id), task);
 }
 
 // clients/plugins/core/history/import/deliver.mjs
@@ -12409,15 +12467,16 @@ function restoreBinding(context, item, previous) {
   if (!saved.ok || !saved.written) throw new Error("Session settings changed. Review this history again.");
 }
 async function uploadTask(context, file, task, lifetime) {
+  requireConfirmedScope(task);
   const me = await verifyDestination(context.config);
   const owner = historyOwner(context.config.url, me);
   if (task.host !== context.host || task.fingerprint !== context.fingerprint || task.owner && task.owner !== owner) throw new Error("The verified import destination changed.");
-  const personal = task.days === PERSONAL_HISTORY;
+  const personal = task.personal;
   if (personal) {
     if (!context.config.subject || context.config.envKey || !context.config.isCurrent() || task.owner !== owner || task.invitation || !task.entries.every((item) => validPersonalEntry(item, task.host))) {
       throw new Error("Invalid personal history scope.");
     }
-    if (!task.batch_id) await registerTask(context, file, task);
+    if (!task.batch_id) throw new Error("The import was not registered.");
   }
   const client = createClient2(context.config);
   const workspace = task.invitation?.roots?.map((r) => r.dir) ?? task.workspace;
@@ -12476,7 +12535,7 @@ async function uploadTask(context, file, task, lifetime) {
     save();
   }
   const current = await client.getImport(task.batch_id, deadline(1e4));
-  if (personal && (current.days !== PERSONAL_HISTORY || current.sessions.length !== task.entries.length)) {
+  if (personal && (current.days !== task.days || current.sessions.length !== task.entries.length)) {
     throw new Error("Cannot verify the personal history batch.");
   }
   task.worker_id = randomUUID6();
@@ -12509,7 +12568,7 @@ async function uploadTask(context, file, task, lifetime) {
         let eligible2;
         if (personal) {
           const identity2 = await verifyDestination(context.config, { anchors: true });
-          eligible2 = personalDirectory(identity2.projects);
+          eligible2 = personalDirectory(context.config, identity2, personal);
           if (!context.config.isCurrent() || historyOwner(context.config.url, identity2) !== owner || !eligible2(item.cwd) || item.id === context.currentSession || stamp(item) !== item.stamp || registered?.session_id !== item.session_id || !validPersonalEntry(registered, task.host)) {
             throw new Error("Personal history source or destination changed.");
           }
@@ -12718,7 +12777,7 @@ function launch(context, projectImportId) {
   }
 }
 function runnable({ task }) {
-  return ["queued", "uploading"].includes(task.state) || task.days === PERSONAL_HISTORY && task.state === "registering";
+  return !legacyPersonal(task) && ["queued", "uploading"].includes(task.state);
 }
 async function run2(context) {
   let release = acquire(context);
@@ -12812,6 +12871,7 @@ function commandContext(host, command, id) {
 }
 async function main() {
   const { values, positionals, tokens } = parseArgs2({ tokens: true, allowPositionals: true, options: {
+    exclude: { type: "string", multiple: true },
     host: { type: "string" },
     space: { type: "string" },
     source: { type: "string" },
@@ -12830,7 +12890,22 @@ async function main() {
     id: { type: "string" },
     help: { type: "boolean" }
   } });
-  if (values.help) return { usage: "history.mjs project-import --host HOST --id ID [--workspace PATH|.]; project-context|project-info|preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; project-context or project-info --project ID [--space ID]; agent-preview (--workspace PATH | --locations 1,2 | --folders PATH [--folders PATH]) --days N (--approved or --project ID --scope SCOPE) [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE [--project ID]; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all registered history sources (SQLite and Zstandard logs)." };
+  if (values.help) return { usage: "history.mjs personal-import --host HOST --space ID [--days N] [--workspace PATH] [--exclude PATH ...]; project-import --host HOST --id ID [--workspace PATH|.]; project-context|project-info|preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; project-context or project-info --project ID [--space ID]; agent-preview (--workspace PATH | --locations 1,2 | --folders PATH [--folders PATH]) --days N (--approved or --project ID --scope SCOPE) [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE [--project ID]; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all registered history sources (SQLite and Zstandard logs)." };
+  if (positionals[0] === "personal-import") {
+    const opts = tokens.filter((t) => t.kind === "option").map((t) => t.name).filter((n) => n !== "exclude");
+    if (positionals.length !== 1 || opts.some((n) => !["host", "space", "days", "workspace"].includes(n)) || new Set(opts).size !== opts.length || !values.space || !values.host || values.days !== void 0 && !/^[1-7]$/.test(values.days)) {
+      throw new Error("Choose the connected assistant, Memory Space and 1 to 7 days for personal import.");
+    }
+    const context2 = taskContext(values.host);
+    return submit(context2, () => personalImport(context2, {
+      space: values.space,
+      days: Number(values.days ?? 7),
+      workspace: values.workspace,
+      exclude: values.exclude,
+      ask: nativeChoice
+    }));
+  }
+  if (values.exclude) throw new Error("Use --exclude only with personal-import.");
   if ((values.locations !== void 0 || values.folders !== void 0) && (positionals[0] !== "agent-preview" || !values.project)) {
     throw new Error("Use locations only with an approved project review.");
   }
@@ -12900,16 +12975,7 @@ async function main() {
   }
 }
 if (process.argv[1] && fs14.existsSync(process.argv[1]) && fs14.realpathSync(process.argv[1]) === fs14.realpathSync(script)) {
-  if (process.argv[2] === "--first-personal" && process.connected) {
-    process.once("message", (binding) => {
-      const reply = (value) => {
-        if (process.connected) process.send(value, () => {
-          if (process.connected) process.disconnect();
-        });
-      };
-      personalImport(binding, reply).then((context) => context && run2(context)).catch(() => reply({ source_status: "unavailable" }));
-    });
-  } else main().then((result) => {
+  main().then((result) => {
     if (result !== void 0) console.log(JSON.stringify(result));
   }).catch((error) => {
     console.error(JSON.stringify({ error: describeError(error) }));
@@ -12918,7 +12984,6 @@ if (process.argv[1] && fs14.existsSync(process.argv[1]) && fs14.realpathSync(pro
 }
 export {
   MAX_SESSIONS,
-  PERSONAL_HISTORY,
   activityMtime,
   adapters2 as adapters,
   agentEvidence,
@@ -12963,6 +13028,7 @@ export {
   inReview,
   inspectDirectory,
   launch,
+  legacyPersonal,
   loadConfig,
   localState,
   localTasks,
@@ -13002,6 +13068,7 @@ export {
   readWorkBuddySnapshot,
   readWorkspaceBrief,
   registerTask,
+  requireConfirmedScope,
   resume,
   retrySelected,
   reviewHistory,
@@ -13017,6 +13084,7 @@ export {
   seal,
   sensitive2 as sensitive,
   snapshotMessages,
+  sourcesFor,
   stamp,
   start,
   status,

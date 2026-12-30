@@ -63,9 +63,7 @@ export function approvalReader(service) {
 }
 
 export function grantResult(data) {
-  const result = pick(data, grant);
-  if (data?.personal_history) result.personal_history = pick(data.personal_history, ["authorized","space_id","subject_id"]);
-  return result;
+  return pick(data, grant);
 }
 
 // Never give the caller the provider's claims client, transport response or

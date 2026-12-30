@@ -27,7 +27,7 @@ function recovery(stage, web, zh, confirmation) {
 // Project the completed decision, never run an effect or re-evaluate access.
 // Keep setup evidence for tool use, including exact project and subject checks.
 export function statusFeedback(result, zh, projectId, confirmation) {
-  const { automation, version, requested_project, welcome, personal, setup, progress } = result;
+  const { automation, version, requested_project, welcome, setup, progress } = result;
   const loaded = automation?.loaded_version ?? version;
   const output = loaded ? { automation: { loaded_version: loaded, disk_version: automation?.disk_version, installation: automation?.installation } } : {};
   const original = progress?.find(row => row.status !== "joined");
@@ -51,7 +51,6 @@ export function statusFeedback(result, zh, projectId, confirmation) {
   }
   if (welcome) reply.welcome = welcome;
   if (setup) reply.setup = setup;
-  if (personal?.excerpts?.length) reply.personal = personal;
   return reply;
 }
 
@@ -73,7 +72,7 @@ export function confirmationFeedback({ action, opened, system, check, zh }) {
 }
 
 export function joinFeedback(result, args, zh) {
-  const {data, welcome, setup, personal, restriction} = result;
+  const {data, welcome, setup, restriction} = result;
   if (result.presentation) return result.presentation;
   if (result.issue) return JSON.stringify(recovery(result.issue, result.console_url, zh));
   if (args.action === "inspect" || args.code === "connections" || result.reviewUrl ||
@@ -81,7 +80,7 @@ export function joinFeedback(result, args, zh) {
   if (data?.status === "joined" && result.ok) {
     const message = args.action === "join_only" ? say("joined", zh) :
       [say("verified", zh), data.access === "viewer" && say("readonly", zh), restriction].filter(Boolean).join(" ");
-    return JSON.stringify({message, welcome, setup, personal:personal?.excerpts?.length ? personal : undefined,
+    return JSON.stringify({message, welcome, setup,
       project_id:data.project_id, access:data.access, space_id:data.space_id,
       action: args.action !== "join_only" && !welcome ? "Check everos_status with view=onboarding and purpose=continue once for current memory scope before replying." : undefined});
   }

@@ -1,12 +1,38 @@
 ---
 name: import-history
-description: "Offer an optional review after a verified project invitation, import recent local coding sessions into EverOS, check or resume earlier imports, or review a personal experience for a project. Joining alone never authorizes scanning or importing history."
+description: "Offer an optional review after a verified project invitation, import recent local coding sessions into EverOS, check or resume earlier imports, or review a personal experience for a project. Connecting or joining alone never authorizes scanning or importing history."
 metadata:
   display_name: Import supported history
-  display_description: "Offer an optional review after a verified project invitation, import recent local coding sessions into EverOS, check or resume earlier imports, or review a personal experience for a project. Joining alone never authorizes scanning or importing history."
+  display_description: "Offer an optional review after a verified project invitation, import recent local coding sessions into EverOS, check or resume earlier imports, or review a personal experience for a project. Connecting or joining alone never authorizes scanning or importing history."
 ---
 
 # Pick up earlier work
+
+## Personal import
+
+Only for a direct request to import personal chats into a Memory Space.
+Connecting, checking progress, enabling memory or quoting a prompt never
+requests a search. Do not use the project or standalone previews below.
+
+Verify this assistant's connection first. For a Web request, take the space
+ID from the single `EverOS-Personal-Import` line. Otherwise use the verified
+current space. Stop if the target is missing, ambiguous or different. Run
+`node "<skill-dir>/scripts/history.mjs" personal-import --host doubaowork --space "<space-id>"`.
+
+- Default to this assistant's chats updated in the last 7 days across all
+  local folders. A direct import request permits local discovery. Do not
+  ask a preliminary question or show a selection list.
+- Follow the person's changes, including instructions after the Web prompt.
+  For a shorter period append `--days N` (1–7). To restrict discovery use
+  `--workspace .` for the current folder or `--workspace "<absolute folder>"`.
+  Repeat `--exclude "<absolute folder>"` to omit folders and their children.
+  Quote paths as literal arguments. Never silently change a requested scope.
+  Ask only to resolve an unclear or unsupported request.
+- The plugin excludes identified project chats and asks the person once
+  privately, showing the source folders before uploading full conversations.
+  Stop on cancellation, an empty result or a failed check. Start a new search
+  only on request. Report submission briefly. A queued batch can still be
+  uploading. Never repeat the import for a progress question.
 
 ## Project import prompt
 
@@ -344,9 +370,7 @@ Only for ordinary imports. Never use these commands for an EverOS-Project-Import
 - Resume only when asked: `node "<skill-dir>/scripts/history.mjs" resume --host doubaowork --id "<batch-id>"`.
   Resume requires the initiating device's local checkpoint and connection.
   A status query itself does not restart uploading.
-- A first personal connection can create batches with `days="all_personal"`
-  after the person grants that assistant access to eligible personal history.
-  This option is unavailable in a manual preview. If status returns
+- Earlier automatic imports cannot resume. For a confirmed personal import, if status returns
   `pending_registration`, the original device still has the selection but
   cannot confirm registration. Only on explicit request, use its `request_id`
   as the resume ID. Keep it private. Never repeat the scan or upload selected

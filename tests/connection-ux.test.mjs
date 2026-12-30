@@ -89,15 +89,14 @@ test("the same Claude installation distinguishes evidence, language and chat fro
 });
 
 test("first connection explains personal memory without upgrading permission to proof of recall", () => {
-  const personal = {source_status:"empty"};
-  const reply = evidence => firstUseReply({personal, ...evidence}, "", true).message;
+  const reply = evidence => firstUseReply({space_action:"connected", ...evidence}, "", true).message;
   assert.match(reply({personalMemory:"captured"}), /积累记忆/);
   assert.doesNotMatch(reply({personalMemory:"captured"}), /verified|已召回|自动保存|项目|技术|版本/);
   assert.match(reply({personalMemory:"enabled"}), /已开启自动记忆/);
   assert.match(reply({personalMemory:"off"}), /没有开启自动记忆/);
   assert.doesNotMatch(reply({}), /积累记忆|已开启自动记忆/);
   assert.match(firstUseReply({space_action:"connected",personalMemory:"captured"}, "", false).message, /memory/i);
-  assert.doesNotMatch(reply({welcome:{},personal:undefined,personalMemory:"captured"}), /积累记忆/);
+  assert.doesNotMatch(reply({welcome:{},personalMemory:"captured"}), /积累记忆/);
 });
 
 test("a failed browser launch offers only the local navigation link and never waits for a hidden page", async () => {

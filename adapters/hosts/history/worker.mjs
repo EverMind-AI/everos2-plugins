@@ -11,7 +11,7 @@ import { hosts } from "../../../build/plugin-registry.mjs";
 import { adapters } from "./transcripts.mjs";
 import { cliProjectContext, cliOffer, cliPreview, projectTool } from "../interaction/project-interaction.mjs";
 import { nativeChoice } from "../interaction/choice.mjs";
-import { PERSONAL_HISTORY, atomicJson, localTasks, preview, readJson, resume, start, status, taskContext } from "../../../core/history/import/tasks.mjs";
+import { legacyPersonal, atomicJson, localTasks, preview, readJson, resume, start, status, taskContext } from "../../../core/history/import/tasks.mjs";
 import { importProject } from "../../../core/history/import/project-import.mjs";
 import { personalImport } from "../../../core/history/import/personal.mjs";
 import { uploadTask } from "../../../core/history/import/deliver.mjs";
@@ -60,8 +60,7 @@ export function launch(context,projectImportId) {
 }
 
 function runnable({task}) {
-  return ["queued", "uploading"].includes(task.state) ||
-    (task.days === PERSONAL_HISTORY && task.state === "registering");
+  return !legacyPersonal(task) && ["queued", "uploading"].includes(task.state);
 }
 
 export async function run(context) {
@@ -153,10 +152,25 @@ function commandContext(host, command, id) {
 
 async function main() {
   const { values, positionals, tokens } = parseArgs({ tokens: true, allowPositionals: true, options: {
+    exclude: { type: "string", multiple: true },
     host: { type: "string" }, space: { type: "string" }, source: { type: "string" }, workspace: { type: "string" }, days: { type: "string" }, scope: { type: "string" },
     locations: {type:"string"}, folders: {type:"string",multiple:true}, plan: { type: "string" }, description: { type: "string" }, approved: { type: "boolean" }, project: { type: "string" }, preview: { type: "string" }, numbers: { type: "string" }, choices: { type: "string" }, id: { type: "string" }, help: { type: "boolean" },
   } });
-  if (values.help) return { usage: "history.mjs project-import --host HOST --id ID [--workspace PATH|.]; project-context|project-info|preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; project-context or project-info --project ID [--space ID]; agent-preview (--workspace PATH | --locations 1,2 | --folders PATH [--folders PATH]) --days N (--approved or --project ID --scope SCOPE) [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE [--project ID]; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all registered history sources (SQLite and Zstandard logs)." };
+  if (values.help) return { usage: "history.mjs personal-import --host HOST --space ID [--days N] [--workspace PATH] [--exclude PATH ...]; project-import --host HOST --id ID [--workspace PATH|.]; project-context|project-info|preview|agent-preview|start|status|resume|details|briefs|review|review-plan|review-titles --host HOST; preview --workspace PATH --days N (1-7) [--source HOST]; project-context or project-info --project ID [--space ID]; agent-preview (--workspace PATH | --locations 1,2 | --folders PATH [--folders PATH]) --days N (--approved or --project ID --scope SCOPE) [--source HOST]; details --preview ID [--numbers 1,2]; briefs --preview ID [--project ID]; review --choices FILE; review-plan --preview ID --project ID [--description TEXT]; review-titles --preview ID --project ID --plan ID --numbers 1,2 --approved; start --preview ID --choices FILE [--project ID]; status [--id ID]; resume --id ID", runtime: "Node.js 24+ supports all registered history sources (SQLite and Zstandard logs)." };
+  if (positionals[0] === "personal-import") {
+    const opts = tokens.filter(t => t.kind === "option").map(t => t.name).filter(n => n !== "exclude");
+    if (positionals.length !== 1 || opts.some(n => !["host","space","days","workspace"].includes(n)) ||
+        new Set(opts).size !== opts.length || !values.space || !values.host ||
+        (values.days !== undefined && !/^[1-7]$/.test(values.days))) {
+      throw new Error("Choose the connected assistant, Memory Space and 1 to 7 days for personal import.");
+    }
+    const context = taskContext(values.host);
+    return submit(context, () => personalImport(context, {
+      space: values.space, days: Number(values.days ?? 7), workspace: values.workspace,
+      exclude: values.exclude, ask: nativeChoice,
+    }));
+  }
+  if (values.exclude) throw new Error("Use --exclude only with personal-import.");
   if ((values.locations!==undefined || values.folders!==undefined) && (positionals[0]!=="agent-preview" || !values.project)) {
     throw new Error("Use locations only with an approved project review.");
   }
@@ -207,14 +221,6 @@ async function main() {
 }
 
 if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) {
-  if (process.argv[2] === "--first-personal" && process.connected) {
-    process.once("message", binding => {
-      const reply = value => {
-        if (process.connected) process.send(value, () => { if (process.connected) process.disconnect(); });
-      };
-      personalImport(binding, reply).then(context => context && run(context))
-        .catch(() => reply({source_status:"unavailable"}));
-    });
-  } else main().then(result => { if (result !== undefined) console.log(JSON.stringify(result)); })
+  main().then(result => { if (result !== undefined) console.log(JSON.stringify(result)); })
     .catch(error => { console.error(JSON.stringify({ error: describeError(error) })); process.exitCode = 1; });
 }

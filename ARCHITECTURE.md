@@ -99,16 +99,19 @@ Reading a project's documents never assigns the session to that project or
 authorizes an upload. The core checks scope before asking the host to read
 conversation content and again before delivery.
 
-An explicit [first personal connection](core/history/import/personal.mjs)
-grant covers eligible personal history from the connecting assistant only.
-The first short excerpts may appear while import is still running. The plugin
-excludes the current conversation, project work, previously recorded sessions
-and private intervals. It checkpoints the selected message IDs and content
-hashes locally before registering up to 1,000 sessions per batch with
-`days: "all_personal"`. The [uploader](core/history/import/deliver.mjs)
-rechecks the account and directory bindings, confirms message IDs and seals
-each session. An older service may reject registration. Retain the selection
-for explicit retry on the original device. Never replay it as ordinary writes.
+A connection enables no archive access. Only a direct [personal import](core/history/import/personal.mjs)
+request starts local discovery across the initiating assistant’s folders.
+The default window covers the last seven days of updates. A shorter window
+or specific included or excluded folders can narrow it. The plugin excludes
+the current conversation, identified project work, previously recorded
+sessions and private intervals. An unlinked folder may still contain work.
+The person reviews source folders in a single private confirmation before
+registration. A cancelled import sends no conversations or selection.
+
+The [uploader](core/history/import/deliver.mjs) checks identity, directory
+links and the approved snapshot again. An earlier connection receipt or
+`all_personal` checkpoint cannot start or resume an upload. Keep historical
+records intact. Use an explicit request for a new import.
 
 [Project history](core/history/import/consent.mjs) accepts a requested
 `project_id` and, when the connection uses a Memory Space, a `space_id`.

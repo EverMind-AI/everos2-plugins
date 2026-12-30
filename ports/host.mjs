@@ -6,7 +6,7 @@
 export const HostAdapter = {
   credentials: ["redactInvitation", "includesCredential", "includesCredentialFragment", "redactInviteCodes",
     "isSetupMessage", "isMemoryCleanupTool", "hasMemoryCleanupCall", "omitMemoryCleanupTurns"],
-  installation: ["pluginVersion", "historySkill", "startPersonal"],
+  installation: ["pluginVersion", "historySkill"],
   "host-input": ["hostLocale", "literalInput", "promptSession", "sessionEvent", "setupEvent", "stripHostWrappers", "unpackCommand"],
   presentation: ["neutralizeFenceTokens", "render", "renderLive", "summaryLine"],
 };
@@ -26,6 +26,6 @@ export const Interaction = {
 /** TranscriptReader lists in-scope metadata before opening selected turns. */
 export const TranscriptReader = {
   "history-readers": ["readSnapshot", "sourceState"],
-  "history-catalog": ["activityMtime", "discover", "hosts", "stamp", "within"],
+  "history-catalog": ["activityMtime", "discover", "hosts", "sourcesFor", "stamp", "within"],
   "history-inputs": ["adapters", "pluginHosts"],
 };

@@ -38,6 +38,15 @@ export function printable(value) {
 const home = os.homedir();
 export const hosts = historyRoots(home);
 
+// Embedded callers and tests can supply another profile. Never inherit the
+// launching process's archives when an isolated environment was requested.
+export function sourcesFor(env) {
+  const root = env.HOME || env.USERPROFILE;
+  if (!root || !path.isAbsolute(root)) return {};
+  const sources = historyRoots(root, env);
+  return root === home && Object.keys(hosts).every(key => sources[key] === hosts[key]) ? hosts : sources;
+}
+
 function directories(root) {
   if (!fs.existsSync(root)) return [];
   return fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory())
@@ -187,7 +196,7 @@ function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : (value ? [value] : []);
 }
 
-export async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts, agentReview = false, locationsSince, excludeSession } = {}) {
+export async function discover(workspace, selectedHosts, { recent = false, sourceRoots = hosts, agentReview = false, locationsSince, updatedSince, excludeSession } = {}) {
   // Directory discovery uses session headers, timestamps and host indexes.
   // No transcript snippets, titles or project files are returned at this stage.
   const locations = new Map();
@@ -301,7 +310,7 @@ export async function discover(workspace, selectedHosts, { recent = false, sourc
         }
         try {
           const mtime = fs.statSync(file).mtimeMs;
-          if (locate && mtime < locationsSince) continue;
+          if ((locate && mtime < locationsSince) || (updatedSince !== undefined && mtime < updatedSince)) continue;
           if (locate || (multiple && host !== "workbuddy")) {
             const header = await metadata(host,file,false);
             if (locate) {
